@@ -108,10 +108,9 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   };
 
   const moodRow = makeTelemetryRow();
-  const mMoodTarget = makeMetric("moodTarget", moodRow);
-  const mMoodValence = makeMetric("moodValence", moodRow);
-  const mReactivity = makeMetric("reactivity", moodRow);
-  const mSaturation = makeMetric("saturation", moodRow);
+  const mMood = makeMetric("mood", moodRow);
+  const mMoodScale = makeMetric("scale", moodRow);
+  const mMoodSignals = makeMetric("signals", moodRow);
   const mGap = makeMetric("gap", moodRow);
 
   const semanticRow = makeTelemetryRow();
@@ -292,14 +291,12 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       if (mFont.textContent !== stageInfo.fontLabel) mFont.textContent = stageInfo.fontLabel;
 
       const fmtSigned = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
-      const mtText = fmtSigned(stageInfo.moodTarget);
-      if (mMoodTarget.textContent !== mtText) mMoodTarget.textContent = mtText;
-      const mvText = fmtSigned(stageInfo.moodValence);
-      if (mMoodValence.textContent !== mvText) mMoodValence.textContent = mvText;
-      const rxText = `${stageInfo.reactivityScale.toFixed(2)}x`;
-      if (mReactivity.textContent !== rxText) mReactivity.textContent = rxText;
-      const sxText = `${stageInfo.saturationScale.toFixed(2)}x`;
-      if (mSaturation.textContent !== sxText) mSaturation.textContent = sxText;
+      const moodText = `${fmtSigned(stageInfo.moodValence)} (tgt ${fmtSigned(stageInfo.moodTarget)})`;
+      if (mMood.textContent !== moodText) mMood.textContent = moodText;
+      const scaleText = `react=${stageInfo.reactivityScale.toFixed(2)}x  sat=${stageInfo.saturationScale.toFixed(2)}x`;
+      if (mMoodScale.textContent !== scaleText) mMoodScale.textContent = scaleText;
+      const signalsText = `lyr=${fmtSigned(stageInfo.lyricScore)}  nrg=${fmtSigned(stageInfo.energyScore)}  brt=${fmtSigned(stageInfo.brightnessScore)}  bt=${fmtSigned(stageInfo.beatScore)}  pac=${fmtSigned(stageInfo.pacingScore)}`;
+      if (mMoodSignals.textContent !== signalsText) mMoodSignals.textContent = signalsText;
       const gapText = `${stageInfo.gapStage} (${Math.round(stageInfo.gapElapsedMs)}ms)`;
       if (mGap.textContent !== gapText) mGap.textContent = gapText;
 

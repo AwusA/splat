@@ -161,9 +161,13 @@ void main() {
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = clamp(mix(vec3(luma), col, u_saturation), 0.0, 1.0);
 
+  vec3 auraCol = mix(u_color1, u_color2, 0.5);
+  float auraLuma = dot(auraCol, vec3(0.2126, 0.7152, 0.0722));
+  auraCol = clamp(mix(vec3(auraLuma), auraCol, u_saturation), 0.0, 1.0);
+
   // Subtle vignette fade near outer rim of silhouette
   float alpha = clamp(mask, 0.0, 1.0);
-  vec3 finalRgb = col * alpha + mix(u_color1, u_color2, 0.5) * aura * (1.0 - alpha);
+  vec3 finalRgb = col * alpha + auraCol * aura * (1.0 - alpha);
   float finalA = clamp(alpha + aura * (1.0 - alpha), 0.0, 1.0);
 
   fragColor = vec4(finalRgb, finalA);

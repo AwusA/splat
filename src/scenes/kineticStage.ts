@@ -1,6 +1,6 @@
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
+import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import { PaperIconSystem } from "../engine/paperIcons";
-import { scoreLineSentiment } from "../engine/sentiment";
 import {
   getSavedDisplayFont,
   loadDisplayFont,
@@ -40,6 +40,11 @@ export interface KineticStageInfo {
   moodValence: number;
   reactivityScale: number;
   saturationScale: number;
+  lyricScore: number;
+  energyScore: number;
+  brightnessScore: number;
+  beatScore: number;
+  pacingScore: number;
   gapStage: GapStage;
   gapElapsedMs: number;
   iconWord: string;
@@ -324,6 +329,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   const grainPattern = ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
   const paperIcons = new PaperIconSystem();
+  const moodEngine = new MoodEngine();
 
   let width = 1;
   let height = 1;
@@ -376,10 +382,17 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let instrumentalGapSec = 0;
   let gapElapsedMs = 0;
   let titleCardAlpha = 0;
-  let targetValence = 0;
-  let moodValence = 0;
-  let reactivityScale = 1.0;
-  let saturationScale = 1.0;
+  let moodSnapshot: MoodSnapshot = {
+    moodTarget: 0,
+    moodValence: 0,
+    reactivityScale: 1.0,
+    saturationScale: 1.0,
+    lyricScore: 0,
+    energyScore: 0,
+    brightnessScore: 0,
+    beatScore: 0,
+    pacingScore: 0,
+  };
   let currentGapStage: GapStage = "active";
 
   let activeScene: SceneSnapshot | null = null;
@@ -512,7 +525,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.textBaseline = "middle";
 
     const dimHex = hexToRgba(fgHex, s.move === "inverted-impact" ? 0.32 : 0.28);
-    const moodAccent = scaleHexSaturation(accentHex, saturationScale);
+    const moodAccent = scaleHexSaturation(accentHex, moodSnapshot.saturationScale);
     const leadingTint =
       s.move === "inverted-impact"
         ? hexToRgba(fgHex, 0.72)
@@ -599,7 +612,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     cardAlpha = 1
   ) => {
     const fgHex = "#f4f2ee";
-    const accentHex = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+    const accentHex = scaleHexSaturation(
+      presetId === "high-contrast" ? "#ffe600" : theme.accent,
+      moodSnapshot.saturationScale
+    );
     const barInk = pickInkForBg(accentHex);
 
     const a = Math.max(0, Math.min(1, cardAlpha));
@@ -781,10 +797,15 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         move: lastMove,
         fontLabel: activeFont.label,
         instrumentalGapSec,
-        moodTarget: targetValence,
-        moodValence,
-        reactivityScale,
-        saturationScale,
+        moodTarget: moodSnapshot.moodTarget,
+        moodValence: moodSnapshot.moodValence,
+        reactivityScale: moodSnapshot.reactivityScale,
+        saturationScale: moodSnapshot.saturationScale,
+        lyricScore: moodSnapshot.lyricScore,
+        energyScore: moodSnapshot.energyScore,
+        brightnessScore: moodSnapshot.brightnessScore,
+        beatScore: moodSnapshot.beatScore,
+        pacingScore: moodSnapshot.pacingScore,
         gapStage: currentGapStage,
         gapElapsedMs,
         iconWord: pendingIcon ? pendingIcon.word : "",
@@ -796,7 +817,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         iconCooldownMs: cooldownRemMs,
       };
     },
-    render(frame, bands, themeProfile): void {
+    render(frame, bands, themeProfile, beatTriggered): void {
       if (!ctx) return;
 
       const winW = Math.floor(window.innerWidth);
@@ -826,7 +847,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         pendingIcon = null;
         lastLineText = "";
         gapElapsedMs = GAP_INTERLUDE_MS;
-        targetValence = 0;
+        moodEngine.resetForTrack();
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
           layoutDirty = true;
@@ -835,6 +856,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       const theme = resolveTheme(themeProfile);
       const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
+
+      const prevGapElapsedMs = gapElapsedMs;
 
       // Update continuous gap clock (resets to 0 on any active line)
       if (hasLine) {
@@ -864,23 +887,17 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       if (titleCardAlpha < 0.004 && titleTarget === 0) titleCardAlpha = 0;
       if (titleCardAlpha > 0.996 && titleTarget === 1) titleCardAlpha = 1;
 
-      // Gently decay mood back toward neutral (0.0) during long instrumental breaks
-      if (inStage3) {
-        targetValence *= Math.exp(-dt * 0.6);
+      if (beatTriggered && frame.isPlaying) {
+        moodEngine.recordBeat();
       }
-      // Organic slow mood interpolation (~1.75s time constant)
-      moodValence += (targetValence - moodValence) * (1 - Math.exp(-dt / 1.75));
-      moodValence = Math.max(-1, Math.min(1, moodValence));
 
-      // Bounded multipliers: sad (-1) -> neutral (0) -> happy (+1)
-      reactivityScale =
-        moodValence >= 0
-          ? 1.0 + moodValence * 0.45
-          : 1.0 + moodValence * 0.55; // 0.45 .. 1.0 .. 1.45
-      saturationScale =
-        moodValence >= 0
-          ? 1.0 + moodValence * 0.2
-          : 1.0 + moodValence * 0.45; // 0.55 .. 1.0 .. 1.20
+      // Unified 5-signal mood update (organic ~1.75s easing inside MoodEngine)
+      moodSnapshot = moodEngine.update(
+        dt,
+        { bass: sBass, mid: sMid, high: sHigh, rms: sRms },
+        frame.isPlaying,
+        gapElapsedMs
+      );
 
       if (inkEnabled && inkBlob.isAvailable()) {
         const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
@@ -895,8 +912,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           blobScale,
           0.5,
           0.5,
-          reactivityScale,
-          saturationScale
+          moodSnapshot.reactivityScale,
+          moodSnapshot.saturationScale
         );
       }
 
@@ -971,9 +988,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           layoutDirty = false;
           lineCounter += 1;
           smoothedProgress = Math.max(0, Math.min(1, frame.lineProgress));
-          // Score lyric valence ONCE per new line (never per frame)
+          // Score lyric valence & pacing ONCE per new line (never per frame)
           if (lineChanged) {
-            targetValence = scoreLineSentiment(frame.currentLine);
+            moodEngine.onNewLine(frame.currentLine, prevGapElapsedMs);
           }
 
           const highEnergy = sRms > 0.32 || sBass > 0.5;

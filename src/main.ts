@@ -12,7 +12,10 @@ import {
   setFrame,
   setTheme,
 } from "./state/frameStore";
+import { injectLocalFontStyles } from "./styles/fonts";
 import type { AudioBands, SyncFrame, ThemeProfile } from "./types/contracts";
+
+injectLocalFontStyles();
 
 const root = document.getElementById("app");
 if (!root) {
@@ -71,6 +74,10 @@ const controlPill = createControlPill(root, {
     const enabled = stage.toggleIcons();
     debugHud.setStatusNote(`icons: ${enabled ? "on" : "off"}`);
   },
+  onCycleFont: (step) => {
+    const next = stage.cycleFont(step);
+    debugHud.setStatusNote(`font: ${next.label}`);
+  },
   onToggleDebugHud: () => {
     debugHud.toggle();
   },
@@ -109,6 +116,9 @@ window.addEventListener("keydown", (event) => {
     debugHud.setStatusNote(`preset: ${next}`);
   } else if (event.key === "d" || event.key === "D") {
     debugHud.toggle();
+  } else if (event.key === "f" || event.key === "F") {
+    const next = stage.cycleFont(event.shiftKey ? -1 : 1);
+    debugHud.setStatusNote(`font: ${next.label}`);
   } else if (event.key === "o" || event.key === "O") {
     controlPill.toggle();
   } else if (event.key === "{" || (event.shiftKey && event.code === "BracketLeft")) {
@@ -139,7 +149,8 @@ function tick(): void {
       stage.getPresetMode(),
       debugHud.isVisible(),
       stage.isInkEnabled(),
-      stage.isIconsEnabled()
+      stage.isIconsEnabled(),
+      stage.getActiveFont().label
     );
     if (debugHud.isVisible()) {
       debugHud.render(frame, bands, theme, beat, stage.getInfo());

@@ -8,6 +8,7 @@ export interface ControlPillCallbacks {
   onSelectPresetMode(mode: PresetMode): void;
   onToggleInk(): void;
   onToggleIcons(): void;
+  onCycleFont(step: 1 | -1): void;
   onToggleDebugHud(): void;
 }
 
@@ -19,7 +20,8 @@ export interface ControlPill {
     presetMode: PresetMode,
     debugVisible: boolean,
     inkEnabled: boolean,
-    iconsEnabled: boolean
+    iconsEnabled: boolean,
+    fontLabel: string
   ): void;
   destroy(): void;
 }
@@ -149,6 +151,14 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
     presetWrap.appendChild(b);
   }
 
+  const fontBtn = makeBtn("Font: Default", () => {});
+  // Override click to pass Shift+Click direction cleanly.
+  fontBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    cb.onCycleFont(e.shiftKey ? -1 : 1);
+    resetHideTimer();
+  });
+
   const inkBtn = makeBtn("Ink", () => cb.onToggleInk());
   const iconsBtn = makeBtn("Icons", () => cb.onToggleIcons());
   const debugBtn = makeBtn("Debug HUD (D)", () => cb.onToggleDebugHud());
@@ -164,6 +174,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
     makeDivider(),
     presetWrap,
     makeDivider(),
+    fontBtn,
     inkBtn,
     iconsBtn,
     debugBtn
@@ -222,7 +233,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
         reveal();
       }
     },
-    updateState(offsetMs, presetMode, debugVisible, inkEnabled, iconsEnabled): void {
+    updateState(offsetMs, presetMode, debugVisible, inkEnabled, iconsEnabled, fontLabel): void {
       lastOffset = Math.round(offsetMs);
       if (!isDragging) {
         const valStr = String(Math.max(-2000, Math.min(2000, lastOffset)));
@@ -236,6 +247,9 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
         btn.style.background = active ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
         btn.style.color = active ? "#111111" : "#f2f2f0";
       });
+
+      const nextFontText = `Font: ${fontLabel}`;
+      if (fontBtn.textContent !== nextFontText) fontBtn.textContent = nextFontText;
 
       inkBtn.style.background = inkEnabled ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
       inkBtn.style.color = inkEnabled ? "#111111" : "#f2f2f0";

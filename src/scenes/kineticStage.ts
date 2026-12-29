@@ -2,6 +2,13 @@ import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher
 import { PaperIconSystem } from "../engine/paperIcons";
 import { scoreLineSentiment } from "../engine/sentiment";
 import {
+  getSavedDisplayFont,
+  loadDisplayFont,
+  nextDisplayFont,
+  saveDisplayFont,
+  type DisplayFont,
+} from "../styles/fonts";
+import {
   mapEnergyPresetToId,
   nextPreset,
   PRESETS,
@@ -37,6 +44,8 @@ export interface KineticStage {
   isInkEnabled(): boolean;
   toggleIcons(): boolean;
   isIconsEnabled(): boolean;
+  cycleFont(step?: 1 | -1): DisplayFont;
+  getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
   render(frame: SyncFrame, bands: AudioBands, themeProfile: ThemeProfile, beatTriggered: boolean): void;
   destroy(): void;
@@ -65,6 +74,7 @@ interface FullFrameLayout {
   totalHeight: number;
   totalChars: number;
   fontCss: string;
+  letterSpacingCss: string;
 }
 
 interface SceneSnapshot {
@@ -82,7 +92,6 @@ interface SceneSnapshot {
 
 const DISPLAY_FONT_STACK =
   '"Bahnschrift Condensed", "Impact", "Arial Black", "Helvetica Neue", sans-serif';
-const TRACKING_CSS = "-0.04em";
 const LINE_HEIGHT_RATIO = 0.92;
 const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
@@ -181,7 +190,8 @@ function buildFullFrameLayout(
   ctx: CanvasRenderingContext2D,
   rawText: string,
   targetWidth: number,
-  maxHeight: number
+  maxHeight: number,
+  font: DisplayFont
 ): FullFrameLayout {
   const clean = rawText.trim().toUpperCase();
   const words = clean.split(/\s+/).filter(Boolean);
@@ -192,7 +202,8 @@ function buildFullFrameLayout(
       lineHeightPx: 64 * LINE_HEIGHT_RATIO,
       totalHeight: 0,
       totalChars: 1,
-      fontCss: `900 64px ${DISPLAY_FONT_STACK}`,
+      fontCss: `${font.weight} 64px ${font.fontStack}`,
+      letterSpacingCss: font.letterSpacing,
     };
   }
 
@@ -200,8 +211,8 @@ function buildFullFrameLayout(
 
   // Measure at reference size 100px then scale up/down to fill ~82% width.
   const refSize = 100;
-  ctx.font = `900 ${refSize}px ${DISPLAY_FONT_STACK}`;
-  setLetterSpacing(ctx, TRACKING_CSS);
+  ctx.font = `${font.weight} ${refSize}px ${font.fontStack}`;
+  setLetterSpacing(ctx, font.letterSpacing);
 
   let maxRefW = 1;
   for (const r of rowStrings) {
@@ -212,9 +223,9 @@ function buildFullFrameLayout(
   const heightCapSize = maxHeight / (rowStrings.length * LINE_HEIGHT_RATIO);
   const fontSize = Math.max(36, Math.min(260, Math.min(refSize * widthScale, heightCapSize)));
 
-  const fontCss = `900 ${fontSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+  const fontCss = `${font.weight} ${fontSize.toFixed(1)}px ${font.fontStack}`;
   ctx.font = fontCss;
-  setLetterSpacing(ctx, TRACKING_CSS);
+  setLetterSpacing(ctx, font.letterSpacing);
   const spaceW = ctx.measureText(" ").width;
 
   const rows: RowMetric[] = [];
@@ -249,6 +260,7 @@ function buildFullFrameLayout(
     totalHeight: rows.length * lineHeightPx,
     totalChars: Math.max(1, charCursor),
     fontCss,
+    letterSpacingCss: font.letterSpacing,
   };
 }
 
@@ -328,7 +340,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
   let presetMode: PresetMode = "auto";
   let presetId: PresetId = "poster-block";
+  let activeFont: DisplayFont = getSavedDisplayFont();
   let lastTrackKey = "";
+
+  if (activeFont.family) {
+    void loadDisplayFont(activeFont).then(() => {
+      layoutDirty = true;
+    });
+  }
   let lastLineText = "";
   let lastRenderMs = performance.now();
   let smoothedProgress = 0;
@@ -383,7 +402,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     const isSwiss = move === "swiss-editorial";
     const targetW = width * (isSwiss ? 0.78 : 0.84);
     const maxH = height * 0.74;
-    const layout = buildFullFrameLayout(c, rawLine, targetW, maxH);
+    const layout = buildFullFrameLayout(c, rawLine, targetW, maxH, activeFont);
 
     const accent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
     const useAltBar = lineCounter % 2 === 1;
@@ -467,7 +486,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.translate(-width * 0.5, -height * 0.5);
     }
     c.font = layout.fontCss;
-    setLetterSpacing(c, TRACKING_CSS);
+    setLetterSpacing(c, layout.letterSpacingCss);
     c.textBaseline = "middle";
 
     const dimHex = hexToRgba(fgHex, s.move === "inverted-impact" ? 0.32 : 0.28);
@@ -575,13 +594,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
     // Oversized, tightly cropped track title spanning full canvas width (~96%)
     const refSize = 100;
-    c.font = `900 ${refSize}px ${DISPLAY_FONT_STACK}`;
-    setLetterSpacing(c, "-0.045em");
+    c.font = `${activeFont.weight} ${refSize}px ${activeFont.fontStack}`;
+    setLetterSpacing(c, activeFont.letterSpacing);
     const refW = Math.max(1, c.measureText(title).width);
     const titleSize = Math.max(48, Math.min(height * 0.62, refSize * ((width * 0.96) / refW)));
 
-    c.font = `900 ${titleSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
-    setLetterSpacing(c, "-0.045em");
+    c.font = `${activeFont.weight} ${titleSize.toFixed(1)}px ${activeFont.fontStack}`;
+    setLetterSpacing(c, activeFont.letterSpacing);
     c.textAlign = "center";
     c.textBaseline = "middle";
 
@@ -702,6 +721,21 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     },
     isIconsEnabled(): boolean {
       return iconsEnabled;
+    },
+    cycleFont(step: 1 | -1 = 1): DisplayFont {
+      const next = nextDisplayFont(activeFont.id, step);
+      activeFont = next;
+      saveDisplayFont(next.id);
+      layoutDirty = true;
+      void loadDisplayFont(next).then(() => {
+        if (activeFont.id === next.id) {
+          layoutDirty = true;
+        }
+      });
+      return next;
+    },
+    getActiveFont(): DisplayFont {
+      return activeFont;
     },
     getInfo(): KineticStageInfo {
       return {
@@ -855,7 +889,20 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       } else {
         const lineChanged = frame.currentLine !== lastLineText;
 
-        if (lineChanged || layoutDirty || !activeScene) {
+        if (!lineChanged && layoutDirty && activeScene) {
+          // Font switch or resize mid-line: re-measure in place without restarting sweep or wipe.
+          const isSwiss = activeScene.move === "swiss-editorial";
+          const targetW = width * (isSwiss ? 0.78 : 0.84);
+          const maxH = height * 0.74;
+          activeScene.layout = buildFullFrameLayout(
+            ctx,
+            frame.currentLine,
+            targetW,
+            maxH,
+            activeFont
+          );
+          layoutDirty = false;
+        } else if (lineChanged || layoutDirty || !activeScene) {
           if (lineChanged && activeScene && !layoutDirty) {
             outgoingScene = activeScene;
             wipeStartSec = nowSec;

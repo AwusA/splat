@@ -3,12 +3,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 pub const SEEK_SNAP_THRESHOLD_MS: i64 = 1_500;
 const MAX_SNAPSHOT_AGE_MS: i64 = 60_000;
+const MAX_THUMBNAIL_BYTES: u32 = 10 * 1024 * 1024;
 const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -17,6 +20,7 @@ pub struct TrackInfo {
     pub artist: String,
     pub album: String,
     pub duration_ms: i64,
+    pub thumbnail_bytes: Option<Vec<u8>>,
 }
 
 impl TrackInfo {
@@ -202,6 +206,26 @@ fn filetime_to_unix_ticks_100ns(filetime_universal_time: i64) -> i64 {
     filetime_universal_time - WINDOWS_TO_UNIX_EPOCH_TICKS
 }
 
+fn read_thumbnail_bytes(
+    props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<Vec<u8>> {
+    let thumb_ref = props.Thumbnail().ok()?;
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > MAX_THUMBNAIL_BYTES as u64 {
+        return None;
+    }
+    let len = size as u32;
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let loaded = reader.LoadAsync(len).ok()?.get().ok()?;
+    if loaded == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
+
 pub fn spawn_gsmtc_watcher(
     clock: Arc<Mutex<InterpolatedClock>>,
     track: Arc<Mutex<TrackInfo>>,
@@ -275,11 +299,12 @@ pub fn spawn_gsmtc_watcher(
                     }
 
                     let artist = normalize_artist(&raw_artist, &raw_album);
-                    let info = TrackInfo {
+                    let mut info = TrackInfo {
                         title: raw_title.trim().to_string(),
                         artist,
                         album: raw_album.trim().to_string(),
                         duration_ms,
+                        thumbnail_bytes: None,
                     };
 
                     let now = Instant::now();
@@ -288,9 +313,13 @@ pub fn spawn_gsmtc_watcher(
                         && (!info.title.is_empty() || !info.artist.is_empty());
 
                     let drift_ms = if track_changed {
+                        info.thumbnail_bytes = read_thumbnail_bytes(&props);
                         current_track_key = Some(new_key);
                         if let Ok(mut t) = track.lock() {
-                            *t = info.clone();
+                            *t = TrackInfo {
+                                thumbnail_bytes: None,
+                                ..info.clone()
+                            };
                         }
                         if let Ok(mut c) = clock.lock() {
                             c.reset_for_track(eff_pos_ms, is_playing, now);

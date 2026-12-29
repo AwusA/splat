@@ -15,11 +15,15 @@ export interface DebugHud {
   ): void;
 }
 
+export interface DebugHudCallbacks {
+  onTogglePageWipe?: () => void;
+}
+
 /**
  * Compact, translucent debug HUD overlay (hidden by default, toggled with `D`).
  * Preserves all Phase 0/1/2 metrics, FFT bars, beat indicator, and palette swatches.
  */
-export function createDebugHud(root: HTMLElement): DebugHud {
+export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks): DebugHud {
   const overlay = document.createElement("div");
   overlay.style.position = "fixed";
   overlay.style.inset = "0";
@@ -55,7 +59,26 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const headerOffsetEl = document.createElement("span");
   headerOffsetEl.style.color = "#cfcfcf";
 
-  headerRight.append(statusNoteEl, headerOffsetEl);
+  const wipeBtn = document.createElement("button");
+  wipeBtn.type = "button";
+  wipeBtn.textContent = "wipe: OFF";
+  wipeBtn.style.pointerEvents = "auto";
+  wipeBtn.style.cursor = "pointer";
+  wipeBtn.style.fontFamily = "inherit";
+  wipeBtn.style.fontSize = "11px";
+  wipeBtn.style.padding = "2px 8px";
+  wipeBtn.style.borderRadius = "3px";
+  wipeBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  wipeBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  wipeBtn.style.color = "#b8b8b8";
+  wipeBtn.title = "Toggle full-screen side-wipe transition vs smooth fade-in";
+  wipeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    wipeBtn.blur();
+    callbacks?.onTogglePageWipe?.();
+  });
+
+  headerRight.append(statusNoteEl, wipeBtn, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -267,6 +290,18 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       const offsetFormatted = `${frame.offsetMs >= 0 ? "+" : ""}${Math.round(frame.offsetMs)}ms`;
       const headerOffsetText = `offset ${offsetFormatted}`;
       if (headerOffsetEl.textContent !== headerOffsetText) headerOffsetEl.textContent = headerOffsetText;
+
+      const wipeText = `wipe: ${stageInfo.pageWipeEnabled ? "ON" : "OFF"}`;
+      if (wipeBtn.textContent !== wipeText) {
+        wipeBtn.textContent = wipeText;
+        wipeBtn.style.color = stageInfo.pageWipeEnabled ? "#0b0b0b" : "#b8b8b8";
+        wipeBtn.style.background = stageInfo.pageWipeEnabled
+          ? theme.accent
+          : "rgba(255, 255, 255, 0.06)";
+        wipeBtn.style.borderColor = stageInfo.pageWipeEnabled
+          ? theme.accent
+          : "rgba(255, 255, 255, 0.22)";
+      }
 
       const playingText = String(frame.isPlaying);
       if (mPlaying.textContent !== playingText) mPlaying.textContent = playingText;

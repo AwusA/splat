@@ -23,7 +23,12 @@ if (!root) {
 }
 
 const stage = createKineticStage(root);
-const debugHud = createDebugHud(root);
+const debugHud = createDebugHud(root, {
+  onTogglePageWipe: () => {
+    const enabled = stage.togglePageWipe();
+    debugHud.setStatusNote(`wipe: ${enabled ? "on" : "off"}`);
+  },
+});
 
 let lastKnownGlobalOffset = 0;
 

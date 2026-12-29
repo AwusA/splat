@@ -1,33 +1,36 @@
-import { PRESETS, type LayoutMove, type PresetId } from "../styles/presets";
+import { PRESETS, type LayoutMove, type PresetId, type TransitionKind } from "../styles/presets";
 import type { AudioBands } from "../types/contracts";
 
-const MOVE_COOLDOWN_MS = 1_800;
-const EDITORIAL_FLIP_COOLDOWN_MS = 4_000;
-const INSTRUMENTAL_TUNNEL_DELAY_SEC = 2.0;
+const INSTRUMENTAL_DELAY_SEC = 1.5;
+const INVERT_COOLDOWN_MS = 3_600;
+const TRANSITIONS: readonly TransitionKind[] = [
+  "shutter-wipe",
+  "whip-pan",
+  "slit-mask",
+  "beat-invert",
+];
 
-export interface DirectorState {
+export interface DirectorDecision {
   move: LayoutMove;
-  editorialInverted: boolean;
-  neonAltBackdrop: boolean;
-  diagonalSign: 1 | -1;
-  tunnelOpacityTarget: number;
+  transition: TransitionKind;
+  surfaceInverted: boolean;
+  showInterlude: boolean;
   instrumentalGapSec: number;
   lineParity: number;
 }
 
 /**
- * Cooldown-enforced layout director: never repeats the same move twice in a row.
+ * Selects across the 6 kinetic compositions and 4 transition kinds without
+ * repeating either back-to-back. Detects instrumental breaks (> 1.5s).
  */
 export class Director {
-  private currentMove: LayoutMove = "poster-bars";
-  private lastMoveAt = -MOVE_COOLDOWN_MS;
-  private lastFlipAt = -EDITORIAL_FLIP_COOLDOWN_MS;
-  private lastLineKey = "";
-  private lineCounter = 0;
-  private editorialInverted = false;
-  private neonAltBackdrop = false;
-  private instrumentalGapSec = 0;
+  private currentMove: LayoutMove = "knockout-bars";
+  private lastTransition: TransitionKind = "shutter-wipe";
+  private lastInvertAt = -INVERT_COOLDOWN_MS;
+  private surfaceInverted = false;
   private lastPreset: PresetId = "poster-block";
+  private lineCounter = 0;
+  private instrumentalGapSec = 0;
   private energyAvg = 0;
 
   resetForPreset(presetId: PresetId): void {
@@ -36,111 +39,79 @@ export class Director {
     if (!moves.includes(this.currentMove)) {
       this.currentMove = moves[0];
     }
-    this.lastMoveAt = -MOVE_COOLDOWN_MS;
   }
 
-  update(
+  sampleEnergy(bands: AudioBands, hasLine: boolean, dtSec: number): {
+    showInterlude: boolean;
+    instrumentalGapSec: number;
+  } {
+    this.energyAvg = this.energyAvg * 0.94 + bands.rms * 0.06;
+    if (!hasLine) {
+      this.instrumentalGapSec += Math.max(0, dtSec);
+    } else {
+      this.instrumentalGapSec = 0;
+    }
+    return {
+      showInterlude: this.instrumentalGapSec > INSTRUMENTAL_DELAY_SEC,
+      instrumentalGapSec: this.instrumentalGapSec,
+    };
+  }
+
+  nextDecision(
     presetId: PresetId,
-    currentLine: string,
-    wordSource: string,
     bands: AudioBands,
-    dtSec: number,
     nowMs: number
-  ): DirectorState {
+  ): DirectorDecision {
     if (presetId !== this.lastPreset) {
       this.resetForPreset(presetId);
     }
 
     const preset = PRESETS[presetId];
-    this.energyAvg = this.energyAvg * 0.94 + bands.rms * 0.06;
-    const highEnergy = bands.rms > 0.32 || (bands.bass > 0.52 && this.energyAvg > 0.2);
+    this.lineCounter += 1;
 
-    const isInstrumental = !currentLine.trim() || wordSource === "none";
-    if (isInstrumental) {
-      this.instrumentalGapSec += Math.max(0, dtSec);
+    const highEnergy = bands.rms > 0.30 || (bands.bass > 0.50 && this.energyAvg > 0.18);
+    const quietVerse = this.energyAvg < 0.14 && bands.rms < 0.18;
+
+    const candidates = preset.moves.filter((m) => m !== this.currentMove);
+    let move: LayoutMove;
+    if (highEnergy && candidates.includes("brick-bands")) {
+      move = "brick-bands";
+    } else if (quietVerse && candidates.includes("feathered-spotlight")) {
+      move = "feathered-spotlight";
     } else {
-      this.instrumentalGapSec = 0;
+      move = candidates[this.lineCounter % candidates.length] ?? preset.moves[0];
     }
+    this.currentMove = move;
 
-    const lineChanged = currentLine !== this.lastLineKey;
-    if (lineChanged) {
-      this.lastLineKey = currentLine;
-      if (currentLine.trim()) {
-        this.lineCounter += 1;
-        const cooldownReady = nowMs - this.lastMoveAt >= MOVE_COOLDOWN_MS;
+    const transCandidates = TRANSITIONS.filter((t) => t !== this.lastTransition);
+    const transition =
+      transCandidates[this.lineCounter % transCandidates.length] ?? "shutter-wipe";
+    this.lastTransition = transition;
 
-        if (cooldownReady) {
-          const candidates = preset.moves.filter((m) => m !== this.currentMove);
-          let picked: LayoutMove = candidates[0] ?? preset.moves[0];
-
-          if (presetId === "poster-block") {
-            if (highEnergy && candidates.includes("poster-grid")) {
-              picked = "poster-grid";
-            } else if (
-              this.energyAvg > 0.24 &&
-              this.lineCounter % 3 === 0 &&
-              candidates.includes("poster-diagonal")
-            ) {
-              picked = "poster-diagonal";
-            } else {
-              picked = candidates[this.lineCounter % candidates.length];
-            }
-          } else if (presetId === "editorial-stack") {
-            if (
-              candidates.includes("editorial-flip") &&
-              nowMs - this.lastFlipAt >= EDITORIAL_FLIP_COOLDOWN_MS &&
-              (this.energyAvg > 0.2 || this.lineCounter % 4 === 0)
-            ) {
-              picked = "editorial-flip";
-              this.editorialInverted = !this.editorialInverted;
-              this.lastFlipAt = nowMs;
-            } else {
-              picked = candidates[this.lineCounter % candidates.length];
-            }
-          } else if (presetId === "neon-tunnel") {
-            if (this.lineCounter % 4 === 0 && candidates.includes("neon-micro")) {
-              picked = "neon-micro";
-              this.neonAltBackdrop = !this.neonAltBackdrop;
-            } else if (candidates.includes("neon-drop")) {
-              picked = "neon-drop";
-            } else {
-              picked = candidates[this.lineCounter % candidates.length];
-            }
-          }
-
-          this.currentMove = picked;
-          this.lastMoveAt = nowMs;
-        }
-      }
-    }
-
-    // Editorial Stack also flips warm off-white <-> deep slate on strong section kicks.
     if (
-      presetId === "editorial-stack" &&
-      bands.isBeat &&
-      bands.rms > 0.44 &&
-      nowMs - this.lastFlipAt >= EDITORIAL_FLIP_COOLDOWN_MS
+      (transition === "beat-invert" || bands.isBeat) &&
+      nowMs - this.lastInvertAt >= INVERT_COOLDOWN_MS
     ) {
-      this.editorialInverted = !this.editorialInverted;
-      this.lastFlipAt = nowMs;
-    }
-
-    let tunnelOpacityTarget = preset.baseTunnelOpacity;
-    if (this.instrumentalGapSec > INSTRUMENTAL_TUNNEL_DELAY_SEC) {
-      tunnelOpacityTarget = 0.94;
-    } else if (presetId === "neon-tunnel" && this.currentMove === "neon-micro") {
-      // Negative-space drop: strip away busy tunnel so tiny word owns the frame.
-      tunnelOpacityTarget = 0.08;
-    } else if (presetId === "neon-tunnel" && highEnergy) {
-      tunnelOpacityTarget = 0.92;
+      this.surfaceInverted = !this.surfaceInverted;
+      this.lastInvertAt = nowMs;
     }
 
     return {
+      move,
+      transition,
+      surfaceInverted: this.surfaceInverted,
+      showInterlude: this.instrumentalGapSec > INSTRUMENTAL_DELAY_SEC,
+      instrumentalGapSec: this.instrumentalGapSec,
+      lineParity: this.lineCounter,
+    };
+  }
+
+  currentState(): DirectorDecision {
+    return {
       move: this.currentMove,
-      editorialInverted: this.editorialInverted,
-      neonAltBackdrop: this.neonAltBackdrop,
-      diagonalSign: this.lineCounter % 2 === 0 ? -1 : 1,
-      tunnelOpacityTarget,
+      transition: this.lastTransition,
+      surfaceInverted: this.surfaceInverted,
+      showInterlude: this.instrumentalGapSec > INSTRUMENTAL_DELAY_SEC,
       instrumentalGapSec: this.instrumentalGapSec,
       lineParity: this.lineCounter,
     };

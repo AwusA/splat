@@ -27,23 +27,34 @@ interface PaperIcon {
   yLast: number;
 }
 
+function isDarkHex(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) return false;
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.45;
+}
+
 /**
- * Generates a single 128x128 coarse warm aged-cream cardstock tile with
- * blotchy pulp mottling, chunky grain, bold curved fibers, flecks, and fold lines.
+ * Generates a single 128x128 coarse cardstock tile with blotchy pulp mottling,
+ * chunky grain, bold curved fibers, flecks, and subtle diagonal fold lines.
+ * Supports warm aged cream (dark backgrounds) and charcoal construction paper (light backgrounds).
  */
-function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+function createPaperPattern(ctx: CanvasRenderingContext2D, dark: boolean): CanvasPattern | null {
   const tile = document.createElement("canvas");
   tile.width = PAPER_TILE_SIZE;
   tile.height = PAPER_TILE_SIZE;
   const tctx = tile.getContext("2d");
   if (!tctx) return null;
 
-  // Base warm aged cream cardstock
-  tctx.fillStyle = "#ece3d0";
+  // Base warm aged cream or matte charcoal construction cardstock
+  tctx.fillStyle = dark ? "#1d2025" : "#ece3d0";
   tctx.fillRect(0, 0, PAPER_TILE_SIZE, PAPER_TILE_SIZE);
 
   // Deterministic PRNG for clean repeatable organic character
-  let s = 0x9e3779b9;
+  let s = dark ? 0x51a7c3d1 : 0x9e3779b9;
   const rand = (): number => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 0xffffffff;
@@ -56,54 +67,60 @@ function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null
     const r = 18 + rand() * 34;
     const isLight = i % 2 === 0;
     const grad = tctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
-    grad.addColorStop(0, isLight ? "rgba(255, 252, 242, 0.28)" : "rgba(95, 75, 55, 0.16)");
-    grad.addColorStop(1, isLight ? "rgba(255, 252, 242, 0)" : "rgba(95, 75, 55, 0)");
+    if (dark) {
+      grad.addColorStop(0, isLight ? "rgba(110, 118, 132, 0.18)" : "rgba(6, 7, 10, 0.28)");
+      grad.addColorStop(1, isLight ? "rgba(110, 118, 132, 0)" : "rgba(6, 7, 10, 0)");
+    } else {
+      grad.addColorStop(0, isLight ? "rgba(255, 252, 242, 0.28)" : "rgba(95, 75, 55, 0.16)");
+      grad.addColorStop(1, isLight ? "rgba(255, 252, 242, 0)" : "rgba(95, 75, 55, 0)");
+    }
     tctx.fillStyle = grad;
     tctx.beginPath();
     tctx.arc(cx, cy, r, 0, Math.PI * 2);
     tctx.fill();
   }
 
-  // Stronger luminance grain (±28) with occasional coarser 2x2 pulp clumps
+  // Stronger luminance grain with occasional coarser 2x2 pulp clumps
   const img = tctx.getImageData(0, 0, PAPER_TILE_SIZE, PAPER_TILE_SIZE);
   const data = img.data;
+  const grainSpan = dark ? 44 : 56; // ±22 dark, ±28 light
   for (let i = 0; i < data.length; i += 4) {
-    const n = (rand() - 0.5) * 56; // ±28
-    const tint = (rand() - 0.5) * 10;
-    data[i] = Math.max(0, Math.min(255, data[i] + n + tint));
+    const n = (rand() - 0.5) * grainSpan;
+    const tint = (rand() - 0.5) * (dark ? 4 : 10);
+    data[i] = Math.max(0, Math.min(255, data[i] + n + (dark ? 0 : tint)));
     data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + n));
-    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + n - tint * 0.9));
+    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + n + (dark ? tint : -tint * 0.9)));
   }
   for (let i = 0; i < 240; i++) {
     const px = Math.floor(rand() * (PAPER_TILE_SIZE - 1));
     const py = Math.floor(rand() * (PAPER_TILE_SIZE - 1));
-    const delta = (rand() > 0.45 ? -1 : 1) * (20 + rand() * 22);
+    const delta = (rand() > 0.45 ? -1 : 1) * (dark ? 14 + rand() * 18 : 20 + rand() * 22);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = ((py + dy) * PAPER_TILE_SIZE + (px + dx)) * 4;
         data[idx] = Math.max(0, Math.min(255, data[idx] + delta));
-        data[idx + 1] = Math.max(0, Math.min(255, data[idx + 1] + delta * 0.94));
-        data[idx + 2] = Math.max(0, Math.min(255, data[idx + 2] + delta * 0.86));
+        data[idx + 1] = Math.max(0, Math.min(255, data[idx + 1] + delta * 0.96));
+        data[idx + 2] = Math.max(0, Math.min(255, data[idx + 2] + delta * (dark ? 1.04 : 0.86)));
       }
     }
   }
   tctx.putImageData(img, 0, 0);
 
-  // Subtle diagonal fold / tooth crease lines (shadow beside ivory highlight)
+  // Subtle diagonal fold / tooth crease lines
   tctx.lineCap = "round";
   for (let i = 0; i < 2; i++) {
     const x0 = i === 0 ? -12 : rand() * 32;
     const y0 = i === 0 ? 22 + rand() * 34 : -10;
     const x1 = x0 + PAPER_TILE_SIZE + 24;
     const y1 = y0 + PAPER_TILE_SIZE * (0.55 + rand() * 0.35);
-    tctx.strokeStyle = "rgba(85, 66, 46, 0.22)";
+    tctx.strokeStyle = dark ? "rgba(4, 5, 8, 0.42)" : "rgba(85, 66, 46, 0.22)";
     tctx.lineWidth = 1.6;
     tctx.beginPath();
     tctx.moveTo(x0, y0);
     tctx.lineTo(x1, y1);
     tctx.stroke();
 
-    tctx.strokeStyle = "rgba(255, 253, 246, 0.34)";
+    tctx.strokeStyle = dark ? "rgba(130, 138, 152, 0.26)" : "rgba(255, 253, 246, 0.34)";
     tctx.lineWidth = 1.2;
     tctx.beginPath();
     tctx.moveTo(x0 + 1.5, y0 + 1.5);
@@ -123,9 +140,15 @@ function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null
     const cx = (x0 + x2) * 0.5 - Math.sin(ang) * bend;
     const cy = (y0 + y2) * 0.5 + Math.cos(ang) * bend;
     const isLight = i % 3 === 0;
-    tctx.strokeStyle = isLight
-      ? `rgba(255, 252, 244, ${(0.28 + rand() * 0.14).toFixed(3)})`
-      : `rgba(110, 88, 62, ${(0.22 + rand() * 0.12).toFixed(3)})`;
+    if (dark) {
+      tctx.strokeStyle = isLight
+        ? `rgba(148, 156, 170, ${(0.2 + rand() * 0.14).toFixed(3)})`
+        : `rgba(8, 9, 12, ${(0.3 + rand() * 0.16).toFixed(3)})`;
+    } else {
+      tctx.strokeStyle = isLight
+        ? `rgba(255, 252, 244, ${(0.28 + rand() * 0.14).toFixed(3)})`
+        : `rgba(110, 88, 62, ${(0.22 + rand() * 0.12).toFixed(3)})`;
+    }
     tctx.lineWidth = 1.2 + rand() * 1.0;
     tctx.beginPath();
     tctx.moveTo(x0, y0);
@@ -133,15 +156,21 @@ function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null
     tctx.stroke();
   }
 
-  // Visible warm brown / charcoal pulp flecks
+  // Visible pulp flecks
   for (let i = 0; i < 64; i++) {
     const x = rand() * PAPER_TILE_SIZE;
     const y = rand() * PAPER_TILE_SIZE;
     const r = 0.8 + rand() * 1.4;
-    const isCharcoal = i % 4 === 0;
-    tctx.fillStyle = isCharcoal
-      ? `rgba(58, 48, 38, ${(0.22 + rand() * 0.16).toFixed(3)})`
-      : `rgba(108, 84, 58, ${(0.2 + rand() * 0.15).toFixed(3)})`;
+    const isAlt = i % 4 === 0;
+    if (dark) {
+      tctx.fillStyle = isAlt
+        ? `rgba(138, 146, 160, ${(0.2 + rand() * 0.14).toFixed(3)})`
+        : `rgba(6, 7, 10, ${(0.3 + rand() * 0.16).toFixed(3)})`;
+    } else {
+      tctx.fillStyle = isAlt
+        ? `rgba(58, 48, 38, ${(0.22 + rand() * 0.16).toFixed(3)})`
+        : `rgba(108, 84, 58, ${(0.2 + rand() * 0.15).toFixed(3)})`;
+    }
     tctx.beginPath();
     tctx.arc(x, y, r, 0, Math.PI * 2);
     tctx.fill();
@@ -253,7 +282,8 @@ export class PaperIconSystem {
   private items: PaperIcon[] = [];
   private lastSpawnSec = -SPAWN_COOLDOWN_SEC * 2;
   private counter = 0;
-  private paperPattern: CanvasPattern | null = null;
+  private lightPaperPattern: CanvasPattern | null = null;
+  private darkPaperPattern: CanvasPattern | null = null;
   private patternInitAttempted = false;
 
   trySpawn(icon: IconId, x: number, y: number, nowSec: number, sizePx: number): boolean {
@@ -325,8 +355,12 @@ export class PaperIconSystem {
 
     if (!this.patternInitAttempted) {
       this.patternInitAttempted = true;
-      this.paperPattern = createPaperPattern(ctx);
+      this.lightPaperPattern = createPaperPattern(ctx, false);
+      this.darkPaperPattern = createPaperPattern(ctx, true);
     }
+
+    const useDark = isDarkHex(fillHex);
+    const activePattern = useDark ? this.darkPaperPattern : this.lightPaperPattern;
 
     ctx.save();
 
@@ -351,23 +385,23 @@ export class PaperIconSystem {
       ctx.translate(-data.width * 0.5, -data.height * 0.5);
 
       // Transform-locked cardstock pattern scaled slightly chunky (1.25x) across 24x24 & 512x512 viewBoxes
-      if (this.paperPattern) {
-        if (typeof this.paperPattern.setTransform === "function" && typeof DOMMatrix !== "undefined") {
+      if (activePattern) {
+        if (typeof activePattern.setTransform === "function" && typeof DOMMatrix !== "undefined") {
           const patScale = 1.25 / s;
-          this.paperPattern.setTransform(
+          activePattern.setTransform(
             new DOMMatrix()
               .translate(data.width * 0.5, data.height * 0.5)
               .scale(patScale, patScale)
               .translate(item.texOffsetX, item.texOffsetY)
           );
         }
-        ctx.fillStyle = this.paperPattern;
+        ctx.fillStyle = activePattern;
       } else {
         ctx.fillStyle = fillHex;
       }
 
       // Soft lifted drop shadow behind the cut-out paper silhouette
-      ctx.shadowColor = "rgba(0, 0, 0, 0.34)";
+      ctx.shadowColor = useDark ? "rgba(0, 0, 0, 0.22)" : "rgba(0, 0, 0, 0.34)";
       ctx.shadowBlur = 10;
       ctx.shadowOffsetX = 3;
       ctx.shadowOffsetY = 6;
@@ -380,7 +414,9 @@ export class PaperIconSystem {
       ctx.shadowOffsetY = 0;
 
       // Crisp cut-paper rim so thin shapes (e.g. snowflakes) read like thick cardstock
-      ctx.strokeStyle = "rgba(248, 244, 234, 0.55)";
+      ctx.strokeStyle = useDark
+        ? "rgba(88, 94, 106, 0.52)"
+        : "rgba(248, 244, 234, 0.55)";
       ctx.lineWidth = 1.25 / s;
       ctx.lineJoin = "round";
       ctx.stroke(data.path);
@@ -389,10 +425,16 @@ export class PaperIconSystem {
       const absCos = Math.abs(pose.cosY);
       const shade = (1 - absCos) * 0.34 + (pose.cosY < 0 ? 0.2 : 0);
       if (shade > 0.005) {
-        ctx.fillStyle = `rgba(28, 22, 16, ${Math.min(0.56, shade).toFixed(3)})`;
+        ctx.fillStyle = useDark
+          ? `rgba(4, 5, 8, ${Math.min(0.56, shade).toFixed(3)})`
+          : `rgba(28, 22, 16, ${Math.min(0.56, shade).toFixed(3)})`;
         ctx.fill(data.path, data.fillRule);
       }
-      if (pose.cosY > 0.5) {
+      if (useDark && pose.cosY > 0.35) {
+        const sheen = (pose.cosY - 0.35) * 0.2;
+        ctx.fillStyle = `rgba(225, 230, 240, ${sheen.toFixed(3)})`;
+        ctx.fill(data.path, data.fillRule);
+      } else if (!useDark && pose.cosY > 0.5) {
         const highlight = (pose.cosY - 0.5) * 0.2;
         ctx.fillStyle = `rgba(255, 253, 248, ${highlight.toFixed(3)})`;
         ctx.fill(data.path, data.fillRule);

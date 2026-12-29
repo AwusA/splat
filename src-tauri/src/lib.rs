@@ -1,0 +1,327 @@
+mod audio;
+mod clock;
+mod lrclib;
+mod lyrics;
+mod models;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tauri::{Emitter, Manager, State};
+
+use audio::{spawn_wasapi_loopback, AudioRingBuffer, RING_BUFFER_CAPACITY};
+use clock::{spawn_gsmtc_watcher, InterpolatedClock, TrackInfo};
+use lrclib::{
+    build_http_client, cache_dir, cache_key, fetch_lrclib, load_from_cache, load_track_offset,
+    offsets_file_path, save_to_cache, save_track_offset, RequestGuard,
+};
+use lyrics::{parse_lrc, ParsedLyrics};
+use models::{AlignerState, LyricSource, SyncFrame, WordSource};
+
+struct LyricState {
+    lyrics: ParsedLyrics,
+    source: LyricSource,
+    offset_ms: i64,
+    active_cache_key: Option<String>,
+}
+
+impl Default for LyricState {
+    fn default() -> Self {
+        Self {
+            lyrics: ParsedLyrics::default(),
+            source: LyricSource::None,
+            offset_ms: 0,
+            active_cache_key: None,
+        }
+    }
+}
+
+struct AppState {
+    clock: Arc<Mutex<InterpolatedClock>>,
+    track: Arc<Mutex<TrackInfo>>,
+    lyrics: Arc<Mutex<LyricState>>,
+    rms_bits: Arc<AtomicU32>,
+    _ring: Arc<Mutex<AudioRingBuffer>>,
+    _req_guard: RequestGuard,
+}
+
+fn find_sample_lrc() -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("test-assets/sample.lrc"),
+        PathBuf::from("../test-assets/sample.lrc"),
+    ];
+    for p in candidates {
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        for _ in 0..5 {
+            if let Some(d) = dir {
+                let candidate = d.join("test-assets").join("sample.lrc");
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+                dir = d.parent();
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn nudge_offset(delta_ms: i64, state: State<'_, AppState>) -> i64 {
+    let (new_offset, key_opt) = {
+        let mut l = state.lyrics.lock().expect("lyrics mutex poisoned");
+        l.offset_ms = (l.offset_ms + delta_ms).clamp(-2000, 2000);
+        (l.offset_ms, l.active_cache_key.clone())
+    };
+    if let Some(key) = key_opt {
+        if let Err(e) = save_track_offset(&offsets_file_path(), &key, new_offset) {
+            eprintln!("[lyrics] failed to persist offset: {e}");
+        }
+    }
+    new_offset
+}
+
+#[tauri::command]
+fn reload_sample_lrc(state: State<'_, AppState>) -> Result<String, String> {
+    let path = find_sample_lrc().ok_or_else(|| "test-assets/sample.lrc not found".to_string())?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let parsed = parse_lrc(&raw);
+    let line_count = parsed.lines.len();
+
+    {
+        let mut l = state.lyrics.lock().expect("lyrics mutex poisoned");
+        l.lyrics = parsed;
+        l.source = LyricSource::Local;
+    }
+
+    // If no GSMTC track is currently active/playing, start the local clock from 0
+    // so the offline fixture can be inspected immediately.
+    let should_start_local = state
+        .clock
+        .lock()
+        .map(|c| !c.is_playing)
+        .unwrap_or(false);
+    if should_start_local {
+        if let Ok(mut c) = state.clock.lock() {
+            c.reset_for_track(0, true, Instant::now());
+        }
+        if let Ok(mut t) = state.track.lock() {
+            if t.title.is_empty() {
+                t.title = "Glass Lanterns (Offline Fixture)".to_string();
+                t.artist = "Workshop Test Ensemble".to_string();
+            }
+        }
+    }
+
+    Ok(format!("loaded {line_count} lines from {}", path.display()))
+}
+
+pub fn run() {
+    let clock = Arc::new(Mutex::new(InterpolatedClock::new(Instant::now())));
+    let track = Arc::new(Mutex::new(TrackInfo::default()));
+    let lyrics = Arc::new(Mutex::new(LyricState::default()));
+    let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+    let ring = Arc::new(Mutex::new(AudioRingBuffer::new(RING_BUFFER_CAPACITY)));
+    let req_guard = RequestGuard::new();
+
+    let (track_tx, track_rx) = mpsc::channel::<TrackInfo>();
+
+    let app_state = AppState {
+        clock: Arc::clone(&clock),
+        track: Arc::clone(&track),
+        lyrics: Arc::clone(&lyrics),
+        rms_bits: Arc::clone(&rms_bits),
+        _ring: Arc::clone(&ring),
+        _req_guard: req_guard.clone(),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![nudge_offset, reload_sample_lrc])
+        .setup(move |app| {
+            // Start WASAPI loopback capture on its dedicated high-priority thread.
+            spawn_wasapi_loopback(Arc::clone(&ring), Arc::clone(&rms_bits));
+
+            // Start GSMTC watcher thread.
+            spawn_gsmtc_watcher(Arc::clone(&clock), Arc::clone(&track), track_tx);
+
+            // Spawn track-change listener -> Tier 1 cache / Tier 2 LRCLIB waterfall.
+            let lyrics_for_fetch = Arc::clone(&lyrics);
+            let guard_for_fetch = req_guard.clone();
+            let http_client = build_http_client();
+            tauri::async_runtime::spawn(async move {
+                let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<TrackInfo>();
+                std::thread::Builder::new()
+                    .name("track-bridge".to_string())
+                    .spawn(move || {
+                        while let Ok(info) = track_rx.recv() {
+                            if async_tx.send(info).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .expect("failed to spawn track-bridge thread");
+
+                while let Some(info) = async_rx.recv().await {
+                    let req_id = guard_for_fetch.next_id();
+                    let duration_secs = (info.duration_ms.max(0) / 1000) as u64;
+                    let key = cache_key(&info.artist, &info.title, duration_secs);
+                    let saved_offset = load_track_offset(&offsets_file_path(), &key);
+
+                    // Reset state for new track immediately.
+                    if let Ok(mut l) = lyrics_for_fetch.lock() {
+                        l.lyrics = ParsedLyrics::default();
+                        l.source = LyricSource::None;
+                        l.offset_ms = saved_offset;
+                        l.active_cache_key = Some(key);
+                    }
+
+                    let cache = cache_dir();
+                    // Tier 1: disk cache
+                    if let Some(cached) =
+                        load_from_cache(&cache, &info.artist, &info.title, duration_secs)
+                    {
+                        if guard_for_fetch.is_current(req_id) {
+                            eprintln!(
+                                "[lyrics] req_id={req_id} cache hit for \"{} - {}\" ({} lines)",
+                                info.artist,
+                                info.title,
+                                cached.lines.len()
+                            );
+                            if let Ok(mut l) = lyrics_for_fetch.lock() {
+                                l.lyrics = cached;
+                                l.source = LyricSource::Cache;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Tier 2: LRCLIB online fetch (guarded by monotonic req_id)
+                    let client = http_client.clone();
+                    let lyrics_ref = Arc::clone(&lyrics_for_fetch);
+                    let guard_ref = guard_for_fetch.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let fetched = fetch_lrclib(
+                            &client,
+                            &info.artist,
+                            &info.title,
+                            &info.album,
+                            duration_secs,
+                        )
+                        .await;
+
+                        if !guard_ref.is_current(req_id) {
+                            eprintln!("[lyrics] discarding stale req_id={req_id}");
+                            return;
+                        }
+
+                        if let Some(raw_lrc) = fetched {
+                            let parsed = parse_lrc(&raw_lrc);
+                            if !parsed.lines.is_empty() {
+                                if let Err(e) = save_to_cache(
+                                    &cache,
+                                    &info.artist,
+                                    &info.title,
+                                    duration_secs,
+                                    &raw_lrc,
+                                ) {
+                                    eprintln!("[lyrics] failed to write cache: {e}");
+                                }
+                                if guard_ref.is_current(req_id) {
+                                    eprintln!(
+                                        "[lyrics] req_id={req_id} lrclib hit for \"{} - {}\" ({} lines)",
+                                        info.artist,
+                                        info.title,
+                                        parsed.lines.len()
+                                    );
+                                    if let Ok(mut l) = lyrics_ref.lock() {
+                                        l.lyrics = parsed;
+                                        l.source = LyricSource::Lrclib;
+                                    }
+                                }
+                            }
+                        } else {
+                            eprintln!(
+                                "[lyrics] req_id={req_id} no synced lyrics for \"{} - {}\"",
+                                info.artist, info.title
+                            );
+                        }
+                    });
+                }
+            });
+
+            // 60Hz SyncFrame emitter
+            let handle = app.app_handle().clone();
+            let clock_emit = Arc::clone(&clock);
+            let track_emit = Arc::clone(&track);
+            let lyrics_emit = Arc::clone(&lyrics);
+            let rms_emit = Arc::clone(&rms_bits);
+
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_millis(16));
+                loop {
+                    ticker.tick().await;
+                    let now = Instant::now();
+                    let (time_ms, is_playing, anchor_drift_ms) = match clock_emit.lock() {
+                        Ok(c) => (c.now_ms(now), c.is_playing, c.anchor_drift_ms),
+                        Err(_) => (0, false, 0),
+                    };
+
+                    let (track_title, artist) = match track_emit.lock() {
+                        Ok(t) => (t.title.clone(), t.artist.clone()),
+                        Err(_) => (String::new(), String::new()),
+                    };
+
+                    let rms = f32::from_bits(rms_emit.load(Ordering::Acquire));
+
+                    let frame = match lyrics_emit.lock() {
+                        Ok(l) => {
+                            let lookup = l.lyrics.lookup(time_ms + l.offset_ms);
+                            SyncFrame {
+                                track_title,
+                                artist,
+                                is_playing,
+                                time_ms,
+                                anchor_drift_ms,
+                                offset_ms: l.offset_ms,
+                                current_word: lookup.current_word,
+                                current_line: lookup.current_line,
+                                next_line: lookup.next_line,
+                                word_progress: lookup.word_progress,
+                                word_source: lookup.word_source,
+                                lyric_source: l.source,
+                                aligner_state: AlignerState::Idle,
+                                align_latency_ms: 0,
+                                rms,
+                            }
+                        }
+                        Err(_) => SyncFrame {
+                            track_title,
+                            artist,
+                            is_playing,
+                            time_ms,
+                            anchor_drift_ms,
+                            word_source: WordSource::None,
+                            lyric_source: LyricSource::None,
+                            aligner_state: AlignerState::Idle,
+                            rms,
+                            ..Default::default()
+                        },
+                    };
+
+                    let _ = handle.emit("sync-frame", &frame);
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

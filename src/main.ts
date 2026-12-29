@@ -23,7 +23,12 @@ if (!root) {
 }
 
 const stage = createKineticStage(root);
-const debugHud = createDebugHud(root);
+const debugHud = createDebugHud(root, {
+  onToggleSweep: () => {
+    const enabled = stage.toggleSweep();
+    debugHud.setStatusNote(`sweep: ${enabled ? "on" : "off"}`);
+  },
+});
 
 let lastKnownGlobalOffset = 0;
 
@@ -116,6 +121,9 @@ window.addEventListener("keydown", (event) => {
     debugHud.setStatusNote(`preset: ${next}`);
   } else if (event.key === "d" || event.key === "D") {
     debugHud.toggle();
+  } else if ((event.key === "s" || event.key === "S") && debugHud.isVisible()) {
+    const enabled = stage.toggleSweep();
+    debugHud.setStatusNote(`sweep: ${enabled ? "on" : "off"}`);
   } else if (event.key === "f" || event.key === "F") {
     const next = stage.cycleFont(event.shiftKey ? -1 : 1);
     debugHud.setStatusNote(`font: ${next.label}`);

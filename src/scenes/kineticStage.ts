@@ -57,6 +57,7 @@ export interface KineticStageInfo {
   iconCooldownMs: number;
   zoomWord: string;
   zoomScale: number;
+  sweepEnabled: boolean;
 }
 
 export interface KineticStage {
@@ -69,6 +70,8 @@ export interface KineticStage {
   isInkEnabled(): boolean;
   toggleIcons(): boolean;
   isIconsEnabled(): boolean;
+  toggleSweep(): boolean;
+  isSweepEnabled(): boolean;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
@@ -120,6 +123,8 @@ const DISPLAY_FONT_STACK =
 const LINE_HEIGHT_RATIO = 0.92;
 const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
+const FADE_IN_SEC = 0.34;
+const SWEEP_STORAGE_KEY = "lyrics.sweepEnabled";
 const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
@@ -186,6 +191,28 @@ function easeOutExpo(t: number): number {
   if (t >= 1) return 1;
   if (t <= 0) return 0;
   return 1 - Math.pow(2, -10 * t);
+}
+
+function easeOutCubic(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function loadSweepEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(SWEEP_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveSweepEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(SWEEP_STORAGE_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
@@ -415,6 +442,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let sRms = 0;
   let inkEnabled = true;
   let iconsEnabled = true;
+  let sweepEnabled = loadSweepEnabled();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
@@ -596,8 +624,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     if (textAlpha <= 0.005) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
+    const fadeEase = sweepEnabled ? 1 : easeOutCubic(Math.min(1, ageSec / FADE_IN_SEC));
+    const fadeSettleY = sweepEnabled ? 0 : (1 - fadeEase) * 8;
     c.save();
-    c.globalAlpha = textAlpha;
+    c.globalAlpha = textAlpha * fadeEase;
     if (
       applyCamera &&
       (Math.abs(camScale - 1) > 0.0005 || Math.abs(camOffsetX) > 0.05 || Math.abs(camOffsetY) > 0.05)
@@ -637,19 +667,23 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const rEnd = row.charEnd / layout.totalChars;
         const localP = Math.max(0, Math.min(1, (progress - rStart) / Math.max(1e-4, rEnd - rStart)));
 
-        // Crisp baseline slit-rise (220ms easeOutExpo) + weighted sink during Stage 2 exit
-        const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
-        const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05;
+        // Sweep mode: baseline slit-rise + feathered gradient sweep.
+        // Fade mode (default): crisp solid fg with gentle 8px upward settle.
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
-
-        c.save();
-        c.beginPath();
-        c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
-        c.clip();
-
-        c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
-        c.fillText(row.text, rowLeft, rowCenterY + riseY + sinkY);
-        c.restore();
+        if (sweepEnabled) {
+          const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
+          const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05;
+          c.save();
+          c.beginPath();
+          c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
+          c.clip();
+          c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
+          c.fillText(row.text, rowLeft, rowCenterY + riseY + sinkY);
+          c.restore();
+        } else {
+          c.fillStyle = fgHex;
+          c.fillText(row.text, rowLeft, rowCenterY + fadeSettleY + sinkY);
+        }
       });
 
       c.restore();
@@ -669,21 +703,24 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const span = Math.max(1e-4, rEnd - rStart);
       const localP = Math.max(0, Math.min(1, (progress - rStart) / span));
 
-      // Crisp baseline slit-rise per chunk (220ms easeOutExpo) + weighted sink during Stage 2 exit
-      const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
-      const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08;
+      // Sweep mode: baseline slit-rise + feathered gradient sweep.
+      // Fade mode (default): crisp solid fg with gentle 8px upward settle.
       const sinkY = exitEase * layout.lineHeightPx * 0.92;
-      const drawY = rowCenterY + riseY + sinkY;
-
-      c.save();
-      c.beginPath();
-      c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
-      c.clip();
-
-      const rowLeft = centerX - row.width * 0.5;
-      c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
-      c.fillText(row.text, centerX, drawY);
-      c.restore();
+      if (sweepEnabled) {
+        const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
+        const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08;
+        c.save();
+        c.beginPath();
+        c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
+        c.clip();
+        const rowLeft = centerX - row.width * 0.5;
+        c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
+        c.fillText(row.text, centerX, rowCenterY + riseY + sinkY);
+        c.restore();
+      } else {
+        c.fillStyle = fgHex;
+        c.fillText(row.text, centerX, rowCenterY + fadeSettleY + sinkY);
+      }
     });
     c.restore();
   };
@@ -843,6 +880,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     isIconsEnabled(): boolean {
       return iconsEnabled;
     },
+    toggleSweep(): boolean {
+      sweepEnabled = !sweepEnabled;
+      saveSweepEnabled(sweepEnabled);
+      return sweepEnabled;
+    },
+    isSweepEnabled(): boolean {
+      return sweepEnabled;
+    },
     cycleFont(step: 1 | -1 = 1): DisplayFont {
       const next = nextDisplayFont(activeFont.id, step);
       activeFont = next;
@@ -900,6 +945,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         iconCooldownMs: cooldownRemMs,
         zoomWord: camScale > 1.005 ? (focalTarget ? focalTarget.word : lastZoomWord) : "",
         zoomScale: camScale,
+        sweepEnabled,
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {

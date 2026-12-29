@@ -15,11 +15,15 @@ export interface DebugHud {
   ): void;
 }
 
+export interface DebugHudCallbacks {
+  onToggleSweep?: () => void;
+}
+
 /**
  * Compact, translucent debug HUD overlay (hidden by default, toggled with `D`).
  * Preserves all Phase 0/1/2 metrics, FFT bars, beat indicator, and palette swatches.
  */
-export function createDebugHud(root: HTMLElement): DebugHud {
+export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks): DebugHud {
   const overlay = document.createElement("div");
   overlay.style.position = "fixed";
   overlay.style.inset = "0";
@@ -55,7 +59,24 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const headerOffsetEl = document.createElement("span");
   headerOffsetEl.style.color = "#cfcfcf";
 
-  headerRight.append(statusNoteEl, headerOffsetEl);
+  const sweepBtn = document.createElement("button");
+  sweepBtn.type = "button";
+  sweepBtn.textContent = "sweep: OFF";
+  sweepBtn.style.pointerEvents = "auto";
+  sweepBtn.style.cursor = "pointer";
+  sweepBtn.style.fontFamily = "inherit";
+  sweepBtn.style.fontSize = "11px";
+  sweepBtn.style.padding = "2px 8px";
+  sweepBtn.style.borderRadius = "3px";
+  sweepBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  sweepBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  sweepBtn.style.color = "#b8b8b8";
+  sweepBtn.title = "Toggle feathered line sweep vs clean fade-in (S while HUD open)";
+  sweepBtn.addEventListener("click", () => {
+    callbacks?.onToggleSweep?.();
+  });
+
+  headerRight.append(statusNoteEl, sweepBtn, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -211,7 +232,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const swAccent2 = makeSwatch("accent2");
 
   const legend = document.createElement("span");
-  legend.textContent = "1/2/3/Tab preset   D hud   [ / ] track ±50ms   Shift+[ / ] global ±50ms   R sample.lrc";
+  legend.textContent = "1/2/3/Tab preset   D hud   S sweep   [ / ] track ±50ms   Shift+[ / ] global ±50ms   R sample.lrc";
   legend.style.color = "#888";
   legend.style.fontSize = "11px";
   legend.style.whiteSpace = "nowrap";
@@ -267,6 +288,18 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       const offsetFormatted = `${frame.offsetMs >= 0 ? "+" : ""}${Math.round(frame.offsetMs)}ms`;
       const headerOffsetText = `offset ${offsetFormatted}`;
       if (headerOffsetEl.textContent !== headerOffsetText) headerOffsetEl.textContent = headerOffsetText;
+
+      const sweepText = `sweep: ${stageInfo.sweepEnabled ? "ON" : "OFF"}`;
+      if (sweepBtn.textContent !== sweepText) {
+        sweepBtn.textContent = sweepText;
+        sweepBtn.style.color = stageInfo.sweepEnabled ? "#0b0b0b" : "#b8b8b8";
+        sweepBtn.style.background = stageInfo.sweepEnabled
+          ? theme.accent
+          : "rgba(255, 255, 255, 0.06)";
+        sweepBtn.style.borderColor = stageInfo.sweepEnabled
+          ? theme.accent
+          : "rgba(255, 255, 255, 0.22)";
+      }
 
       const playingText = String(frame.isPlaying);
       if (mPlaying.textContent !== playingText) mPlaying.textContent = playingText;

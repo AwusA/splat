@@ -7,6 +7,7 @@ export interface DebugHud {
   toggle(): boolean;
   setStatusNote(note: string): void;
   setOverlayEnabled(enabled: boolean): void;
+  setOverlayLocked(locked: boolean): void;
   render(
     frame: SyncFrame,
     bands: AudioBands,
@@ -21,6 +22,8 @@ export interface DebugHudCallbacks {
   onToggleNsfw?: () => void;
   onToggleZoom?: () => void;
   onToggleOverlay?: () => void;
+  onToggleOverlayLock?: () => void;
+  onSnapOverlay?: (preset: "top" | "mid" | "bot") => void;
 }
 
 /**
@@ -55,8 +58,10 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
 
   const headerRight = document.createElement("span");
   headerRight.style.display = "flex";
+  headerRight.style.flexWrap = "wrap";
+  headerRight.style.justifyContent = "flex-end";
   headerRight.style.alignItems = "center";
-  headerRight.style.gap = "16px";
+  headerRight.style.gap = "8px 10px";
 
   const statusNoteEl = document.createElement("span");
   statusNoteEl.style.color = "#a8a8a8";
@@ -139,7 +144,64 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     callbacks?.onToggleOverlay?.();
   });
 
-  headerRight.append(statusNoteEl, overlayBtn, zoomBtn, wipeBtn, nsfwBtn, headerOffsetEl);
+  const dragBtn = document.createElement("button");
+  dragBtn.type = "button";
+  dragBtn.textContent = "overlay drag: LOCKED";
+  dragBtn.style.pointerEvents = "auto";
+  dragBtn.style.cursor = "pointer";
+  dragBtn.style.fontFamily = "inherit";
+  dragBtn.style.fontSize = "11px";
+  dragBtn.style.padding = "2px 8px";
+  dragBtn.style.borderRadius = "3px";
+  dragBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  dragBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  dragBtn.style.color = "#b8b8b8";
+  dragBtn.style.opacity = "0.45";
+  dragBtn.title = "Unlock overlay to drag it into position, then lock for click-through";
+  dragBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dragBtn.blur();
+    callbacks?.onToggleOverlayLock?.();
+  });
+
+  const makeSnapBtn = (label: string, preset: "top" | "mid" | "bot") => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.pointerEvents = "auto";
+    b.style.cursor = "pointer";
+    b.style.fontFamily = "inherit";
+    b.style.fontSize = "10px";
+    b.style.padding = "2px 6px";
+    b.style.borderRadius = "3px";
+    b.style.border = "1px solid rgba(255, 255, 255, 0.2)";
+    b.style.background = "rgba(255, 255, 255, 0.05)";
+    b.style.color = "#b8b8b8";
+    b.style.opacity = "0.45";
+    b.title = `Snap overlay to ${preset}`;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      b.blur();
+      callbacks?.onSnapOverlay?.(preset);
+    });
+    return b;
+  };
+  const snapTopBtn = makeSnapBtn("Top", "top");
+  const snapMidBtn = makeSnapBtn("Mid", "mid");
+  const snapBotBtn = makeSnapBtn("Bot", "bot");
+
+  headerRight.append(
+    statusNoteEl,
+    overlayBtn,
+    dragBtn,
+    snapTopBtn,
+    snapMidBtn,
+    snapBotBtn,
+    zoomBtn,
+    wipeBtn,
+    nsfwBtn,
+    headerOffsetEl
+  );
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -340,6 +402,17 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
       overlayBtn.style.color = enabled ? "#0b0b0b" : "#b8b8b8";
       overlayBtn.style.background = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.06)";
       overlayBtn.style.borderColor = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.22)";
+      const op = enabled ? "1" : "0.45";
+      dragBtn.style.opacity = op;
+      snapTopBtn.style.opacity = op;
+      snapMidBtn.style.opacity = op;
+      snapBotBtn.style.opacity = op;
+    },
+    setOverlayLocked(locked: boolean): void {
+      dragBtn.textContent = `overlay drag: ${locked ? "LOCKED" : "MOVE"}`;
+      dragBtn.style.color = locked ? "#b8b8b8" : "#0b0b0b";
+      dragBtn.style.background = locked ? "rgba(255, 255, 255, 0.06)" : "#f9c74f";
+      dragBtn.style.borderColor = locked ? "rgba(255, 255, 255, 0.22)" : "#f9c74f";
     },
     render(frame, bands, theme, beatTriggered, stageInfo): void {
       const now = performance.now();

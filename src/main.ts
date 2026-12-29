@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createDebugHud } from "./scenes/bareSync";
 import { createControlPill, type OffsetScope } from "./scenes/controlPill";
 import { createKineticStage } from "./scenes/kineticStage";
@@ -50,6 +51,50 @@ void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
 });
 
 if (isOverlay) {
+  const dragFrame = document.createElement("div");
+  dragFrame.setAttribute("data-tauri-drag-region", "");
+  dragFrame.style.position = "fixed";
+  dragFrame.style.inset = "0";
+  dragFrame.style.zIndex = "100";
+  dragFrame.style.display = "none";
+  dragFrame.style.boxSizing = "border-box";
+  dragFrame.style.border = "2px dashed rgba(244, 242, 238, 0.72)";
+  dragFrame.style.borderRadius = "8px";
+  dragFrame.style.background = "rgba(0, 0, 0, 0.25)";
+  dragFrame.style.cursor = "grab";
+
+  const dragBadge = document.createElement("span");
+  dragBadge.setAttribute("data-tauri-drag-region", "");
+  dragBadge.textContent = "Drag to move";
+  dragBadge.style.position = "absolute";
+  dragBadge.style.top = "8px";
+  dragBadge.style.left = "10px";
+  dragBadge.style.padding = "2px 8px";
+  dragBadge.style.borderRadius = "4px";
+  dragBadge.style.background = "rgba(0, 0, 0, 0.55)";
+  dragBadge.style.color = "#f4f2ee";
+  dragBadge.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  dragBadge.style.fontSize = "11px";
+  dragBadge.style.letterSpacing = "0.04em";
+  dragBadge.style.pointerEvents = "none";
+  dragFrame.appendChild(dragBadge);
+  root.appendChild(dragFrame);
+
+  dragFrame.addEventListener("mousedown", (e) => {
+    if (e.button === 0) {
+      dragFrame.style.cursor = "grabbing";
+      void getCurrentWindow()
+        .startDragging()
+        .finally(() => {
+          dragFrame.style.cursor = "grab";
+        });
+    }
+  });
+
+  void listen<boolean>("overlay-move-mode", (event) => {
+    dragFrame.style.display = event.payload ? "block" : "none";
+  });
+
   function tickOverlay(): void {
     try {
       const frame = getFrame();
@@ -65,6 +110,7 @@ if (isOverlay) {
   requestAnimationFrame(tickOverlay);
 } else {
   let overlayEnabled = false;
+  let overlayLocked = true;
 
   const debugHud = createDebugHud(root, {
     onTogglePageWipe: () => {
@@ -85,10 +131,37 @@ if (isOverlay) {
         .then((actual) => {
           overlayEnabled = actual;
           debugHud.setOverlayEnabled(actual);
+          if (!actual) {
+            overlayLocked = true;
+            debugHud.setOverlayLocked(true);
+          }
           debugHud.setStatusNote(`overlay: ${actual ? "on" : "off"}`);
         })
         .catch((err) => {
           debugHud.setStatusNote(`overlay error: ${String(err)}`);
+        });
+    },
+    onToggleOverlayLock: () => {
+      if (!overlayEnabled) return;
+      const targetLocked = !overlayLocked;
+      void invoke<boolean>("set_overlay_locked", { locked: targetLocked })
+        .then((actualLocked) => {
+          overlayLocked = actualLocked;
+          debugHud.setOverlayLocked(actualLocked);
+          debugHud.setStatusNote(actualLocked ? "overlay: locked" : "overlay: move mode");
+        })
+        .catch((err) => {
+          debugHud.setStatusNote(`overlay lock error: ${String(err)}`);
+        });
+    },
+    onSnapOverlay: (preset) => {
+      if (!overlayEnabled) return;
+      void invoke("snap_overlay", { preset })
+        .then(() => {
+          debugHud.setStatusNote(`overlay snap: ${preset}`);
+        })
+        .catch((err) => {
+          debugHud.setStatusNote(`snap error: ${String(err)}`);
         });
     },
   });

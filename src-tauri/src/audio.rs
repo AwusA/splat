@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
 use windows::core::GUID;
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -16,9 +18,15 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
 
+use crate::models::AudioBands;
+
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 pub const RING_BUFFER_SECONDS: usize = 30;
 pub const RING_BUFFER_CAPACITY: usize = TARGET_SAMPLE_RATE as usize * RING_BUFFER_SECONDS;
+pub const FFT_SIZE: usize = 1024;
+const BEAT_COOLDOWN: Duration = Duration::from_millis(140);
+const BEAT_MIN_ENERGY: f32 = 0.04;
+const BEAT_THRESHOLD_MULT: f32 = 1.45;
 
 const WAVE_FORMAT_PCM_TAG: u16 = 0x0001;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
@@ -167,6 +175,177 @@ pub fn compute_rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt().clamp(0.0, 1.0) as f32
 }
 
+pub struct FftBandExtractor {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    history: Vec<f32>,
+    scratch: Vec<Complex<f32>>,
+    sample_rate: u32,
+    bass_range: (usize, usize),
+    mid_range: (usize, usize),
+    high_range: (usize, usize),
+    bass_env: f32,
+    mid_env: f32,
+    high_env: f32,
+    rms_env: f32,
+    bass_avg: f32,
+    last_beat_at: Option<Instant>,
+}
+
+impl FftBandExtractor {
+    pub fn new(sample_rate: u32) -> Self {
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let window: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| {
+                0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos())
+            })
+            .collect();
+
+        let bin_hz = sample_rate.max(1) as f32 / FFT_SIZE as f32;
+        let max_bin = FFT_SIZE / 2;
+        let to_bin = |hz: f32| ((hz / bin_hz).round() as usize).clamp(1, max_bin);
+
+        let bass_lo = to_bin(20.0);
+        let bass_hi = to_bin(160.0).max(bass_lo + 1).min(max_bin);
+        let mid_lo = bass_hi;
+        let mid_hi = to_bin(2_000.0).max(mid_lo + 1).min(max_bin);
+        let high_lo = mid_hi;
+        let high_hi = to_bin(12_000.0).max(high_lo + 1).min(max_bin);
+
+        Self {
+            fft,
+            window,
+            history: vec![0.0; FFT_SIZE],
+            scratch: vec![Complex::new(0.0, 0.0); FFT_SIZE],
+            sample_rate: sample_rate.max(1),
+            bass_range: (bass_lo, bass_hi),
+            mid_range: (mid_lo, mid_hi),
+            high_range: (high_lo, high_hi),
+            bass_env: 0.0,
+            mid_env: 0.0,
+            high_env: 0.0,
+            rms_env: 0.0,
+            bass_avg: 0.0,
+            last_beat_at: None,
+        }
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        if sample_rate.max(1) != self.sample_rate {
+            *self = Self::new(sample_rate);
+        }
+    }
+
+    fn smooth_envelope(current: f32, target: f32) -> f32 {
+        let coeff = if target > current { 0.65 } else { 0.18 };
+        (current + (target - current) * coeff).clamp(0.0, 1.0)
+    }
+
+    fn band_magnitude(spectrum: &[Complex<f32>], range: (usize, usize), norm: f32) -> f32 {
+        if range.1 <= range.0 {
+            return 0.0;
+        }
+        let mut sum_sq = 0.0f32;
+        for bin in &spectrum[range.0..range.1] {
+            let mag = bin.norm() * norm;
+            sum_sq += mag * mag;
+        }
+        let rms_mag = (sum_sq / (range.1 - range.0) as f32).sqrt();
+        // Gentle perceptual compression so both quiet and loud tracks stay readable in 0..1.
+        (rms_mag * 2.4).sqrt().clamp(0.0, 1.0)
+    }
+
+    pub fn process(&mut self, mono_samples: &[f32], now: Instant) -> AudioBands {
+        if mono_samples.is_empty() {
+            return AudioBands {
+                bass: self.bass_env,
+                mid: self.mid_env,
+                high: self.high_env,
+                rms: self.rms_env,
+                is_beat: false,
+            };
+        }
+
+        // Slide new samples into the FFT window buffer.
+        if mono_samples.len() >= FFT_SIZE {
+            let start = mono_samples.len() - FFT_SIZE;
+            self.history.copy_from_slice(&mono_samples[start..]);
+        } else {
+            let keep = FFT_SIZE - mono_samples.len();
+            self.history.copy_within(mono_samples.len().., 0);
+            self.history[keep..].copy_from_slice(mono_samples);
+        }
+
+        let raw_rms = compute_rms(&self.history);
+        for i in 0..FFT_SIZE {
+            self.scratch[i] = Complex::new(self.history[i] * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.scratch);
+
+        // Compensate for FFT length and Hann window coherent gain (~0.5).
+        let norm = 4.0 / FFT_SIZE as f32;
+        let raw_bass = Self::band_magnitude(&self.scratch, self.bass_range, norm);
+        let raw_mid = Self::band_magnitude(&self.scratch, self.mid_range, norm);
+        let raw_high = Self::band_magnitude(&self.scratch, self.high_range, norm);
+
+        let is_beat = {
+            let cooled_down = self
+                .last_beat_at
+                .map(|t| now.saturating_duration_since(t) >= BEAT_COOLDOWN)
+                .unwrap_or(true);
+            let spike = raw_bass > BEAT_MIN_ENERGY
+                && raw_bass > self.bass_avg * BEAT_THRESHOLD_MULT + 0.03;
+            let triggered = cooled_down && spike;
+            if triggered {
+                self.last_beat_at = Some(now);
+            }
+            self.bass_avg = self.bass_avg * 0.90 + raw_bass * 0.10;
+            triggered
+        };
+
+        self.bass_env = Self::smooth_envelope(self.bass_env, raw_bass);
+        self.mid_env = Self::smooth_envelope(self.mid_env, raw_mid);
+        self.high_env = Self::smooth_envelope(self.high_env, raw_high);
+        self.rms_env = Self::smooth_envelope(self.rms_env, (raw_rms * 2.2).clamp(0.0, 1.0));
+
+        AudioBands {
+            bass: self.bass_env,
+            mid: self.mid_env,
+            high: self.high_env,
+            rms: self.rms_env,
+            is_beat,
+        }
+    }
+
+    pub fn decay_silence(&mut self) -> AudioBands {
+        self.bass_env *= 0.80;
+        self.mid_env *= 0.80;
+        self.high_env *= 0.80;
+        self.rms_env *= 0.80;
+        self.bass_avg *= 0.92;
+        if self.bass_env < 0.002 {
+            self.bass_env = 0.0;
+        }
+        if self.mid_env < 0.002 {
+            self.mid_env = 0.0;
+        }
+        if self.high_env < 0.002 {
+            self.high_env = 0.0;
+        }
+        if self.rms_env < 0.002 {
+            self.rms_env = 0.0;
+        }
+        AudioBands {
+            bass: self.bass_env,
+            mid: self.mid_env,
+            high: self.high_env,
+            rms: self.rms_env,
+            is_beat: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum SampleEncoding {
     Float32,
@@ -271,9 +450,20 @@ unsafe fn decode_mono(
     }
 }
 
+fn publish_bands_nonblocking(shared: &Arc<Mutex<AudioBands>>, next: AudioBands) {
+    if let Ok(mut guard) = shared.try_lock() {
+        let latched_beat = guard.is_beat || next.is_beat;
+        *guard = AudioBands {
+            is_beat: latched_beat,
+            ..next
+        };
+    }
+}
+
 unsafe fn run_loopback_session(
     ring: &Arc<Mutex<AudioRingBuffer>>,
     rms_bits: &Arc<AtomicU32>,
+    bands: &Arc<Mutex<AudioBands>>,
 ) -> windows::core::Result<()> {
     let enumerator: IMMDeviceEnumerator =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -310,6 +500,7 @@ unsafe fn run_loopback_session(
     audio_client.Start()?;
 
     let mut resampler = LinearResampler::new(src_rate, TARGET_SAMPLE_RATE);
+    let mut fft_extractor = FftBandExtractor::new(src_rate);
     let mut mono_buf: Vec<f32> = Vec::with_capacity(4096);
     let mut resampled_buf: Vec<f32> = Vec::with_capacity(2048);
     let mut last_packet_at = Instant::now();
@@ -338,6 +529,11 @@ unsafe fn run_loopback_session(
             );
             capture_client.ReleaseBuffer(num_frames)?;
 
+            let now = Instant::now();
+            fft_extractor.set_sample_rate(src_rate);
+            let next_bands = fft_extractor.process(&mono_buf, now);
+            publish_bands_nonblocking(bands, next_bands);
+
             resampled_buf.clear();
             resampler.process(&mono_buf, &mut resampled_buf);
 
@@ -345,7 +541,6 @@ unsafe fn run_loopback_session(
                 let rms = compute_rms(&resampled_buf);
                 rms_bits.store(rms.to_bits(), Ordering::Release);
 
-                let now = Instant::now();
                 if let Ok(mut guard) = ring.lock() {
                     guard.push_samples(&resampled_buf, now);
                 }
@@ -368,6 +563,8 @@ unsafe fn run_loopback_session(
                         guard.push_samples(&zero_buf, now);
                     }
                     rms_bits.store(0.0f32.to_bits(), Ordering::Release);
+                    let decayed = fft_extractor.decay_silence();
+                    publish_bands_nonblocking(bands, decayed);
                     last_packet_at = now;
                 }
             }
@@ -376,7 +573,11 @@ unsafe fn run_loopback_session(
     }
 }
 
-pub fn spawn_wasapi_loopback(ring: Arc<Mutex<AudioRingBuffer>>, rms_bits: Arc<AtomicU32>) {
+pub fn spawn_wasapi_loopback(
+    ring: Arc<Mutex<AudioRingBuffer>>,
+    rms_bits: Arc<AtomicU32>,
+    bands: Arc<Mutex<AudioBands>>,
+) {
     std::thread::Builder::new()
         .name("wasapi-loopback".to_string())
         .spawn(move || unsafe {
@@ -384,9 +585,10 @@ pub fn spawn_wasapi_loopback(ring: Arc<Mutex<AudioRingBuffer>>, rms_bits: Arc<At
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
             loop {
-                if let Err(e) = run_loopback_session(&ring, &rms_bits) {
+                if let Err(e) = run_loopback_session(&ring, &rms_bits, &bands) {
                     eprintln!("[audio] WASAPI loopback error: {e}; retrying in 2s");
                     rms_bits.store(0.0f32.to_bits(), Ordering::Release);
+                    publish_bands_nonblocking(&bands, AudioBands::default());
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
@@ -477,5 +679,49 @@ mod tests {
                 10,
             )
             .is_none());
+    }
+
+    fn make_sine(freq_hz: f32, sample_rate: u32, len: usize, amp: f32) -> Vec<f32> {
+        (0..len)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * freq_hz * i as f32 / sample_rate as f32).sin())
+            .collect()
+    }
+
+    #[test]
+    fn fft_bands_separate_bass_mid_high_and_detect_silence() {
+        let sr = 48_000;
+        let now = Instant::now();
+
+        let mut ext = FftBandExtractor::new(sr);
+        let silence = ext.process(&vec![0.0; FFT_SIZE], now);
+        assert_eq!(silence.bass, 0.0);
+        assert_eq!(silence.mid, 0.0);
+        assert_eq!(silence.high, 0.0);
+        assert!(!silence.is_beat);
+
+        let mut ext_bass = FftBandExtractor::new(sr);
+        let bass_b = ext_bass.process(&make_sine(80.0, sr, FFT_SIZE, 0.5), now);
+        assert!(bass_b.bass > bass_b.mid && bass_b.bass > bass_b.high, "{bass_b:?}");
+
+        let mut ext_mid = FftBandExtractor::new(sr);
+        let mid_b = ext_mid.process(&make_sine(800.0, sr, FFT_SIZE, 0.5), now);
+        assert!(mid_b.mid > mid_b.bass && mid_b.mid > mid_b.high, "{mid_b:?}");
+
+        let mut ext_high = FftBandExtractor::new(sr);
+        let high_b = ext_high.process(&make_sine(6_000.0, sr, FFT_SIZE, 0.5), now);
+        assert!(high_b.high > high_b.bass && high_b.high > high_b.mid, "{high_b:?}");
+    }
+
+    #[test]
+    fn fft_detects_kick_onset_after_quiet_floor() {
+        let sr = 48_000;
+        let t0 = Instant::now();
+        let mut ext = FftBandExtractor::new(sr);
+        for i in 0..8 {
+            let b = ext.process(&vec![0.0; FFT_SIZE], t0 + Duration::from_millis(i * 20));
+            assert!(!b.is_beat);
+        }
+        let kick = ext.process(&make_sine(75.0, sr, FFT_SIZE, 0.7), t0 + Duration::from_millis(200));
+        assert!(kick.is_beat, "expected beat onset on kick: {kick:?}");
     }
 }

@@ -55,6 +55,7 @@ pub struct LyricLookup {
     pub current_line: String,
     pub next_line: String,
     pub word_progress: f32,
+    pub line_progress: f32,
     pub word_source: WordSource,
 }
 
@@ -65,6 +66,7 @@ impl Default for LyricLookup {
             current_line: String::new(),
             next_line: String::new(),
             word_progress: 0.0,
+            line_progress: 0.0,
             word_source: WordSource::None,
         }
     }
@@ -373,11 +375,15 @@ impl ParsedLyrics {
             (String::new(), 0.0)
         };
 
+        let line_dur = (line.end_ms - line.start_ms).max(1) as f32;
+        let line_progress = ((time_ms - line.start_ms) as f32 / line_dur).clamp(0.0, 1.0);
+
         LyricLookup {
             current_word,
             current_line: line.text.clone(),
             next_line,
             word_progress,
+            line_progress,
             word_source,
         }
     }
@@ -436,11 +442,13 @@ mod tests {
         assert_eq!(mid.current_word, "Lanterns");
         assert_eq!(mid.word_source, WordSource::Exact);
         assert!((mid.word_progress - 0.5).abs() < 1e-4);
+        assert!((mid.line_progress - 0.25).abs() < 1e-4);
         assert_eq!(mid.next_line, "Bright now");
 
         let gap = parsed.lookup(2200);
         assert_eq!(gap.word_source, WordSource::None);
         assert!(gap.current_word.is_empty());
+        assert_eq!(gap.line_progress, 0.0);
         assert_eq!(gap.next_line, "Bright now");
     }
 
@@ -473,7 +481,11 @@ mod tests {
         let est = parsed.lookup(1500);
         assert_eq!(est.current_word, "bbbbbbbb");
         assert_eq!(est.word_source, WordSource::Estimated);
+        assert!((est.line_progress - 0.25).abs() < 1e-4);
         assert_eq!(est.next_line, "next line");
+
+        let start = parsed.lookup(0);
+        assert_eq!(start.line_progress, 0.0);
     }
 
     #[test]

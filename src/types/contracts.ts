@@ -12,6 +12,7 @@ export interface SyncFrame {
   currentLine: string;
   nextLine: string;
   wordProgress: number;
+  lineProgress: number;
   wordSource: WordSource;
   lyricSource: LyricSource;
   alignerState: "idle" | "warming" | "ready" | "aligning" | "error";

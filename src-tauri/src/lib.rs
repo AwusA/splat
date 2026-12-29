@@ -346,6 +346,7 @@ pub fn run() {
                                 current_line: lookup.current_line,
                                 next_line: lookup.next_line,
                                 word_progress: lookup.word_progress,
+                                line_progress: lookup.line_progress,
                                 word_source: lookup.word_source,
                                 lyric_source: l.source,
                                 aligner_state,

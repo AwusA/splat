@@ -37,26 +37,39 @@ export function createBareSyncHud(root: HTMLElement): BareSyncHud {
   center.style.justifyContent = "center";
   center.style.flex = "1";
   center.style.textAlign = "center";
-  center.style.gap = "12px";
+  center.style.gap = "18px";
+  center.style.padding = "0 24px";
 
-  const wordEl = document.createElement("div");
-  wordEl.style.fontSize = "clamp(48px, 10vw, 128px)";
-  wordEl.style.fontWeight = "700";
-  wordEl.style.lineHeight = "1.05";
-  wordEl.style.letterSpacing = "-0.02em";
-  wordEl.style.minHeight = "1.1em";
+  const lineWrap = document.createElement("div");
+  lineWrap.style.display = "flex";
+  lineWrap.style.flexDirection = "column";
+  lineWrap.style.alignItems = "center";
+  lineWrap.style.gap = "18px";
+  lineWrap.style.willChange = "transform, opacity";
 
   const lineEl = document.createElement("div");
-  lineEl.style.fontSize = "16px";
-  lineEl.style.color = "#b8b8b8";
-  lineEl.style.minHeight = "1.3em";
+  lineEl.style.fontSize = "clamp(30px, 5vw, 68px)";
+  lineEl.style.fontWeight = "700";
+  lineEl.style.lineHeight = "1.2";
+  lineEl.style.letterSpacing = "-0.02em";
+  lineEl.style.maxWidth = "82vw";
+  lineEl.style.minHeight = "1.25em";
+  lineEl.style.backgroundClip = "text";
+  lineEl.style.setProperty("-webkit-background-clip", "text");
+  lineEl.style.color = "transparent";
+  lineEl.style.setProperty("-webkit-text-fill-color", "transparent");
+  lineEl.style.willChange = "background-image";
 
   const nextLineEl = document.createElement("div");
-  nextLineEl.style.fontSize = "13px";
-  nextLineEl.style.color = "#5c5c5c";
-  nextLineEl.style.minHeight = "1.2em";
+  nextLineEl.style.fontSize = "clamp(18px, 2.4vw, 28px)";
+  nextLineEl.style.fontWeight = "500";
+  nextLineEl.style.lineHeight = "1.3";
+  nextLineEl.style.maxWidth = "78vw";
+  nextLineEl.style.color = "rgba(240, 240, 240, 0.34)";
+  nextLineEl.style.minHeight = "1.3em";
 
-  center.append(wordEl, lineEl, nextLineEl);
+  lineWrap.append(lineEl, nextLineEl);
+  center.append(lineWrap);
 
   const footer = document.createElement("div");
   footer.style.display = "flex";
@@ -120,12 +133,22 @@ export function createBareSyncHud(root: HTMLElement): BareSyncHud {
   root.append(header, center, footer);
 
   let pendingNote = "";
+  let lastLineText = "";
+  let smoothedProgress = 0;
+  let lastRenderTime = performance.now();
+  let transitionStart = 0;
+  const TRANSITION_MS = 220;
+  const FEATHER_HALF_PCT = 19; // ~38% soft transition band
 
   return {
     setStatusNote(note: string): void {
       pendingNote = note;
     },
     render(frame: SyncFrame): void {
+      const now = performance.now();
+      const dt = Math.min(0.1, Math.max(0, (now - lastRenderTime) / 1000));
+      lastRenderTime = now;
+
       const titleText = frame.trackTitle
         ? frame.artist
           ? `${frame.artist} — ${frame.trackTitle}`
@@ -138,15 +161,55 @@ export function createBareSyncHud(root: HTMLElement): BareSyncHud {
         statusNoteEl.textContent = pendingNote;
       }
 
-      const displayWord = frame.currentWord || (frame.wordSource === "none" ? "·" : "");
-      if (wordEl.textContent !== displayWord) {
-        wordEl.textContent = displayWord;
+      const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
+      const lineChanged = frame.currentLine !== lastLineText;
+
+      if (lineChanged) {
+        lastLineText = frame.currentLine;
+        smoothedProgress = rawTarget;
+        if (frame.currentLine) {
+          transitionStart = now;
+        }
+      } else if (frame.isPlaying) {
+        if (rawTarget + 0.15 < smoothedProgress) {
+          // Seek backward within the same line -> snap immediately.
+          smoothedProgress = rawTarget;
+        } else {
+          const alpha = 1 - Math.exp(-14 * dt);
+          smoothedProgress += (rawTarget - smoothedProgress) * alpha;
+        }
       }
-      if (lineEl.textContent !== frame.currentLine) {
-        lineEl.textContent = frame.currentLine;
+
+      const displayLine = frame.currentLine || (frame.wordSource === "none" ? "·" : "");
+      if (lineEl.textContent !== displayLine) {
+        lineEl.textContent = displayLine;
       }
+
+      if (frame.currentLine) {
+        // Sweep center from -15% to 115% with ~38% feathered transition zone.
+        const centerPct = -15 + smoothedProgress * 130;
+        const startStop = centerPct - FEATHER_HALF_PCT;
+        const endStop = centerPct + FEATHER_HALF_PCT;
+        lineEl.style.backgroundImage = `linear-gradient(90deg, #ffffff ${startStop.toFixed(1)}%, rgba(255, 255, 255, 0.26) ${endStop.toFixed(1)}%)`;
+      } else {
+        lineEl.style.backgroundImage =
+          "linear-gradient(90deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.28) 100%)";
+      }
+
       if (nextLineEl.textContent !== frame.nextLine) {
         nextLineEl.textContent = frame.nextLine;
+      }
+
+      // Subtle vertical/opacity entrance transition when advancing to a new line.
+      if (transitionStart > 0 && now - transitionStart < TRANSITION_MS) {
+        const t = Math.max(0, Math.min(1, (now - transitionStart) / TRANSITION_MS));
+        const eased = 1 - Math.pow(1 - t, 3);
+        const yPx = (1 - eased) * 14;
+        lineWrap.style.transform = `translate3d(0, ${yPx.toFixed(2)}px, 0)`;
+        lineWrap.style.opacity = (0.35 + eased * 0.65).toFixed(3);
+      } else {
+        lineWrap.style.transform = "translate3d(0, 0, 0)";
+        lineWrap.style.opacity = "1";
       }
 
       const playingText = String(frame.isPlaying);

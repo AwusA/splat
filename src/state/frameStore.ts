@@ -11,6 +11,7 @@ let latestFrame: SyncFrame = {
   currentLine: "",
   nextLine: "",
   wordProgress: 0,
+  lineProgress: 0,
   wordSource: "none",
   lyricSource: "none",
   alignerState: "idle",

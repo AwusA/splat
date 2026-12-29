@@ -620,17 +620,26 @@ function buildFullFrameLayout(
           Math.min(0.84, rStart + rSpan * Math.max(0, Math.min(1, tp.punctOffset / safeRowW)))
         );
       } else {
-        // Question / Exclamation fire when sweep reaches the start of the word before the mark.
-        let triggerRow = lastRow;
-        let triggerX = lastRow.words[tp.wordIdx]?.xOffset ?? 0;
-        if (!tp.stem) {
-          if (tp.wordIdx > 0) {
-            triggerX = lastRow.words[tp.wordIdx - 1].xOffset;
-          } else if (rows.length > 1) {
-            triggerRow = rows[rows.length - 2];
-            triggerX = triggerRow.words[triggerRow.words.length - 1]?.xOffset ?? 0;
-          }
+        // Question fires 2 more words earlier than before; Exclamation keeps word-before trigger.
+        let triggerRowIdx = rows.length - 1;
+        let triggerWordIdx = tp.wordIdx;
+        let stepsBack = tp.stem ? 0 : 1;
+        if (tp.kind === "question") {
+          stepsBack += 2;
         }
+        while (stepsBack > 0) {
+          if (triggerWordIdx > 0) {
+            triggerWordIdx -= 1;
+          } else if (triggerRowIdx > 0) {
+            triggerRowIdx -= 1;
+            triggerWordIdx = Math.max(0, rows[triggerRowIdx].words.length - 1);
+          } else {
+            break;
+          }
+          stepsBack -= 1;
+        }
+        const triggerRow = rows[triggerRowIdx];
+        const triggerX = triggerRow.words[triggerWordIdx]?.xOffset ?? 0;
         if (triggerRow !== lastRow) {
           const prStart = triggerRow.charStart / totalChars;
           const prEnd = triggerRow.charEnd / totalChars;

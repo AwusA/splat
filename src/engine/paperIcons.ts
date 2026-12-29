@@ -2,31 +2,125 @@ import { getIconPath, type IconId } from "./iconMatcher";
 
 const SPAWN_COOLDOWN_SEC = 3.0;
 const MAX_ACTIVE_ICONS = 4;
-const BLOOM_SEC = 0.2;
+const ON_THREES_STEP_SEC = 0.125; // 24fps / 3 = 8fps Spider-Verse stop-motion cadence
 const FADE_OUT_SEC = 0.85;
-const MAX_LIFE_SEC = 5.4;
+const MAX_LIFE_SEC = 5.6;
+
+type FlightPath = "loop" | "swoop" | "flutter";
+const PATH_ORDER: readonly FlightPath[] = ["loop", "swoop", "flutter"];
 
 interface PaperIcon {
   icon: IconId;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
+  path: FlightPath;
+  originX: number;
+  originY: number;
   size: number;
   age: number;
-  swayPhase: number;
-  swayFreq: number;
-  swayAmp: number;
-  flipY: number;
-  flipX: number;
-  flipYVel: number;
-  flipXVel: number;
+  dir: 1 | -1;
+  breezeX: number;
+  lastStepIdx: number;
+  sampledBreezeX: number;
   seed: number;
+  yLast: number;
+}
+
+function samplePose(item: PaperIcon, t: number) {
+  const dir = item.dir;
+
+  // Pop/anticipation on detach: quick upward hop (~52 px/s) + crisp pop scale
+  const hopY = -56 * Math.exp(-t * 3.8) * Math.min(1, t * 8.5);
+  const popScale =
+    t < 0.14
+      ? 0.42 + (t / 0.14) * 0.78
+      : t < 0.34
+        ? 1.2 - ((t - 0.14) / 0.2) * 0.2
+        : 1.0;
+
+  let dx = 0;
+  let dy = 0;
+  let rotZ = 0;
+  let flipY = 0;
+  let flipX = 0;
+  let squash = 1.0;
+
+  if (item.path === "loop") {
+    // Graceful teardrop loop-de-loop partway down before drifting off
+    const loopStart = 0.85;
+    const loopDur = 1.25;
+    const baseFall = 58 * t;
+    const sway = Math.sin(t * 1.45) * 34 * dir;
+
+    let lx = 0;
+    let ly = 0;
+    let lBank = 0;
+    if (t > loopStart && t < loopStart + loopDur) {
+      const u = (t - loopStart) / loopDur;
+      const theta = u * Math.PI * 2;
+      const env = Math.sin(u * Math.PI);
+      const radius = 58;
+      lx = Math.sin(theta) * radius * dir;
+      ly = (Math.cos(theta) - 1) * radius * 0.85;
+      lBank = Math.sin(theta) * 0.42 * dir * env;
+      squash = 1 + env * 0.08;
+    }
+
+    dx = sway + lx;
+    dy = hopY + baseFall + ly;
+    rotZ = Math.cos(t * 1.45) * 0.24 * dir + lBank;
+    flipY = t * 1.9 * dir;
+    flipX = t * 1.05;
+  } else if (item.path === "swoop") {
+    // Wide asymmetric leaf swoop with brief hang-time at swing peaks
+    const phase = t * 1.35;
+    const s = Math.sin(phase);
+    const c = Math.cos(phase);
+    const hangDrag = 0.38 + (1 - Math.abs(s)) * 0.86;
+    dx = (s * 96 + Math.sin(phase * 0.5) * 28) * dir;
+    dy = hopY + 56 * t * hangDrag;
+    rotZ = c * 0.44 * dir;
+    flipY = t * 1.55 * dir + s * 0.4;
+    flipX = t * 0.92;
+    squash = 1 + Math.abs(s) * 0.06;
+  } else {
+    // Livelier flutter-tumble with playful double-flip
+    const phase = t * 2.45;
+    const s = Math.sin(phase);
+    const c = Math.cos(phase);
+    dx = (s * 68 + Math.sin(t * 0.9) * 32) * dir;
+    dy = hopY + 66 * t + Math.sin(phase * 2) * 8;
+    rotZ = c * 0.36 * dir;
+    flipY = t * 3.1 * dir;
+    flipX = t * 2.05;
+    squash = 1 + Math.abs(c) * 0.09;
+  }
+
+  // Brief squash-and-stretch on detach pop
+  const popStretch = t < 0.28 ? Math.sin((t / 0.28) * Math.PI) * 0.14 : 0;
+  const stretchX = (1 - popStretch * 0.6) * (2 - squash);
+  const stretchY = (1 + popStretch) * squash;
+
+  const remain = Math.max(0, MAX_LIFE_SEC - t);
+  const fadeOut = remain < FADE_OUT_SEC ? remain / FADE_OUT_SEC : 1;
+  const bloomIn = Math.min(1, t / 0.16);
+
+  const cosY = Math.cos(flipY);
+  const cosX = Math.cos(flipX * 0.55);
+  const facing = Math.abs(cosY * cosX);
+  const alpha = bloomIn * fadeOut * (0.38 + 0.54 * facing);
+
+  return {
+    x: item.originX + dx + item.sampledBreezeX,
+    y: item.originY + dy,
+    rotZ,
+    scaleX: (Math.abs(cosY) < 0.06 ? (cosY >= 0 ? 0.06 : -0.06) : cosY) * popScale * stretchX,
+    scaleY: (Math.abs(cosX) < 0.06 ? (cosX >= 0 ? 0.06 : -0.06) : cosX) * popScale * stretchY,
+    alpha,
+  };
 }
 
 /**
- * Pseudo-3D "falling paper" vector icon particle system rendered directly on
- * Canvas 2D with crisp monochrome Path2D strokes.
+ * Solid-filled monochrome vector icons with playful trajectories rendered
+ * "on 3s" (8 fps stop-motion feel) while the main canvas stays at 60 fps.
  */
 export class PaperIconSystem {
   private items: PaperIcon[] = [];
@@ -39,7 +133,8 @@ export class PaperIconSystem {
     }
     this.lastSpawnSec = nowSec;
     this.counter += 1;
-    const sign = this.counter % 2 === 0 ? 1 : -1;
+    const dir: 1 | -1 = this.counter % 2 === 0 ? 1 : -1;
+    const path = PATH_ORDER[this.counter % PATH_ORDER.length];
 
     if (this.items.length >= MAX_ACTIVE_ICONS) {
       this.items.shift();
@@ -47,20 +142,17 @@ export class PaperIconSystem {
 
     this.items.push({
       icon,
-      x,
-      y,
-      vx: sign * 18,
-      vy: 14,
+      path,
+      originX: x,
+      originY: y,
       size: Math.max(54, Math.min(112, sizePx)),
       age: 0,
-      swayPhase: this.counter * 1.13,
-      swayFreq: 1.55 + (this.counter % 3) * 0.22,
-      swayAmp: 58 + (this.counter % 3) * 14,
-      flipY: 0,
-      flipX: 0,
-      flipYVel: sign * (1.75 + (this.counter % 2) * 0.45),
-      flipXVel: (this.counter % 2 === 0 ? -1 : 1) * 1.15,
+      dir,
+      breezeX: 0,
+      lastStepIdx: -1,
+      sampledBreezeX: 0,
       seed: this.counter,
+      yLast: y,
     });
     return true;
   }
@@ -73,83 +165,52 @@ export class PaperIconSystem {
     const dt = Math.min(0.05, Math.max(0, dtSec));
     if (dt === 0 || this.items.length === 0) return;
 
-    const motionScale = isPlaying ? 1 : 0.2;
-    const audioBreeze = (sMid * 26 + sRms * 18) * motionScale;
+    const motionScale = isPlaying ? 1 : 0.25;
+    const breezeVel = (sMid * 24 + sRms * 16) * motionScale;
 
     const alive: PaperIcon[] = [];
     for (const item of this.items) {
-      item.age += dt;
-      if (item.age >= MAX_LIFE_SEC || item.y - item.size > canvasHeight + 40) {
-        continue;
+      item.age += dt * motionScale;
+      item.breezeX += item.dir * breezeVel * dt;
+
+      // Latch breeze offset strictly on 8 fps step boundaries ("on 3s").
+      const stepIdx = Math.floor(item.age / ON_THREES_STEP_SEC);
+      if (stepIdx !== item.lastStepIdx) {
+        item.lastStepIdx = stepIdx;
+        item.sampledBreezeX = item.breezeX;
+        item.yLast = samplePose(item, stepIdx * ON_THREES_STEP_SEC).y;
       }
 
-      // Pendulum sway: coupled horizontal drift + banking angle
-      item.swayPhase += dt * item.swayFreq * motionScale;
-      const swayCos = Math.cos(item.swayPhase);
-      const swaySin = Math.sin(item.swayPhase);
-      const breezeDir = item.seed % 2 === 0 ? 1 : -1;
-
-      item.vx = swayCos * item.swayAmp + breezeDir * audioBreeze;
-      item.x += item.vx * dt;
-
-      // Variable air drag: slower near sway peaks (|sin| -> 1), faster through swing center
-      const baseDrop = 46 + (item.seed % 3) * 10;
-      const dragFactor = 0.42 + (1 - Math.abs(swaySin)) * 0.85;
-      item.vy = baseDrop * dragFactor * motionScale;
-      item.y += item.vy * dt;
-
-      // Continuous pseudo-3D tumble
-      item.flipY += item.flipYVel * dt * motionScale;
-      item.flipX += item.flipXVel * dt * motionScale;
-
+      if (item.age >= MAX_LIFE_SEC || item.yLast - item.size > canvasHeight + 48) {
+        continue;
+      }
       alive.push(item);
     }
     this.items = alive;
   }
 
-  draw(ctx: CanvasRenderingContext2D, strokeHex: string): void {
+  draw(ctx: CanvasRenderingContext2D, fillHex: string): void {
     if (this.items.length === 0) return;
 
     ctx.save();
-    ctx.strokeStyle = strokeHex;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
+    ctx.fillStyle = fillHex;
 
     for (const item of this.items) {
-      const bloomT = Math.min(1, item.age / BLOOM_SEC);
-      const bloomEased = 1 - Math.pow(1 - bloomT, 3);
-      const bloomScale = 0.45 + 0.55 * bloomEased;
-
-      const remain = MAX_LIFE_SEC - item.age;
-      const fadeOut = remain < FADE_OUT_SEC ? Math.max(0, remain / FADE_OUT_SEC) : 1;
-
-      // Projected 3D scale: visibly thins to an edge and flips over
-      const scaleX = Math.cos(item.flipY);
-      const scaleY = Math.cos(item.flipX * 0.55);
-
-      // Subtle edge-on opacity modulation when angled away from viewer
-      const facing = Math.abs(scaleX * scaleY);
-      const alpha = bloomEased * fadeOut * (0.28 + 0.48 * facing);
-      if (alpha <= 0.01) continue;
-
-      // Bank slightly into horizontal sway velocity
-      const bankRad = Math.max(-0.48, Math.min(0.48, item.vx * 0.0055));
+      // Quantize rendered pose to 8 fps (24 fps / 3) for Spider-Verse stop-motion stutter
+      const tQuant = Math.floor(item.age / ON_THREES_STEP_SEC) * ON_THREES_STEP_SEC;
+      const pose = samplePose(item, tQuant);
+      if (pose.alpha <= 0.01) continue;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.translate(item.x, item.y);
-      ctx.rotate(bankRad);
-      ctx.scale(
-        (Math.abs(scaleX) < 0.04 ? (scaleX >= 0 ? 0.04 : -0.04) : scaleX) * bloomScale,
-        (Math.abs(scaleY) < 0.04 ? (scaleY >= 0 ? 0.04 : -0.04) : scaleY) * bloomScale
-      );
+      ctx.globalAlpha = pose.alpha;
+      ctx.translate(pose.x, pose.y);
+      ctx.rotate(pose.rotZ);
+      ctx.scale(pose.scaleX, pose.scaleY);
 
-      // Icons live on a 24x24 viewBox centered at (0, 0)
       const s = item.size / 24;
       ctx.scale(s, s);
       ctx.translate(-12, -12);
-      ctx.lineWidth = 1.65;
-      ctx.stroke(getIconPath(item.icon));
+      ctx.fill(getIconPath(item.icon), "evenodd");
       ctx.restore();
     }
 

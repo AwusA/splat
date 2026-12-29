@@ -2,14 +2,10 @@ export type PresetId = "poster-block" | "editorial-stack" | "high-contrast";
 export type PresetMode = "auto" | PresetId;
 
 export type LayoutMove =
-  | "knockout-bars"
-  | "slit-rise"
-  | "swiss-push"
-  | "brick-bands"
-  | "perp-lockup"
-  | "feathered-spotlight";
-
-export type TransitionKind = "shutter-wipe" | "whip-pan" | "slit-mask" | "beat-invert";
+  | "poster-clean"
+  | "poster-knockout"
+  | "editorial-flip"
+  | "interlude";
 
 export interface PresetConfig {
   id: PresetId;
@@ -32,49 +28,46 @@ export const PRESET_MODES: readonly { id: PresetMode; label: string }[] = [
   { id: "auto", label: "Auto" },
   { id: "poster-block", label: "Poster" },
   { id: "editorial-stack", label: "Editorial" },
-  { id: "high-contrast", label: "High-Contrast" },
 ];
 
 export const PRESETS: Record<PresetId, PresetConfig> = {
   "poster-block": {
     id: "poster-block",
-    label: "Poster Block",
+    label: "Poster Clean",
     hotkey: "1",
-    uppercase: true,
-    letterSpacing: "-0.04em",
-    lineHeight: "0.98",
-    springOmega: 26,
-    moves: ["knockout-bars", "slit-rise", "brick-bands", "perp-lockup"],
+    uppercase: false,
+    letterSpacing: "-0.03em",
+    lineHeight: "1.12",
+    springOmega: 15,
+    moves: ["poster-clean", "poster-knockout"],
   },
   "editorial-stack": {
     id: "editorial-stack",
-    label: "Editorial Stack",
+    label: "Editorial Flip",
     hotkey: "2",
     uppercase: true,
-    letterSpacing: "-0.04em",
-    lineHeight: "0.98",
-    springOmega: 19,
-    moves: ["swiss-push", "perp-lockup", "slit-rise", "feathered-spotlight"],
+    letterSpacing: "-0.035em",
+    lineHeight: "1.06",
+    springOmega: 14,
+    moves: ["editorial-flip"],
   },
   "high-contrast": {
     id: "high-contrast",
-    label: "High-Contrast",
+    label: "Poster High-Contrast",
     hotkey: "3",
     uppercase: true,
     letterSpacing: "-0.03em",
-    lineHeight: "1.02",
-    springOmega: 24,
-    moves: ["knockout-bars", "brick-bands", "swiss-push", "feathered-spotlight"],
+    lineHeight: "1.08",
+    springOmega: 15,
+    moves: ["poster-knockout", "poster-clean"],
   },
 };
 
 export function mapEnergyPresetToId(energyPreset: string): PresetId {
   if (energyPreset === "editorial-stack") return "editorial-stack";
-  if (energyPreset === "neon-tunnel") return "high-contrast";
   return "poster-block";
 }
 
 export function nextPreset(current: PresetId): PresetId {
-  const idx = PRESET_ORDER.indexOf(current);
-  return PRESET_ORDER[(idx + 1) % PRESET_ORDER.length];
+  return current === "editorial-stack" ? "poster-block" : "editorial-stack";
 }

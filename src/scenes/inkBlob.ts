@@ -19,7 +19,9 @@ export interface InkBlobRenderer {
     accent2Hex: string,
     scale: number,
     centerXNorm: number,
-    centerYNorm: number
+    centerYNorm: number,
+    reactivityScale?: number,
+    saturationScale?: number
   ): void;
   destroy(): void;
 }
@@ -54,6 +56,7 @@ uniform float u_mid;
 uniform float u_high;
 uniform float u_rms;
 uniform float u_scale;
+uniform float u_saturation;
 uniform vec3 u_color1;
 uniform vec3 u_color2;
 uniform vec3 u_color3;
@@ -153,6 +156,10 @@ void main() {
   float rim = smoothstep(-0.075, -0.002, edgeDist) * (1.0 - smoothstep(-0.002, 0.025, edgeDist));
   vec3 rimColor = mix(u_color2, vec3(1.0), 0.45);
   col += rimColor * rim * (0.22 + u_high * 0.48);
+
+  // Mood-driven luma-based saturation scaling
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = clamp(mix(vec3(luma), col, u_saturation), 0.0, 1.0);
 
   // Subtle vignette fade near outer rim of silhouette
   float alpha = clamp(mask, 0.0, 1.0);
@@ -279,6 +286,7 @@ export function createInkBlob(): InkBlobRenderer {
   const locHigh = gl.getUniformLocation(program, "u_high");
   const locRms = gl.getUniformLocation(program, "u_rms");
   const locScale = gl.getUniformLocation(program, "u_scale");
+  const locSaturation = gl.getUniformLocation(program, "u_saturation");
   const locColor1 = gl.getUniformLocation(program, "u_color1");
   const locColor2 = gl.getUniformLocation(program, "u_color2");
   const locColor3 = gl.getUniformLocation(program, "u_color3");
@@ -291,7 +299,19 @@ export function createInkBlob(): InkBlobRenderer {
   return {
     canvas,
     isAvailable: () => true,
-    render(dtSec, width, height, bands, accentHex, accent2Hex, scale, centerXNorm, centerYNorm): void {
+    render(
+      dtSec,
+      width,
+      height,
+      bands,
+      accentHex,
+      accent2Hex,
+      scale,
+      centerXNorm,
+      centerYNorm,
+      reactivityScale = 1.0,
+      saturationScale = 1.0
+    ): void {
       // 0.75x internal resolution keeps soft organic blob silky at 60fps.
       const targetW = Math.max(64, Math.floor(width * 0.75));
       const targetH = Math.max(64, Math.floor(height * 0.75));
@@ -303,8 +323,15 @@ export function createInkBlob(): InkBlobRenderer {
         gl.viewport(0, 0, targetW, targetH);
       }
 
-      timeAcc += dtSec * (0.75 + bands.rms * 0.45);
-      swirlAcc += dtSec * (0.55 + bands.mid * 1.15 + bands.rms * 0.85);
+      const react = Math.max(0.3, Math.min(1.6, reactivityScale));
+      const sat = Math.max(0.35, Math.min(1.3, saturationScale));
+      const rBass = Math.min(1.0, bands.bass * react);
+      const rMid = Math.min(1.0, bands.mid * react);
+      const rHigh = Math.min(1.0, bands.high * (0.75 + 0.25 * react));
+      const rRms = Math.min(1.0, bands.rms * react);
+
+      timeAcc += dtSec * (0.68 + rRms * 0.5) * (0.65 + 0.35 * react);
+      swirlAcc += dtSec * (0.48 + rMid * 1.15 + rRms * 0.85) * react;
 
       const c1 = rgbToUnitVec3(accentHex);
       const c2 = rgbToUnitVec3(accent2Hex);
@@ -320,11 +347,12 @@ export function createInkBlob(): InkBlobRenderer {
       gl.uniform2f(locCenter, centerXNorm, 1.0 - centerYNorm);
       gl.uniform1f(locTime, timeAcc);
       gl.uniform1f(locSwirl, swirlAcc);
-      gl.uniform1f(locBass, bands.bass);
-      gl.uniform1f(locMid, bands.mid);
-      gl.uniform1f(locHigh, bands.high);
-      gl.uniform1f(locRms, bands.rms);
+      gl.uniform1f(locBass, rBass);
+      gl.uniform1f(locMid, rMid);
+      gl.uniform1f(locHigh, rHigh);
+      gl.uniform1f(locRms, rRms);
       gl.uniform1f(locScale, scale);
+      gl.uniform1f(locSaturation, sat);
       gl.uniform3f(locColor1, c1[0], c1[1], c1[2]);
       gl.uniform3f(locColor2, c2[0], c2[1], c2[2]);
       gl.uniform3f(locColor3, c3[0], c3[1], c3[2]);

@@ -98,6 +98,13 @@ export function muteAccent(hex: string): string {
   return hslToHex(h, Math.min(0.46, Math.max(0.24, s * 0.56)), Math.min(0.56, Math.max(0.4, l)));
 }
 
+/** Scales an accent color's HSL saturation tastefully for mood modulation. */
+export function scaleHexSaturation(hex: string, factor: number): string {
+  const [h, s, l] = rgbToHsl(hexToRgb(hex));
+  const scaled = Math.max(0.08, Math.min(0.96, s * Math.max(0, factor)));
+  return hslToHex(h, scaled, l);
+}
+
 export function resolveTheme(profile: ThemeProfile): ResolvedTheme {
   return {
     bg: profile.bg,

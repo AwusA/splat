@@ -10,3 +10,6 @@ aligner/__pycache__/
 .cache/
 .DS_Store
 Thumbs.db
+public/fonts/*
+!public/fonts/Caprasimo-Regular.ttf
+!public/fonts/OFL-Caprasimo.txt

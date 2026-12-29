@@ -8,10 +8,9 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
-use windows::Win32::Media::KernelStreaming::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_IEEE_FLOAT};
+use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
@@ -23,6 +22,9 @@ pub const RING_BUFFER_CAPACITY: usize = TARGET_SAMPLE_RATE as usize * RING_BUFFE
 
 const WAVE_FORMAT_PCM_TAG: u16 = 0x0001;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
+// Standard Windows KSDATAFORMAT subtype GUIDs (ksmedia.h).
+const SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
 pub struct AudioRingBuffer {
     buf: Vec<f32>,
@@ -137,7 +139,7 @@ unsafe fn detect_encoding(mix_fmt: *const WAVEFORMATEX) -> Option<(u32, u16, u16
     let bits = fmt.wBitsPerSample;
     let tag = fmt.wFormatTag;
 
-    let encoding = if tag == WAVE_FORMAT_IEEE_FLOAT && bits == 32 {
+    let encoding = if tag == WAVE_FORMAT_IEEE_FLOAT as u16 && bits == 32 {
         SampleEncoding::Float32
     } else if tag == WAVE_FORMAT_PCM_TAG {
         match bits {
@@ -149,9 +151,9 @@ unsafe fn detect_encoding(mix_fmt: *const WAVEFORMATEX) -> Option<(u32, u16, u16
     } else if tag == WAVE_FORMAT_EXTENSIBLE_TAG {
         let ext = &*(mix_fmt as *const WAVEFORMATEXTENSIBLE);
         let sub: GUID = ext.SubFormat;
-        if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && bits == 32 {
+        if sub == SUBTYPE_IEEE_FLOAT && bits == 32 {
             SampleEncoding::Float32
-        } else if sub == KSDATAFORMAT_SUBTYPE_PCM {
+        } else if sub == SUBTYPE_PCM {
             match bits {
                 16 => SampleEncoding::Pcm16,
                 24 => SampleEncoding::Pcm24,
@@ -336,8 +338,7 @@ pub fn spawn_wasapi_loopback(ring: Arc<Mutex<AudioRingBuffer>>, rms_bits: Arc<At
         .name("wasapi-loopback".to_string())
         .spawn(move || unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-            let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let need_uninit = com_hr.is_ok();
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
             loop {
                 if let Err(e) = run_loopback_session(&ring, &rms_bits) {
@@ -345,11 +346,6 @@ pub fn spawn_wasapi_loopback(ring: Arc<Mutex<AudioRingBuffer>>, rms_bits: Arc<At
                     rms_bits.store(0.0f32.to_bits(), Ordering::Release);
                 }
                 std::thread::sleep(Duration::from_secs(2));
-            }
-
-            #[allow(unreachable_code)]
-            if need_uninit {
-                CoUninitialize();
             }
         })
         .expect("failed to spawn wasapi-loopback thread");

@@ -5,7 +5,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 pub const SEEK_SNAP_THRESHOLD_MS: i64 = 250;
 const MAX_SNAPSHOT_AGE_MS: i64 = 60_000;
@@ -143,8 +143,7 @@ pub fn spawn_gsmtc_watcher(
     std::thread::Builder::new()
         .name("gsmtc-watcher".to_string())
         .spawn(move || {
-            let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let need_uninit = com_hr.is_ok();
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 
             let mut last_logged: Option<(String, String, i64, i64, bool)> = None;
             let mut current_track_key: Option<(String, String, u64)> = None;
@@ -261,11 +260,6 @@ pub fn spawn_gsmtc_watcher(
                 }
 
                 std::thread::sleep(Duration::from_millis(100));
-            }
-
-            #[allow(unreachable_code)]
-            if need_uninit {
-                unsafe { CoUninitialize() };
             }
         })
         .expect("failed to spawn gsmtc-watcher thread");

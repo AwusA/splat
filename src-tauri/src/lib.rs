@@ -42,7 +42,7 @@ struct AppState {
     clock: Arc<Mutex<InterpolatedClock>>,
     track: Arc<Mutex<TrackInfo>>,
     lyrics: Arc<Mutex<LyricState>>,
-    rms_bits: Arc<AtomicU32>,
+    _rms_bits: Arc<AtomicU32>,
     _ring: Arc<Mutex<AudioRingBuffer>>,
     _req_guard: RequestGuard,
 }
@@ -137,7 +137,7 @@ pub fn run() {
         clock: Arc::clone(&clock),
         track: Arc::clone(&track),
         lyrics: Arc::clone(&lyrics),
-        rms_bits: Arc::clone(&rms_bits),
+        _rms_bits: Arc::clone(&rms_bits),
         _ring: Arc::clone(&ring),
         _req_guard: req_guard.clone(),
     };

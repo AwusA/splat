@@ -5,7 +5,7 @@ const MAX_ACTIVE_ICONS = 4;
 const ON_THREES_STEP_SEC = 0.125; // 24fps / 3 = 8fps Spider-Verse stop-motion cadence
 const FADE_OUT_SEC = 0.85;
 const MAX_LIFE_SEC = 5.6;
-const PAPER_TILE_SIZE = 256;
+const PAPER_TILE_SIZE = 128;
 
 type FlightPath = "loop" | "swoop" | "flutter";
 const PATH_ORDER: readonly FlightPath[] = ["loop", "swoop", "flutter"];
@@ -28,8 +28,8 @@ interface PaperIcon {
 }
 
 /**
- * Generates a single 256x256 warm matte cream cardstock texture tile with
- * organic paper grain, faint curved fibers, and tiny low-contrast speckles.
+ * Generates a single 128x128 coarse warm aged-cream cardstock tile with
+ * blotchy pulp mottling, chunky grain, bold curved fibers, flecks, and fold lines.
  */
 function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
   const tile = document.createElement("canvas");
@@ -38,61 +38,110 @@ function createPaperPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null
   const tctx = tile.getContext("2d");
   if (!tctx) return null;
 
-  // Base warm matte cream cardstock
-  tctx.fillStyle = "#efe9dc";
+  // Base warm aged cream cardstock
+  tctx.fillStyle = "#ece3d0";
   tctx.fillRect(0, 0, PAPER_TILE_SIZE, PAPER_TILE_SIZE);
 
-  // Deterministic PRNG for clean repeatable organic grain
+  // Deterministic PRNG for clean repeatable organic character
   let s = 0x9e3779b9;
   const rand = (): number => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 0xffffffff;
   };
 
-  // Subtle warm pixel grain
+  // Blotchy pulp mottling (soft low-frequency dark/light patches)
+  for (let i = 0; i < 18; i++) {
+    const cx = rand() * PAPER_TILE_SIZE;
+    const cy = rand() * PAPER_TILE_SIZE;
+    const r = 18 + rand() * 34;
+    const isLight = i % 2 === 0;
+    const grad = tctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    grad.addColorStop(0, isLight ? "rgba(255, 252, 242, 0.28)" : "rgba(95, 75, 55, 0.16)");
+    grad.addColorStop(1, isLight ? "rgba(255, 252, 242, 0)" : "rgba(95, 75, 55, 0)");
+    tctx.fillStyle = grad;
+    tctx.beginPath();
+    tctx.arc(cx, cy, r, 0, Math.PI * 2);
+    tctx.fill();
+  }
+
+  // Stronger luminance grain (±28) with occasional coarser 2x2 pulp clumps
   const img = tctx.getImageData(0, 0, PAPER_TILE_SIZE, PAPER_TILE_SIZE);
   const data = img.data;
   for (let i = 0; i < data.length; i += 4) {
-    const n = (rand() - 0.5) * 20; // ±10
-    const tint = (rand() - 0.5) * 4;
+    const n = (rand() - 0.5) * 56; // ±28
+    const tint = (rand() - 0.5) * 10;
     data[i] = Math.max(0, Math.min(255, data[i] + n + tint));
     data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + n));
-    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + n - tint * 0.8));
+    data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + n - tint * 0.9));
+  }
+  for (let i = 0; i < 240; i++) {
+    const px = Math.floor(rand() * (PAPER_TILE_SIZE - 1));
+    const py = Math.floor(rand() * (PAPER_TILE_SIZE - 1));
+    const delta = (rand() > 0.45 ? -1 : 1) * (20 + rand() * 22);
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        const idx = ((py + dy) * PAPER_TILE_SIZE + (px + dx)) * 4;
+        data[idx] = Math.max(0, Math.min(255, data[idx] + delta));
+        data[idx + 1] = Math.max(0, Math.min(255, data[idx + 1] + delta * 0.94));
+        data[idx + 2] = Math.max(0, Math.min(255, data[idx + 2] + delta * 0.86));
+      }
+    }
   }
   tctx.putImageData(img, 0, 0);
 
-  // Faint curved paper fibers
+  // Subtle diagonal fold / tooth crease lines (shadow beside ivory highlight)
   tctx.lineCap = "round";
-  for (let i = 0; i < 52; i++) {
+  for (let i = 0; i < 2; i++) {
+    const x0 = i === 0 ? -12 : rand() * 32;
+    const y0 = i === 0 ? 22 + rand() * 34 : -10;
+    const x1 = x0 + PAPER_TILE_SIZE + 24;
+    const y1 = y0 + PAPER_TILE_SIZE * (0.55 + rand() * 0.35);
+    tctx.strokeStyle = "rgba(85, 66, 46, 0.22)";
+    tctx.lineWidth = 1.6;
+    tctx.beginPath();
+    tctx.moveTo(x0, y0);
+    tctx.lineTo(x1, y1);
+    tctx.stroke();
+
+    tctx.strokeStyle = "rgba(255, 253, 246, 0.34)";
+    tctx.lineWidth = 1.2;
+    tctx.beginPath();
+    tctx.moveTo(x0 + 1.5, y0 + 1.5);
+    tctx.lineTo(x1 + 1.5, y1 + 1.5);
+    tctx.stroke();
+  }
+
+  // Bold visible curved paper fibers
+  for (let i = 0; i < 36; i++) {
     const x0 = rand() * PAPER_TILE_SIZE;
     const y0 = rand() * PAPER_TILE_SIZE;
     const ang = rand() * Math.PI * 2;
     const len = 10 + rand() * 24;
-    const bend = (rand() - 0.5) * 10;
+    const bend = (rand() - 0.5) * 14;
     const x2 = x0 + Math.cos(ang) * len;
     const y2 = y0 + Math.sin(ang) * len;
     const cx = (x0 + x2) * 0.5 - Math.sin(ang) * bend;
     const cy = (y0 + y2) * 0.5 + Math.cos(ang) * bend;
     const isLight = i % 3 === 0;
     tctx.strokeStyle = isLight
-      ? `rgba(255, 253, 247, ${(0.08 + rand() * 0.06).toFixed(3)})`
-      : `rgba(148, 132, 110, ${(0.05 + rand() * 0.04).toFixed(3)})`;
-    tctx.lineWidth = 0.6 + rand() * 0.5;
+      ? `rgba(255, 252, 244, ${(0.28 + rand() * 0.14).toFixed(3)})`
+      : `rgba(110, 88, 62, ${(0.22 + rand() * 0.12).toFixed(3)})`;
+    tctx.lineWidth = 1.2 + rand() * 1.0;
     tctx.beginPath();
     tctx.moveTo(x0, y0);
     tctx.quadraticCurveTo(cx, cy, x2, y2);
     tctx.stroke();
   }
 
-  // Tiny low-contrast speckles
-  for (let i = 0; i < 84; i++) {
+  // Visible warm brown / charcoal pulp flecks
+  for (let i = 0; i < 64; i++) {
     const x = rand() * PAPER_TILE_SIZE;
     const y = rand() * PAPER_TILE_SIZE;
-    const r = 0.5 + rand() * 0.8;
-    const isChalk = i % 4 === 0;
-    tctx.fillStyle = isChalk
-      ? `rgba(255, 252, 245, ${(0.09 + rand() * 0.05).toFixed(3)})`
-      : `rgba(105, 90, 72, ${(0.06 + rand() * 0.05).toFixed(3)})`;
+    const r = 0.8 + rand() * 1.4;
+    const isCharcoal = i % 4 === 0;
+    tctx.fillStyle = isCharcoal
+      ? `rgba(58, 48, 38, ${(0.22 + rand() * 0.16).toFixed(3)})`
+      : `rgba(108, 84, 58, ${(0.2 + rand() * 0.15).toFixed(3)})`;
     tctx.beginPath();
     tctx.arc(x, y, r, 0, Math.PI * 2);
     tctx.fill();
@@ -225,7 +274,7 @@ export class PaperIconSystem {
       path,
       originX: x,
       originY: y,
-      size: Math.max(54, Math.min(112, sizePx)),
+      size: Math.max(66, Math.min(136, sizePx * 1.2)),
       age: 0,
       dir,
       breezeX: 0,
@@ -301,13 +350,14 @@ export class PaperIconSystem {
       ctx.scale(s, s);
       ctx.translate(-data.width * 0.5, -data.height * 0.5);
 
-      // Transform-locked cardstock pattern normalized across 24x24 & 512x512 viewBoxes
+      // Transform-locked cardstock pattern scaled slightly chunky (1.25x) across 24x24 & 512x512 viewBoxes
       if (this.paperPattern) {
         if (typeof this.paperPattern.setTransform === "function" && typeof DOMMatrix !== "undefined") {
+          const patScale = 1.25 / s;
           this.paperPattern.setTransform(
             new DOMMatrix()
               .translate(data.width * 0.5, data.height * 0.5)
-              .scale(1 / s, 1 / s)
+              .scale(patScale, patScale)
               .translate(item.texOffsetX, item.texOffsetY)
           );
         }
@@ -323,21 +373,27 @@ export class PaperIconSystem {
       ctx.shadowOffsetY = 6;
       ctx.fill(data.path, data.fillRule);
 
-      // Clear shadow before tilt-shading pass
+      // Clear shadow before edge rim & tilt-shading passes
       ctx.shadowColor = "transparent";
       ctx.shadowBlur = 0;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
 
-      // Subtle light/tilt shading driven by pseudo-3D flipY orientation
+      // Crisp cut-paper rim so thin shapes (e.g. snowflakes) read like thick cardstock
+      ctx.strokeStyle = "rgba(248, 244, 234, 0.55)";
+      ctx.lineWidth = 1.25 / s;
+      ctx.lineJoin = "round";
+      ctx.stroke(data.path);
+
+      // Stronger light/tilt shading driven by pseudo-3D flipY orientation
       const absCos = Math.abs(pose.cosY);
-      const shade = (1 - absCos) * 0.22 + (pose.cosY < 0 ? 0.14 : 0);
+      const shade = (1 - absCos) * 0.34 + (pose.cosY < 0 ? 0.2 : 0);
       if (shade > 0.005) {
-        ctx.fillStyle = `rgba(28, 22, 16, ${Math.min(0.42, shade).toFixed(3)})`;
+        ctx.fillStyle = `rgba(28, 22, 16, ${Math.min(0.56, shade).toFixed(3)})`;
         ctx.fill(data.path, data.fillRule);
       }
-      if (pose.cosY > 0.55) {
-        const highlight = (pose.cosY - 0.55) * 0.16;
+      if (pose.cosY > 0.5) {
+        const highlight = (pose.cosY - 0.5) * 0.2;
         ctx.fillStyle = `rgba(255, 253, 248, ${highlight.toFixed(3)})`;
         ctx.fill(data.path, data.fillRule);
       }

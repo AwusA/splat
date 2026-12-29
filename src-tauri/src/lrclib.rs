@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::lyrics::{parse_lrc, ParsedLyrics};
@@ -50,6 +50,39 @@ pub fn cache_dir() -> PathBuf {
 
 pub fn offsets_file_path() -> PathBuf {
     app_cache_root().join("offsets.json")
+}
+
+pub fn config_file_path() -> PathBuf {
+    app_cache_root().join("config.json")
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VisualizerConfig {
+    #[serde(default)]
+    global_offset_ms: i64,
+}
+
+pub fn load_global_offset(path: &Path) -> i64 {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let Ok(cfg) = serde_json::from_str::<VisualizerConfig>(&raw) else {
+        return 0;
+    };
+    cfg.global_offset_ms.clamp(-2000, 2000)
+}
+
+pub fn save_global_offset(path: &Path, offset_ms: i64) -> std::io::Result<()> {
+    let cfg = VisualizerConfig {
+        global_offset_ms: offset_ms.clamp(-2000, 2000),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(path, json)
 }
 
 fn normalize_key_part(s: &str) -> String {
@@ -249,6 +282,11 @@ mod tests {
         assert_eq!(load_track_offset(&offsets_path, &key), 0);
         save_track_offset(&offsets_path, &key, 150).unwrap();
         assert_eq!(load_track_offset(&offsets_path, &key), 150);
+
+        let config_path = dir.join("config.json");
+        assert_eq!(load_global_offset(&config_path), 0);
+        save_global_offset(&config_path, -350).unwrap();
+        assert_eq!(load_global_offset(&config_path), -350);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

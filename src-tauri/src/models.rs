@@ -71,3 +71,53 @@ impl Default for SyncFrame {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioBands {
+    pub bass: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub rms: f32,
+    pub is_beat: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FontFamily {
+    Grotesque,
+    Geometric,
+    Editorial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EnergyPreset {
+    NeonTunnel,
+    PosterBlock,
+    EditorialStack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeProfile {
+    pub bg: String,
+    pub fg: String,
+    pub accent: String,
+    pub accent2: String,
+    pub font_family: FontFamily,
+    pub energy_preset: EnergyPreset,
+}
+
+impl Default for ThemeProfile {
+    fn default() -> Self {
+        Self {
+            bg: "#0b0b0b".to_string(),
+            fg: "#f2f2f2".to_string(),
+            accent: "#ff4d6d".to_string(),
+            accent2: "#4cc9f0".to_string(),
+            font_family: FontFamily::Grotesque,
+            energy_preset: EnergyPreset::PosterBlock,
+        }
+    }
+}

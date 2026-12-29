@@ -30,8 +30,9 @@ impl TrackInfo {
 }
 
 /// Normalizes Apple Music's combined artist string by stripping trailing
-/// `" — <album>"` (U+2014) or `" – <album>"` (U+2013), while preserving
-/// ASCII-hyphenated names such as `"Jay-Z"` or `"Wu-Tang Clan"`.
+/// `" — <album>"` (U+2014) or `" – <album>"` (U+2013), as well as YouTube's
+/// trailing `" - Topic"` suffix, while preserving ASCII-hyphenated names
+/// such as `"Jay-Z"` or `"Wu-Tang Clan"`.
 pub fn normalize_artist(artist: &str, album: &str) -> String {
     let mut trimmed = artist.trim();
     let album_trimmed = album.trim();
@@ -40,7 +41,8 @@ pub fn normalize_artist(artist: &str, album: &str) -> String {
         for sep in [" \u{2014} ", " \u{2013} "] {
             let suffix = format!("{sep}{album_trimmed}");
             if let Some(stripped) = trimmed.strip_suffix(&suffix) {
-                return stripped.trim().to_string();
+                trimmed = stripped.trim();
+                break;
             }
         }
     }
@@ -51,6 +53,13 @@ pub fn normalize_artist(artist: &str, album: &str) -> String {
             trimmed = prefix.trim();
             break;
         }
+    }
+
+    // Strip YouTube auto-generated channel suffix (" - Topic", case-insensitive).
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with(" - topic") {
+        let new_len = trimmed.len() - " - topic".len();
+        trimmed = trimmed[..new_len].trim();
     }
 
     trimmed.to_string()
@@ -346,6 +355,8 @@ mod tests {
             normalize_artist("Solo Artist \u{2014} Different Text", ""),
             "Solo Artist"
         );
+        assert_eq!(normalize_artist("Artist Name - Topic", ""), "Artist Name");
+        assert_eq!(normalize_artist("Jay-Z - topic", ""), "Jay-Z");
     }
 
     #[test]

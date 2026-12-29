@@ -370,8 +370,12 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
         : "idle";
       if (mZoom.textContent !== zoomText) mZoom.textContent = zoomText;
 
-      if (mDriftDir.textContent !== stageInfo.driftDirection) {
-        mDriftDir.textContent = stageInfo.driftDirection;
+      const driftDirText =
+        stageInfo.driftDirection === "none"
+          ? "none"
+          : `${stageInfo.driftDirection} ("${stageInfo.driftPhrase}") [${stageInfo.driftStatus}]`;
+      if (mDriftDir.textContent !== driftDirText) {
+        mDriftDir.textContent = driftDirText;
       }
 
       const clamp01 = (v: number) => Math.max(0, Math.min(1, v));

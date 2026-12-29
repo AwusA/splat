@@ -4,7 +4,7 @@ import {
   type ColorWordSpec,
 } from "../engine/colorWords";
 import {
-  detectLineDriftDirection,
+  detectLineDrift,
   type DriftDirection,
 } from "../engine/directionWords";
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
@@ -68,6 +68,8 @@ export interface KineticStageInfo {
   zoomScale: number;
   pageWipeEnabled: boolean;
   driftDirection: DriftDirection;
+  driftPhrase: string;
+  driftStatus: "none" | "armed" | "active";
 }
 
 export interface KineticStage {
@@ -129,6 +131,9 @@ interface SceneSnapshot {
   enteredAtSec: number;
   rowParity: number;
   driftDir: DriftDirection;
+  driftPhrase: string;
+  driftTriggerProgress: number;
+  driftTriggered: boolean;
   driftAgeSec: number;
   driftDist: number;
 }
@@ -149,7 +154,7 @@ const FOCAL_SENTIMENT_THRESHOLD = 0.45;
 const FOCAL_ATTACK_SEC = 0.32;
 const FOCAL_RELEASE_SEC = 0.54;
 const DRIFT_SPEED_PX_PER_SEC = 18;
-const DRIFT_EASE_IN_SEC = 0.45;
+const DRIFT_EASE_IN_SEC = 0.3;
 const DRIFT_SWAY_AMP_PX = 3.0;
 const DRIFT_SWAY_FREQ_RAD = 1.5;
 const ATTACK_PER_FRAME = 0.22;
@@ -597,6 +602,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       bgHex = theme.bg;
     }
 
+    const driftMatch = detectLineDrift(rawLine);
+
     return {
       move,
       layout,
@@ -608,7 +615,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       progress: initialProgress,
       enteredAtSec: nowSec,
       rowParity: lineCounter,
-      driftDir: detectLineDriftDirection(rawLine),
+      driftDir: driftMatch ? driftMatch.direction : "none",
+      driftPhrase: driftMatch ? driftMatch.phrase : "",
+      driftTriggerProgress: driftMatch ? driftMatch.triggerProgress : 1,
+      driftTriggered: false,
       driftAgeSec: 0,
       driftDist: 0,
     };
@@ -1039,6 +1049,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         zoomScale: camScale,
         pageWipeEnabled,
         driftDirection: activeScene ? activeScene.driftDir : "none",
+        driftPhrase: activeScene ? activeScene.driftPhrase : "",
+        driftStatus:
+          !activeScene || activeScene.driftDir === "none"
+            ? "none"
+            : activeScene.driftTriggered
+              ? "active"
+              : "armed",
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -1159,6 +1176,15 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       const advanceSceneDrift = (s: SceneSnapshot | null) => {
         if (!s || s.driftDir === "none" || !frame.isPlaying) return;
+        // Wait until the feathered sweep reaches the matched word/phrase
+        if (!s.driftTriggered) {
+          if (s.progress >= s.driftTriggerProgress) {
+            s.driftTriggered = true;
+            s.driftAgeSec = 0;
+          } else {
+            return;
+          }
+        }
         s.driftAgeSec += dt;
         const u = Math.min(1, s.driftAgeSec / DRIFT_EASE_IN_SEC);
         const easeIn = u * u * (3 - 2 * u); // smoothstep

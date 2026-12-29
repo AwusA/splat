@@ -15,6 +15,7 @@ import {
   isNsfwWord,
   nsfwSeed,
   nsfwTiltRad,
+  tornBarPadX,
 } from "../engine/nsfwWords";
 import { getCardstockPattern, isDarkHex, PaperIconSystem } from "../engine/paperIcons";
 import { scoreWordSentiment } from "../engine/sentiment";
@@ -1133,11 +1134,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         if (peelP > 0.005) {
           const basePoly = buildTornBarPolygon(wm.width, layout.fontSize, seed);
           const poly = deformTornBarForPeel(basePoly, wm.width, layout.fontSize, peelP);
-          const padX = Math.max(16, layout.fontSize * 0.2);
-          const xL = -padX - 8;
-          const xR = wm.width + padX + 10;
+          const padX = tornBarPadX(layout.fontSize);
+          const xL = -padX - 5;
+          const xR = wm.width + padX + 6;
           const liftAmt = 1 - peelP;
-          const clipEndX = xL + (xR - xL) * Math.min(1, peelP + 0.14 * liftAmt);
+          const clipEndX = xL + (xR - xL) * Math.min(1, peelP + 0.1 * liftAmt);
 
           c.save();
           c.translate(baseDrawX, drawY);

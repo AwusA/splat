@@ -105,9 +105,14 @@ export function nsfwTiltRad(lineIdx: number, wordIdx: number): number {
   return (sign * magDeg * Math.PI) / 180;
 }
 
+/** Compact horizontal padding scaled to font size so the strip never overlaps neighbors. */
+export function tornBarPadX(fontSize: number): number {
+  return Math.max(6, Math.min(11, fontSize * 0.08));
+}
+
 /**
  * Generates a deterministic torn-paper cutout bar polygon centered vertically at y=0,
- * generously padded around the blurred word so it covers cleanly with room to spare.
+ * sized tightly to the word bounds so it never spills into neighboring words or rows.
  */
 export function buildTornBarPolygon(
   width: number,
@@ -120,8 +125,8 @@ export function buildTornBarPolygon(
     return s / 0xffffffff;
   };
 
-  const padX = Math.max(16, fontSize * 0.2);
-  const halfH = fontSize * 0.6;
+  const padX = tornBarPadX(fontSize);
+  const halfH = fontSize * 0.43;
   const xL = -padX;
   const xR = width + padX;
   const segsX = Math.max(6, Math.min(14, Math.round((xR - xL) / 22)));
@@ -131,27 +136,27 @@ export function buildTornBarPolygon(
   for (let i = 0; i <= segsX; i++) {
     const t = i / segsX;
     const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 7.5;
+    const jag = (rand() - 0.5) * 4.5;
     pts.push([x, -halfH + jag]);
   }
 
   // Right jagged torn end (top -> bottom)
-  pts.push([xR + 2.5 + rand() * 4, -halfH * 0.35]);
-  pts.push([xR - 3 + rand() * 3.5, halfH * 0.08]);
-  pts.push([xR + 2 + rand() * 4.5, halfH * 0.45]);
+  pts.push([xR + 1 + rand() * 2, -halfH * 0.35]);
+  pts.push([xR - 1.5 + rand() * 2, halfH * 0.08]);
+  pts.push([xR + 0.8 + rand() * 2.2, halfH * 0.45]);
 
   // Bottom torn edge (right -> left)
   for (let i = segsX; i >= 0; i--) {
     const t = i / segsX;
     const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 7.5;
+    const jag = (rand() - 0.5) * 4.5;
     pts.push([x, halfH + jag]);
   }
 
   // Left jagged torn end (bottom -> top)
-  pts.push([xL - 2 - rand() * 4.5, halfH * 0.4]);
-  pts.push([xL + 2.5 - rand() * 3.5, -halfH * 0.05]);
-  pts.push([xL - 2.5 - rand() * 4, -halfH * 0.42]);
+  pts.push([xL - 0.8 - rand() * 2.2, halfH * 0.4]);
+  pts.push([xL + 1.5 - rand() * 2, -halfH * 0.05]);
+  pts.push([xL - 1 - rand() * 2, -halfH * 0.42]);
 
   return pts;
 }
@@ -171,7 +176,7 @@ export function deformTornBarForPeel(
     return poly as [number, number][];
   }
   const p = Math.max(0, Math.min(1, peelP));
-  const padX = Math.max(16, fontSize * 0.2);
+  const padX = tornBarPadX(fontSize);
   const xL = -padX;
   const xR = width + padX;
   const span = Math.max(1, xR - xL);
@@ -182,8 +187,8 @@ export function deformTornBarForPeel(
     if (px <= pressX) return [px, py];
     const excess = (px - pressX) / span; // 0 .. ~1
     // Gentle outward flare + upward curl like a sticker still peeling off
-    const flareX = pressX + (px - pressX) * (0.72 + 0.28 * p) + Math.pow(excess, 1.1) * liftFactor * fontSize * 0.14;
-    const curlY = py - Math.pow(excess, 1.45) * liftFactor * fontSize * 0.42;
+    const flareX = pressX + (px - pressX) * (0.76 + 0.24 * p) + Math.pow(excess, 1.1) * liftFactor * fontSize * 0.06;
+    const curlY = py - Math.pow(excess, 1.45) * liftFactor * fontSize * 0.28;
     return [flareX, curlY];
   });
 }

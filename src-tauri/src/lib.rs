@@ -159,6 +159,55 @@ fn get_theme_profile(state: State<'_, AppState>) -> ThemeProfile {
 }
 
 #[tauri::command]
+fn set_overlay_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
+    if !enabled {
+        if let Some(win) = app.get_webview_window("overlay") {
+            let _ = win.close();
+        }
+        return Ok(false);
+    }
+
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.show();
+        let _ = win.set_ignore_cursor_events(true);
+        return Ok(true);
+    }
+
+    let overlay_w = 800.0;
+    let overlay_h = 280.0;
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "overlay",
+        tauri::WebviewUrl::App("index.html?window=overlay".into()),
+    )
+    .title("Lyrics Overlay")
+    .inner_size(overlay_w, overlay_h)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .visible(true);
+
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let mon_w = monitor.size().width as f64 / scale;
+        let mon_h = monitor.size().height as f64 / scale;
+        let pos_x = monitor.position().x as f64 / scale + (mon_w - overlay_w) * 0.5;
+        let pos_y = monitor.position().y as f64 / scale + (mon_h - overlay_h - 72.0).max(40.0);
+        builder = builder.position(pos_x, pos_y);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("failed to create overlay window: {e}"))?;
+    win.set_ignore_cursor_events(true)
+        .map_err(|e| format!("failed to enable click-through on overlay window: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
 fn reload_sample_lrc(state: State<'_, AppState>) -> Result<String, String> {
     let path = find_sample_lrc().ok_or_else(|| "test-assets/sample.lrc not found".to_string())?;
     let raw = std::fs::read_to_string(&path)
@@ -235,10 +284,23 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(app_state)
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                ) {
+                    if let Some(overlay) = window.app_handle().get_webview_window("overlay") {
+                        let _ = overlay.close();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             nudge_offset,
             nudge_global_offset,
             get_theme_profile,
+            set_overlay_enabled,
             reload_sample_lrc
         ])
         .setup(move |app| {

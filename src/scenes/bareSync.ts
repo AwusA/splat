@@ -6,6 +6,7 @@ export interface DebugHud {
   isVisible(): boolean;
   toggle(): boolean;
   setStatusNote(note: string): void;
+  setOverlayEnabled(enabled: boolean): void;
   render(
     frame: SyncFrame,
     bands: AudioBands,
@@ -19,6 +20,7 @@ export interface DebugHudCallbacks {
   onTogglePageWipe?: () => void;
   onToggleNsfw?: () => void;
   onToggleZoom?: () => void;
+  onToggleOverlay?: () => void;
 }
 
 /**
@@ -118,7 +120,26 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     callbacks?.onToggleZoom?.();
   });
 
-  headerRight.append(statusNoteEl, zoomBtn, wipeBtn, nsfwBtn, headerOffsetEl);
+  const overlayBtn = document.createElement("button");
+  overlayBtn.type = "button";
+  overlayBtn.textContent = "overlay: OFF";
+  overlayBtn.style.pointerEvents = "auto";
+  overlayBtn.style.cursor = "pointer";
+  overlayBtn.style.fontFamily = "inherit";
+  overlayBtn.style.fontSize = "11px";
+  overlayBtn.style.padding = "2px 8px";
+  overlayBtn.style.borderRadius = "3px";
+  overlayBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  overlayBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  overlayBtn.style.color = "#b8b8b8";
+  overlayBtn.title = "Toggle transparent click-through desktop overlay window";
+  overlayBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    overlayBtn.blur();
+    callbacks?.onToggleOverlay?.();
+  });
+
+  headerRight.append(statusNoteEl, overlayBtn, zoomBtn, wipeBtn, nsfwBtn, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -288,6 +309,7 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
   root.appendChild(overlay);
 
   let visible = false;
+  let overlayEnabled = false;
   let pendingNote = "";
   let beatFlash = 0;
   let lastTime = performance.now();
@@ -311,6 +333,13 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     },
     setStatusNote(note: string): void {
       pendingNote = note;
+    },
+    setOverlayEnabled(enabled: boolean): void {
+      overlayEnabled = enabled;
+      overlayBtn.textContent = `overlay: ${enabled ? "ON" : "OFF"}`;
+      overlayBtn.style.color = enabled ? "#0b0b0b" : "#b8b8b8";
+      overlayBtn.style.background = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.06)";
+      overlayBtn.style.borderColor = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.22)";
     },
     render(frame, bands, theme, beatTriggered, stageInfo): void {
       const now = performance.now();
@@ -367,6 +396,11 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
         zoomBtn.style.borderColor = stageInfo.zoomEnabled
           ? theme.accent
           : "rgba(255, 255, 255, 0.22)";
+      }
+
+      if (overlayEnabled) {
+        overlayBtn.style.background = theme.accent;
+        overlayBtn.style.borderColor = theme.accent;
       }
 
       const playingText = String(frame.isPlaying);

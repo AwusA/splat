@@ -697,21 +697,30 @@ function makeRowSweepGradient(
   return grad;
 }
 
+export interface KineticStageOptions {
+  overlayMode?: boolean;
+}
+
 /**
  * Single High-DPI Canvas 2D renderer — full-frame kinetic poster typography.
  * Zero karaoke stack, zero lingering prev/next lines, zero DOM text jitter.
  */
-export function createKineticStage(root: HTMLElement): KineticStage {
+export function createKineticStage(
+  root: HTMLElement,
+  options?: KineticStageOptions
+): KineticStage {
+  const isOverlay = Boolean(options?.overlayMode);
   const canvas = document.createElement("canvas");
   canvas.style.position = "fixed";
   canvas.style.inset = "0";
   canvas.style.width = "100%";
   canvas.style.height = "100%";
   canvas.style.display = "block";
+  canvas.style.background = isOverlay ? "transparent" : "";
   root.appendChild(canvas);
 
-  const ctx = canvas.getContext("2d", { alpha: false });
-  const grainPattern = ctx ? createStaticGrainPattern(ctx) : null;
+  const ctx = canvas.getContext("2d", { alpha: isOverlay });
+  const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
   const paperIcons = new PaperIconSystem();
   const moodEngine = new MoodEngine();
@@ -825,6 +834,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     prevMove: LayoutMove,
     highEnergy: boolean
   ): Exclude<LayoutMove, "instrumental-poster"> => {
+    if (isOverlay) {
+      return prevMove === "poster-knockout" ? "staggered-cascade" : "poster-knockout";
+    }
     const allowed: readonly LayoutMove[] = PRESETS[currentPreset].moves;
     const candidates = allowed.filter(
       (m): m is Exclude<LayoutMove, "instrumental-poster"> =>
@@ -860,7 +872,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     let barColor = useAltBar ? accent : "#f4f2ee";
     let barInk: string = pickInkForBg(barColor);
 
-    if (move === "staggered-cascade") {
+    if (isOverlay) {
+      // Never flip to light/inverted cards in transparent overlay mode; keep cream text crisp
+      bgHex = "transparent";
+      fgHex = "#f4f2ee";
+      barColor = accent;
+      barInk = "#111111";
+    } else if (move === "staggered-cascade") {
       const lightSurface = lineCounter % 2 === 0;
       bgHex = lightSurface ? "#ebe5dc" : "#111519";
       fgHex = lightSurface ? "#111519" : "#ebe5dc";
@@ -925,9 +943,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   ) => {
     const { layout, bgHex, fgHex, accentHex, progress } = s;
 
-    // Crisp full-bleed solid surface
-    c.fillStyle = bgHex;
-    c.fillRect(0, 0, width, height);
+    // Crisp full-bleed solid surface (or transparent clear in desktop overlay mode)
+    if (isOverlay) {
+      c.clearRect(0, 0, width, height);
+    } else {
+      c.fillStyle = bgHex;
+      c.fillRect(0, 0, width, height);
+    }
 
     // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
     drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
@@ -944,10 +966,18 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     if (textAlpha <= 0.005) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
-    const fadeEase = pageWipeEnabled ? 1 : easeOutCubic(Math.min(1, ageSec / LINE_FADE_IN_SEC));
-    const fadeSettleY = pageWipeEnabled ? 0 : (1 - fadeEase) * 6;
+    const useCalmFade = isOverlay || !pageWipeEnabled;
+    const fadeEase = useCalmFade ? easeOutCubic(Math.min(1, ageSec / LINE_FADE_IN_SEC)) : 1;
+    const fadeSettleY = useCalmFade ? (1 - fadeEase) * 6 : 0;
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
+    if (isOverlay) {
+      // Restrained dark drop shadow so cream lyrics stay readable over bright desktop windows
+      c.shadowColor = "rgba(0, 0, 0, 0.72)";
+      c.shadowBlur = 10;
+      c.shadowOffsetX = 0;
+      c.shadowOffsetY = 2;
+    }
     if (
       applyCamera &&
       (Math.abs(camScale - 1) > 0.0005 || Math.abs(camOffsetX) > 0.05 || Math.abs(camOffsetY) > 0.05)
@@ -1948,8 +1978,12 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           lastLineText = "";
           lastMove = inStage3 ? "instrumental-poster" : lastMove;
 
-          ctx.fillStyle = bgHex;
-          ctx.fillRect(0, 0, width, height);
+          if (isOverlay) {
+            ctx.clearRect(0, 0, width, height);
+          } else {
+            ctx.fillStyle = bgHex;
+            ctx.fillRect(0, 0, width, height);
+          }
           drawInkBackdrop(ctx, blobAlpha);
           if (iconsEnabled) {
             paperIcons.draw(ctx, "#f4f2ee");
@@ -1983,7 +2017,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           if (lineChanged) {
             startCameraRelease();
           }
-          if (pageWipeEnabled && lineChanged && activeScene && !layoutDirty) {
+          if (!isOverlay && pageWipeEnabled && lineChanged && activeScene && !layoutDirty) {
             outgoingScene = activeScene;
             wipeStartSec = nowSec;
             wipeDir = WIPE_DIRS[lineCounter % WIPE_DIRS.length];
@@ -2223,8 +2257,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         }
       }
 
-      // Single static noise composite (zero per-frame redraw cost)
-      if (grainPattern) {
+      // Single static noise composite (disabled in transparent overlay mode)
+      if (!isOverlay && grainPattern) {
         ctx.save();
         ctx.globalAlpha = 0.032;
         ctx.fillStyle = grainPattern;

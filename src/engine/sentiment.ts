@@ -300,6 +300,10 @@ const VALENCE: Record<string, number> = {
   suffering: -2.0,
   despair: -2.1,
   hopeless: -2.0,
+  heartless: -2.0,
+  soulless: -1.8,
+  helpless: -1.7,
+  worthless: -1.9,
 };
 
 function tokenize(line: string): string[] {
@@ -353,5 +357,41 @@ export function scoreLineSentiment(line: string): number {
 
   // Smooth VADER-style normalization into [-1, 1]
   const norm = sum / Math.sqrt(sum * sum + 2.6);
+  return Math.max(-1.0, Math.min(1.0, norm));
+}
+
+/**
+ * Scores a single word against the sentiment lexicon using the same
+ * VADER-style normalization into [-1.0, 1.0]. Returns 0.0 if absent.
+ */
+export function scoreWordSentiment(rawWord: string): number {
+  const clean = rawWord
+    .toLowerCase()
+    .replace(/['’]s$/u, "")
+    .replace(/['’]/gu, "")
+    .replace(/[^a-z]/g, "");
+  if (clean.length < 3) return 0.0;
+
+  let base = VALENCE[clean];
+  if (base === undefined) {
+    const stems: string[] = [];
+    if (clean.endsWith("ing") && clean.length > 5) {
+      stems.push(clean.slice(0, -3), `${clean.slice(0, -3)}e`);
+    }
+    if (clean.endsWith("es") && clean.length > 4) stems.push(clean.slice(0, -2));
+    if (clean.endsWith("ed") && clean.length > 4) {
+      stems.push(clean.slice(0, -2), clean.slice(0, -1));
+    }
+    if (clean.endsWith("s") && clean.length > 3) stems.push(clean.slice(0, -1));
+    for (const s of stems) {
+      if (VALENCE[s] !== undefined) {
+        base = VALENCE[s];
+        break;
+      }
+    }
+  }
+
+  if (base === undefined) return 0.0;
+  const norm = base / Math.sqrt(base * base + 2.6);
   return Math.max(-1.0, Math.min(1.0, norm));
 }

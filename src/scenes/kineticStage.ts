@@ -1,6 +1,7 @@
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import { PaperIconSystem } from "../engine/paperIcons";
+import { scoreWordSentiment } from "../engine/sentiment";
 import {
   getSavedDisplayFont,
   loadDisplayFont,
@@ -54,6 +55,8 @@ export interface KineticStageInfo {
   iconScore: number;
   iconStatus: IconSpawnStatus;
   iconCooldownMs: number;
+  zoomWord: string;
+  zoomScale: number;
 }
 
 export interface KineticStage {
@@ -121,9 +124,26 @@ const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
 const ICON_COOLDOWN_SEC = 3.0;
+const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
+const FOCAL_SENTIMENT_THRESHOLD = 0.45;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
+
+function easeInOutCubic(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+interface FocalZoomTarget {
+  word: string;
+  wx: number;
+  wy: number;
+  wStart: number;
+  wEnd: number;
+  maxScale: number;
+}
 
 function easeOutExpo(t: number): number {
   if (t >= 1) return 1;
@@ -382,6 +402,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let instrumentalGapSec = 0;
   let gapElapsedMs = 0;
   let titleCardAlpha = 0;
+  let camScale = 1.0;
+  let camOffsetX = 0;
+  let camOffsetY = 0;
+  let lastFocalZoomSec = -FOCAL_ZOOM_COOLDOWN_SEC * 2;
+  let focalTarget: FocalZoomTarget | null = null;
   let moodSnapshot: MoodSnapshot = {
     moodTarget: 0,
     moodValence: 0,
@@ -490,7 +515,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     nowSec: number,
     holdSettleY = 0,
     holdScale = 1,
-    exitT = 0
+    exitT = 0,
+    applyCamera = false
   ) => {
     const { layout, bgHex, fgHex, accentHex, progress } = s;
 
@@ -515,6 +541,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
     c.save();
     c.globalAlpha = textAlpha;
+    if (
+      applyCamera &&
+      (Math.abs(camScale - 1) > 0.0005 || Math.abs(camOffsetX) > 0.05 || Math.abs(camOffsetY) > 0.05)
+    ) {
+      c.translate(width * 0.5 + camOffsetX, height * 0.5 + camOffsetY);
+      c.scale(camScale, camScale);
+      c.translate(-width * 0.5, -height * 0.5);
+    }
     if (Math.abs(holdScale - 1) > 0.0005) {
       c.translate(width * 0.5, height * 0.5);
       c.scale(holdScale, holdScale);
@@ -815,6 +849,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         iconScore: pendingIcon ? pendingIcon.score : 0,
         iconStatus,
         iconCooldownMs: cooldownRemMs,
+        zoomWord: focalTarget && camScale > 1.005 ? focalTarget.word : "",
+        zoomScale: camScale,
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -847,6 +883,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         pendingIcon = null;
         lastLineText = "";
         gapElapsedMs = GAP_INTERLUDE_MS;
+        camScale = 1.0;
+        camOffsetX = 0;
+        camOffsetY = 0;
+        focalTarget = null;
         moodEngine.resetForTrack();
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
@@ -899,6 +939,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         gapElapsedMs
       );
 
+      // Subtle focal-zoom parallax (35% of zoom delta + light center shift)
+      const blobZoomScale = blobScale * (1 + (camScale - 1) * 0.35);
+      const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
+      const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
+
       if (inkEnabled && inkBlob.isAvailable()) {
         const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
         const blobAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
@@ -909,9 +954,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           { bass: sBass, mid: sMid, high: sHigh, rms: sRms },
           blobAccent,
           blobAccent2,
-          blobScale,
-          0.5,
-          0.5,
+          blobZoomScale,
+          blobCenterX,
+          blobCenterY,
           moodSnapshot.reactivityScale,
           moodSnapshot.saturationScale
         );
@@ -923,6 +968,16 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       if (!hasLine) {
+        // Ease focal camera cleanly back to neutral during holds, exits, and interludes
+        const camBack = 1 - Math.exp(-5.0 * dt);
+        camScale += (1.0 - camScale) * camBack;
+        camOffsetX += (0 - camOffsetX) * camBack;
+        camOffsetY += (0 - camOffsetY) * camBack;
+        if (Math.abs(camScale - 1) < 0.0005 && Math.abs(camOffsetX) < 0.1 && Math.abs(camOffsetY) < 0.1) {
+          camScale = 1.0;
+          camOffsetX = 0;
+          camOffsetY = 0;
+        }
         const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
@@ -931,19 +986,21 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
           const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
           const settleScale = 1.0 - holdFrac * 0.008;
-          drawScene(ctx, activeScene, nowSec, settleY, settleScale, 0);
+          drawScene(ctx, activeScene, nowSec, settleY, settleScale, 0, true);
         } else if (activeScene && gapElapsedMs < GAP_HOLD_MS + GAP_EXIT_DUR_MS) {
           // Stage 2 (exit phase) — Weighted ease-out sink into baseline mask (~800ms)
           currentGapStage = "exit";
+          focalTarget = null;
           activeScene.progress = 1.0;
           const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_EXIT_DUR_MS);
-          drawScene(ctx, activeScene, nowSec, -8, 0.992, exitT);
+          drawScene(ctx, activeScene, nowSec, -8, 0.992, exitT, true);
         } else {
           // Stage 2 (ambient ink) & Stage 3 (instrumental interlude >= 5500ms)
           currentGapStage = inStage3 ? "interlude" : "exit";
           activeScene = null;
           outgoingScene = null;
           pendingIcon = null;
+          focalTarget = null;
           lastLineText = "";
           lastMove = inStage3 ? "instrumental-poster" : lastMove;
 
@@ -973,6 +1030,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             maxH,
             activeFont
           );
+          focalTarget = null;
           layoutDirty = false;
         } else if (lineChanged || layoutDirty || !activeScene) {
           if (lineChanged && activeScene && !layoutDirty) {
@@ -1014,6 +1072,72 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           pendingIcon = bestMatch
             ? { ...bestMatch, spawned: false, blockedByCooldown: false }
             : null;
+
+          // Pick at most one focal zoom word per line (8s cooldown):
+          // 1) Strongest sentiment word (|score| >= 0.45), 2) winning iconMatcher word, 3) null.
+          focalTarget = null;
+          if (nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+            const centerX = width * 0.5;
+            const totalChars = activeScene.layout.totalChars;
+            const lineH = activeScene.layout.lineHeightPx;
+
+            let bestSent: FocalZoomTarget | null = null;
+            let bestMag = 0;
+
+            activeScene.layout.rows.forEach((row, rIdx) => {
+              const rowLeft = isSwiss ? marginX : centerX - row.width * 0.5;
+              const rowY = topY + rIdx * lineH + lineH * 0.5;
+              const rStart = row.charStart / totalChars;
+              const rEnd = row.charEnd / totalChars;
+              const rSpan = Math.max(1e-4, rEnd - rStart);
+              const safeRowW = Math.max(1, row.width);
+
+              for (const wm of row.words) {
+                const mag = Math.abs(scoreWordSentiment(wm.text));
+                if (mag < FOCAL_SENTIMENT_THRESHOLD || mag <= bestMag) continue;
+                bestMag = mag;
+                const wx = rowLeft + wm.xOffset + wm.width * 0.5;
+                const wStart = rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW));
+                const wEnd = rStart + rSpan * Math.max(0, Math.min(1, (wm.xOffset + wm.width) / safeRowW));
+                bestSent = {
+                  word: wm.text.replace(/[^a-zA-Z0-9'’-]/g, "") || wm.text,
+                  wx,
+                  wy: rowY,
+                  wStart,
+                  wEnd,
+                  maxScale: 1.1 + Math.min(1, mag) * 0.06,
+                };
+              }
+            });
+
+            let chosen: FocalZoomTarget | null = bestSent;
+            if (!chosen && bestMatch) {
+              // Derive word progress window from iconMatcher triggerProgress
+              const estHalf = 0.07;
+              chosen = {
+                word: bestMatch.word.replace(/[^a-zA-Z0-9'’-]/g, "") || bestMatch.word,
+                wx: bestMatch.x,
+                wy: bestMatch.y,
+                wStart: Math.max(0, bestMatch.triggerProgress - estHalf),
+                wEnd: Math.min(1, bestMatch.triggerProgress + estHalf),
+                maxScale: 1.1 + Math.min(1, bestMatch.score * 0.7) * 0.05,
+              };
+            }
+
+            if (chosen) {
+              // Gently taper zoom near viewport edges so adjacent text stays framed
+              const cx = width * 0.5;
+              const cy = height * 0.5;
+              const edgeDist = Math.max(
+                Math.abs(chosen.wx - cx) / Math.max(1, cx),
+                Math.abs(chosen.wy - cy) / Math.max(1, cy)
+              );
+              const edgeTaper = edgeDist > 0.55 ? Math.max(0.6, 1 - (edgeDist - 0.55) * 0.9) : 1;
+              chosen.maxScale = 1.0 + (chosen.maxScale - 1.0) * edgeTaper;
+              focalTarget = chosen;
+              lastFocalZoomSec = nowSec;
+            }
+          }
         } else if (frame.isPlaying) {
           const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
           if (rawTarget + 0.15 < smoothedProgress) {
@@ -1049,22 +1173,69 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           pendingIcon.spawned = true;
         }
 
+        // Smooth cubic ease-in / hold / ease-out focal word camera transform
+        let targetCamScale = 1.0;
+        let targetCamOffX = 0;
+        let targetCamOffY = 0;
+        if (focalTarget) {
+          const p = activeScene.progress;
+          const enterStart = Math.max(0, focalTarget.wStart - 0.18);
+          const holdEnd = Math.min(0.92, Math.max(focalTarget.wEnd, focalTarget.wStart + 0.14));
+          const exitEnd = Math.min(0.98, holdEnd + 0.2);
+
+          let env = 0;
+          if (p >= enterStart && p < focalTarget.wStart) {
+            const span = Math.max(1e-4, focalTarget.wStart - enterStart);
+            env = easeInOutCubic((p - enterStart) / span);
+          } else if (p >= focalTarget.wStart && p <= holdEnd) {
+            env = 1;
+          } else if (p > holdEnd && p < exitEnd) {
+            const span = Math.max(1e-4, exitEnd - holdEnd);
+            env = 1 - easeInOutCubic((p - holdEnd) / span);
+          }
+
+          if (env > 0.001) {
+            targetCamScale = 1.0 + (focalTarget.maxScale - 1.0) * env;
+            const panFactor = 0.52 * (targetCamScale - 1) + 0.14 * env;
+            const maxX = width * 0.12;
+            const maxY = height * 0.1;
+            targetCamOffX = Math.max(-maxX, Math.min(maxX, (width * 0.5 - focalTarget.wx) * panFactor));
+            targetCamOffY = Math.max(-maxY, Math.min(maxY, (height * 0.5 - focalTarget.wy) * panFactor));
+          }
+        }
+
+        const camRate = targetCamScale > camScale ? 6.5 : 5.0;
+        const camEase = 1 - Math.exp(-camRate * dt);
+        camScale += (targetCamScale - camScale) * camEase;
+        camOffsetX += (targetCamOffX - camOffsetX) * camEase;
+        camOffsetY += (targetCamOffY - camOffsetY) * camEase;
+        if (
+          targetCamScale === 1.0 &&
+          Math.abs(camScale - 1) < 0.0005 &&
+          Math.abs(camOffsetX) < 0.1 &&
+          Math.abs(camOffsetY) < 0.1
+        ) {
+          camScale = 1.0;
+          camOffsetX = 0;
+          camOffsetY = 0;
+        }
+
         const wipeT = Math.max(0, Math.min(1, (nowSec - wipeStartSec) / SHUTTER_WIPE_SEC));
 
         if (outgoingScene && wipeT < 1) {
           // Fast 260ms geometric shutter wipe cleanly swapping outgoing -> incoming
           const eased = easeOutExpo(wipeT);
-          drawScene(ctx, outgoingScene, nowSec);
+          drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false);
 
           ctx.save();
           applyClipForWipe(ctx, wipeDir, eased);
-          drawScene(ctx, activeScene, nowSec);
+          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
           ctx.restore();
 
           drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
         } else {
           outgoingScene = null;
-          drawScene(ctx, activeScene, nowSec);
+          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
         }
 
         // Smoothly exit instrumental title card if a new lyric arrived during Stage 3

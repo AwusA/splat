@@ -18,7 +18,7 @@ use crate::models::{AlignerState, LyricSource, WordSource};
 use crate::LyricState;
 
 /// Single tunable confidence threshold for accepting aligned lines.
-pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 = 0.35;
+pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 = 0.15;
 pub const ALIGN_WINDOW_PAD_MS: i64 = 300;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -161,6 +161,19 @@ pub fn encode_pcm_f32_b64(samples: &[f32]) -> String {
     BASE64_STANDARD.encode(&bytes)
 }
 
+pub fn response_confidence_stats(resp: &AlignWindowResponse) -> (usize, f32, f32) {
+    if resp.words.is_empty() {
+        return (0, 0.0, 0.0);
+    }
+    let sum: f32 = resp.words.iter().map(|w| w.confidence).sum();
+    let min = resp
+        .words
+        .iter()
+        .map(|w| w.confidence)
+        .fold(f32::INFINITY, f32::min);
+    (resp.words.len(), sum / resp.words.len() as f32, min)
+}
+
 pub fn accept_alignment_response(
     resp: &AlignWindowResponse,
     threshold: f32,
@@ -168,8 +181,7 @@ pub fn accept_alignment_response(
     if resp.status != "ok" || resp.words.is_empty() {
         return None;
     }
-    let sum_conf: f32 = resp.words.iter().map(|w| w.confidence).sum();
-    let mean_conf = sum_conf / resp.words.len() as f32;
+    let (_, mean_conf, _) = response_confidence_stats(resp);
     if mean_conf < threshold {
         return None;
     }
@@ -451,6 +463,7 @@ pub fn spawn_aligner_worker(
                         shared.set_latency_ms(resp.latency_ms);
                         shared.set_state(AlignerState::Ready);
 
+                        let (word_count, mean_conf, min_conf) = response_confidence_stats(&resp);
                         if let Some(words) =
                             accept_alignment_response(&resp, DEFAULT_CONFIDENCE_THRESHOLD)
                         {
@@ -459,8 +472,7 @@ pub fn spawn_aligner_worker(
                                     if let Some(line) = l.lyrics.lines.get_mut(line_idx) {
                                         if line.text == line_text {
                                             eprintln!(
-                                                "[aligner_bridge] accepted line {line_idx} ({} words, {}ms)",
-                                                words.len(),
+                                                "[aligner_bridge] accepted line {line_idx} (words={word_count}, mean_conf={mean_conf:.3}, min_conf={min_conf:.3}, latency_ms={})",
                                                 resp.latency_ms
                                             );
                                             line.apply_aligned_words(words);
@@ -470,11 +482,16 @@ pub fn spawn_aligner_worker(
                                 }
                             }
                         } else {
-                            let reason = resp
+                            let msg_suffix = resp
                                 .message
-                                .unwrap_or_else(|| format!("status={} below confidence threshold", resp.status));
+                                .as_deref()
+                                .filter(|m| !m.is_empty())
+                                .map(|m| format!(", msg={m}"))
+                                .unwrap_or_default();
                             eprintln!(
-                                "[aligner_bridge] kept line {line_idx} as estimated ({reason})"
+                                "[aligner_bridge] kept line {line_idx} as estimated (status={}, words={word_count}, mean_conf={mean_conf:.3}, min_conf={min_conf:.3}, threshold={DEFAULT_CONFIDENCE_THRESHOLD:.2}, latency_ms={}{msg_suffix})",
+                                resp.status,
+                                resp.latency_ms
                             );
                         }
                     }
@@ -515,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn confidence_threshold_accepts_above_and_rejects_below_035() {
+    fn confidence_threshold_accepts_above_and_rejects_below_015() {
         let good = AlignWindowResponse {
             id: Some(1),
             status: "ok".to_string(),
@@ -525,19 +542,23 @@ mod tests {
                     word: "Hello".to_string(),
                     start_ms: 1000,
                     end_ms: 1400,
-                    confidence: 0.40,
+                    confidence: 0.24,
                 },
                 AlignedWordDto {
                     word: "world".to_string(),
                     start_ms: 1400,
                     end_ms: 1800,
-                    confidence: 0.36,
+                    confidence: 0.16,
                 },
             ],
             message: None,
         };
+        let (count, mean, min) = response_confidence_stats(&good);
+        assert_eq!(count, 2);
+        assert!((mean - 0.20).abs() < 1e-4);
+        assert!((min - 0.16).abs() < 1e-4);
         let accepted = accept_alignment_response(&good, DEFAULT_CONFIDENCE_THRESHOLD)
-            .expect("should accept above 0.35");
+            .expect("should accept above 0.15");
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[0].start_ms, 1000);
 
@@ -549,7 +570,7 @@ mod tests {
                 word: "Hello".to_string(),
                 start_ms: 1000,
                 end_ms: 1400,
-                confidence: 0.30,
+                confidence: 0.10,
             }],
             message: None,
         };

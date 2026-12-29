@@ -7,7 +7,7 @@ use windows::Media::Control::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-pub const SEEK_SNAP_THRESHOLD_MS: i64 = 250;
+pub const SEEK_SNAP_THRESHOLD_MS: i64 = 1_500;
 const MAX_SNAPSHOT_AGE_MS: i64 = 60_000;
 const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
@@ -132,8 +132,22 @@ impl InterpolatedClock {
                 self.continuous_since_track_ms = clamped_pos;
                 self.continuous_since_instant = now;
             }
-            // Steady state: hard-snap only when drift exceeds threshold.
-            _ => {
+            // Steady playing: hard-snap only on real seeks (> 1500ms); gently nudge smaller
+            // GSMTC quantization jitter without resetting continuity.
+            (true, true) => {
+                if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
+                    self.anchor_pos_ms = clamped_pos;
+                    self.anchor_instant = now;
+                    self.continuous_since_track_ms = clamped_pos;
+                    self.continuous_since_instant = now;
+                } else if drift.abs() > 80 {
+                    let nudge = (drift / 8).clamp(-50, 50);
+                    self.anchor_pos_ms = (local_ms + nudge).max(0);
+                    self.anchor_instant = now;
+                }
+            }
+            // Steady paused: hard-snap only when drift exceeds threshold.
+            (false, false) => {
                 if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
                     self.anchor_pos_ms = clamped_pos;
                     self.anchor_instant = now;
@@ -351,27 +365,33 @@ mod tests {
     }
 
     #[test]
-    fn clock_ignores_small_drift_and_snaps_over_250ms() {
+    fn clock_blends_small_drift_and_snaps_over_1500ms() {
         let t0 = Instant::now();
         let mut clock = InterpolatedClock::new(t0);
         clock.reset_for_track(10_000, true, t0);
 
         let t1 = t0 + Duration::from_millis(500);
-        // Drift = +150ms (<= 250ms) -> keep interpolated anchor.
-        clock.apply_gsmtc_update(10_650, true, t1);
-        assert_eq!(clock.anchor_drift_ms, 150);
-        assert_eq!(clock.now_ms(t1), 10_500);
+        // Apple Music quantization jitter: drift = +800ms (<= 1500ms) -> gentle nudge, no continuity reset.
+        clock.apply_gsmtc_update(11_300, true, t1);
+        assert_eq!(clock.anchor_drift_ms, 800);
+        assert_eq!(clock.now_ms(t1), 10_550);
+        assert_eq!(clock.continuous_since_track_ms, 10_000);
+        assert_eq!(clock.continuous_since_instant, t0);
 
-        // Forward seek: drift = +2000ms (> 250ms) -> hard snap.
-        clock.apply_gsmtc_update(12_500, true, t1);
+        // Forward seek: drift = +2000ms (> 1500ms) -> hard snap and continuity reset.
+        clock.apply_gsmtc_update(12_550, true, t1);
         assert_eq!(clock.anchor_drift_ms, 2_000);
-        assert_eq!(clock.now_ms(t1), 12_500);
+        assert_eq!(clock.now_ms(t1), 12_550);
+        assert_eq!(clock.continuous_since_track_ms, 12_550);
+        assert_eq!(clock.continuous_since_instant, t1);
 
-        // Backward seek: drift = -5000ms (> 250ms) -> hard snap.
+        // Backward seek: drift = -5000ms (> 1500ms) -> hard snap and continuity reset.
         let t2 = t1 + Duration::from_millis(100);
-        clock.apply_gsmtc_update(7_600, true, t2);
+        clock.apply_gsmtc_update(7_650, true, t2);
         assert_eq!(clock.anchor_drift_ms, -5_000);
-        assert_eq!(clock.now_ms(t2), 7_600);
+        assert_eq!(clock.now_ms(t2), 7_650);
+        assert_eq!(clock.continuous_since_track_ms, 7_650);
+        assert_eq!(clock.continuous_since_instant, t2);
     }
 
     #[test]
@@ -385,6 +405,9 @@ mod tests {
             clock.capture_window_instants(1_000, 3_000, t0 + Duration::from_millis(2_500)),
             WindowCaptureStatus::Pending
         );
+
+        // Sub-1500ms GSMTC jitter inside window must NOT interrupt alignment.
+        clock.apply_gsmtc_update(3_400, true, t0 + Duration::from_millis(2_600));
 
         // After window end with continuous play -> Ready with exact instants
         assert_eq!(
@@ -405,7 +428,7 @@ mod tests {
             WindowCaptureStatus::Interrupted
         );
 
-        // Seek > 250ms resets continuity -> Interrupted for window spanning pre-seek
+        // Seek > 1500ms resets continuity -> Interrupted for window spanning pre-seek
         let t_seek = t_resume + Duration::from_millis(2_000);
         clock.apply_gsmtc_update(10_000, true, t_seek);
         assert_eq!(

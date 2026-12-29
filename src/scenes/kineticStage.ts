@@ -150,7 +150,8 @@ interface SceneSnapshot {
   driftAgeSec: number;
   driftDist: number;
   qTriggerProgress: number | null;
-  qTriggered: boolean;
+  qPhase: "idle" | "windup" | "snap" | "done";
+  qWindupSec: number;
   qAngleRad: number;
   qAngVel: number;
 }
@@ -174,9 +175,10 @@ const DRIFT_SPEED_PX_PER_SEC = 18;
 const DRIFT_EASE_IN_SEC = 0.3;
 const DRIFT_SWAY_AMP_PX = 3.0;
 const DRIFT_SWAY_FREQ_RAD = 1.5;
-const Q_SPRING_OMEGA = 20.0;
-const Q_SPRING_ZETA = 0.34;
-const Q_IMPULSE_VEL = 9.2;
+const Q_MAX_ANGLE_RAD = 0.35; // ~20 deg clockwise stretch
+const Q_WINDUP_SEC = 0.42;
+const Q_SPRING_OMEGA = 26.0;
+const Q_SPRING_ZETA = 0.26;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -718,7 +720,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       driftAgeSec: 0,
       driftDist: 0,
       qTriggerProgress: layout.qTriggerProgress,
-      qTriggered: false,
+      qPhase: "idle",
+      qWindupSec: 0,
       qAngleRad: 0,
       qAngVel: 0,
     };
@@ -1324,26 +1327,39 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       };
 
       const advanceQuestionSpring = (s: SceneSnapshot | null) => {
-        if (!s || s.qTriggerProgress === null || !frame.isPlaying) return;
-        if (!s.qTriggered) {
+        if (!s || s.qTriggerProgress === null || s.qPhase === "done" || !frame.isPlaying) return;
+        if (s.qPhase === "idle") {
           if (s.progress >= s.qTriggerProgress) {
-            s.qTriggered = true;
-            s.qAngVel = Q_IMPULSE_VEL;
+            s.qPhase = "windup";
+            s.qWindupSec = 0;
           } else {
             return;
           }
         }
-        if (Math.abs(s.qAngleRad) < 0.0008 && Math.abs(s.qAngVel) < 0.01) {
-          s.qAngleRad = 0;
+        if (s.qPhase === "windup") {
+          s.qWindupSec += dt;
+          const u = Math.min(1, s.qWindupSec / Q_WINDUP_SEC);
+          const ease = 0.5 - 0.5 * Math.cos(Math.PI * u); // easeInOutSine
+          s.qAngleRad = Q_MAX_ANGLE_RAD * ease;
           s.qAngVel = 0;
+          if (u >= 1) {
+            s.qPhase = "snap";
+            s.qAngleRad = Q_MAX_ANGLE_RAD;
+          }
           return;
         }
+        // "snap" phase: underdamped elastic return back to 0 deg
         const steps = dt > 0.02 ? 2 : 1;
         const h = dt / steps;
         for (let i = 0; i < steps; i++) {
           const acc = -Q_SPRING_OMEGA * Q_SPRING_OMEGA * s.qAngleRad - 2 * Q_SPRING_ZETA * Q_SPRING_OMEGA * s.qAngVel;
           s.qAngVel += acc * h;
           s.qAngleRad += s.qAngVel * h;
+        }
+        if (Math.abs(s.qAngleRad) < 0.0008 && Math.abs(s.qAngVel) < 0.01) {
+          s.qAngleRad = 0;
+          s.qAngVel = 0;
+          s.qPhase = "done";
         }
       };
 

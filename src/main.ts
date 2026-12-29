@@ -119,15 +119,19 @@ window.addEventListener("keydown", (event) => {
 });
 
 function tick(): void {
-  const frame = getFrame();
-  const bands = getBands();
-  const theme = getTheme();
-  const beat = consumeBeat();
+  try {
+    const frame = getFrame();
+    const bands = getBands();
+    const theme = getTheme();
+    const beat = consumeBeat();
 
-  stage.render(frame, bands, theme, beat);
-  controlPill.updateState(frame.offsetMs, stage.getPresetMode(), debugHud.isVisible());
-  if (debugHud.isVisible()) {
-    debugHud.render(frame, bands, theme, beat, stage.getInfo());
+    stage.render(frame, bands, theme, beat);
+    controlPill.updateState(frame.offsetMs, stage.getPresetMode(), debugHud.isVisible());
+    if (debugHud.isVisible()) {
+      debugHud.render(frame, bands, theme, beat, stage.getInfo());
+    }
+  } catch (err) {
+    console.error("[render] frame error:", err);
   }
 
   requestAnimationFrame(tick);

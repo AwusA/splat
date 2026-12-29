@@ -254,6 +254,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let width = 1;
   let height = 1;
   let dpr = 1;
+  let layoutDirty = true;
 
   const resize = () => {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -280,7 +281,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let lastTrackKey = "";
   let lastLineText = "";
   let lastRenderMs = performance.now();
-  let layoutDirty = true;
   let smoothedProgress = 0;
   let lineCounter = 0;
   let lastMove: LayoutMove = "poster-knockout";
@@ -623,6 +623,12 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     },
     render(frame, bands, themeProfile): void {
       if (!ctx) return;
+
+      const winW = Math.floor(window.innerWidth);
+      const winH = Math.floor(window.innerHeight);
+      if (winW > 0 && winH > 0 && (winW !== width || winH !== height)) {
+        resize();
+      }
 
       const nowMs = performance.now();
       const nowSec = nowMs * 0.001;

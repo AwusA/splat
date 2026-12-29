@@ -3,6 +3,10 @@ import {
   resolveColorWordTint,
   type ColorWordSpec,
 } from "../engine/colorWords";
+import {
+  detectLineDriftDirection,
+  type DriftDirection,
+} from "../engine/directionWords";
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import { PaperIconSystem } from "../engine/paperIcons";
@@ -63,6 +67,7 @@ export interface KineticStageInfo {
   zoomWord: string;
   zoomScale: number;
   pageWipeEnabled: boolean;
+  driftDirection: DriftDirection;
 }
 
 export interface KineticStage {
@@ -123,6 +128,9 @@ interface SceneSnapshot {
   progress: number;
   enteredAtSec: number;
   rowParity: number;
+  driftDir: DriftDirection;
+  driftAgeSec: number;
+  driftDist: number;
 }
 
 const DISPLAY_FONT_STACK =
@@ -140,6 +148,10 @@ const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
 const FOCAL_SENTIMENT_THRESHOLD = 0.45;
 const FOCAL_ATTACK_SEC = 0.32;
 const FOCAL_RELEASE_SEC = 0.54;
+const DRIFT_SPEED_PX_PER_SEC = 18;
+const DRIFT_EASE_IN_SEC = 0.45;
+const DRIFT_SWAY_AMP_PX = 3.0;
+const DRIFT_SWAY_FREQ_RAD = 1.5;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -596,6 +608,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       progress: initialProgress,
       enteredAtSec: nowSec,
       rowParity: lineCounter,
+      driftDir: detectLineDriftDirection(rawLine),
+      driftAgeSec: 0,
+      driftDist: 0,
     };
   };
 
@@ -653,6 +668,26 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.translate(width * 0.5, height * 0.5);
       c.scale(holdScale, holdScale);
       c.translate(-width * 0.5, -height * 0.5);
+    }
+    if (s.driftDir !== "none" && s.driftDist > 0.05) {
+      const swayT = Math.min(1, s.driftAgeSec / DRIFT_EASE_IN_SEC);
+      const sway = Math.sin(s.driftAgeSec * DRIFT_SWAY_FREQ_RAD) * DRIFT_SWAY_AMP_PX * swayT;
+      let dx = 0;
+      let dy = 0;
+      if (s.driftDir === "down") {
+        dx = sway;
+        dy = s.driftDist;
+      } else if (s.driftDir === "up") {
+        dx = sway;
+        dy = -s.driftDist;
+      } else if (s.driftDir === "left") {
+        dx = -s.driftDist;
+        dy = sway;
+      } else if (s.driftDir === "right") {
+        dx = s.driftDist;
+        dy = sway;
+      }
+      c.translate(dx, dy);
     }
     c.font = layout.fontCss;
     setLetterSpacing(c, layout.letterSpacingCss);
@@ -1000,9 +1035,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         iconScore: pendingIcon ? pendingIcon.score : 0,
         iconStatus,
         iconCooldownMs: cooldownRemMs,
-        zoomWord: camScale > 1.005 ? (focalTarget ? focalTarget.word : lastZoomWord) : "",
+        zoomWord: camScale > 1.002 ? (focalTarget ? focalTarget.word : lastZoomWord) : "",
         zoomScale: camScale,
         pageWipeEnabled,
+        driftDirection: activeScene ? activeScene.driftDir : "none",
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -1121,6 +1157,19 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         paperIcons.update(dt, height, sMid, sRms, frame.isPlaying);
       }
 
+      const advanceSceneDrift = (s: SceneSnapshot | null) => {
+        if (!s || s.driftDir === "none" || !frame.isPlaying) return;
+        s.driftAgeSec += dt;
+        const u = Math.min(1, s.driftAgeSec / DRIFT_EASE_IN_SEC);
+        const easeIn = u * u * (3 - 2 * u); // smoothstep
+        const maxDist =
+          s.driftDir === "up" || s.driftDir === "down"
+            ? Math.min(height * 0.14, 110)
+            : Math.min(width * 0.08, 90);
+        const remainFrac = Math.max(0, 1 - s.driftDist / Math.max(1, maxDist));
+        s.driftDist = Math.min(maxDist, s.driftDist + DRIFT_SPEED_PX_PER_SEC * easeIn * remainFrac * dt);
+      };
+
       if (!hasLine) {
         // Smooth easeInOutQuint release on gap/interlude entry
         if (focalTarget !== null || (!camRelease && (camScale > 1.002 || Math.abs(camOffsetX) > 0.5 || Math.abs(camOffsetY) > 0.5))) {
@@ -1145,6 +1194,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
           currentGapStage = "hold";
+          advanceSceneDrift(activeScene);
           activeScene.progress = 1.0;
           const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
           const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
@@ -1288,7 +1338,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
                   wy: rowY,
                   wStart,
                   wEnd,
-                  maxScale: 1.1 + Math.min(1, mag) * 0.06,
+                  maxScale: 1.04 + Math.min(1, mag) * 0.02,
                   triggered: false,
                   elapsedSec: 0,
                 };
@@ -1305,7 +1355,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
                 wy: bestMatch.y,
                 wStart: Math.max(0, bestMatch.triggerProgress - estHalf),
                 wEnd: Math.min(1, bestMatch.triggerProgress + estHalf),
-                maxScale: 1.1 + Math.min(1, bestMatch.score * 0.7) * 0.05,
+                maxScale: 1.04 + Math.min(1, bestMatch.score * 0.7) * 0.015,
                 triggered: false,
                 elapsedSec: 0,
               };
@@ -1335,6 +1385,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           }
           activeScene.progress = smoothedProgress;
         }
+
+        advanceSceneDrift(activeScene);
 
         // Spawn winning icon the moment the feathered sweep crosses the word
         if (
@@ -1381,9 +1433,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           const env = t < FOCAL_ATTACK_SEC ? easeInOutExpo(t / FOCAL_ATTACK_SEC) : 1.0;
 
           const targetCamScale = 1.0 + (focalTarget.maxScale - 1.0) * env;
-          const panFactor = 0.52 * (targetCamScale - 1) + 0.14 * env;
-          const maxX = width * 0.12;
-          const maxY = height * 0.1;
+          const panFactor = 0.3 * (targetCamScale - 1) + 0.055 * env;
+          const maxX = width * 0.06;
+          const maxY = height * 0.05;
           const targetCamOffX = Math.max(-maxX, Math.min(maxX, (width * 0.5 - focalTarget.wx) * panFactor));
           const targetCamOffY = Math.max(-maxY, Math.min(maxY, (height * 0.5 - focalTarget.wy) * panFactor));
 

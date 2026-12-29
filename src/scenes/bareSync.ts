@@ -143,6 +143,7 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
   const mIconCat = makeMetric("category", semanticRow);
   const mIconStatus = makeMetric("status", semanticRow);
   const mZoom = makeMetric("zoom", semanticRow);
+  const mDriftDir = makeMetric("drift", semanticRow);
 
   const bandsRow = document.createElement("div");
   bandsRow.style.display = "flex";
@@ -368,6 +369,10 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
         ? `${stageInfo.zoomWord} (${stageInfo.zoomScale.toFixed(2)}x)`
         : "idle";
       if (mZoom.textContent !== zoomText) mZoom.textContent = zoomText;
+
+      if (mDriftDir.textContent !== stageInfo.driftDirection) {
+        mDriftDir.textContent = stageInfo.driftDirection;
+      }
 
       const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
       barBass.style.width = `${(clamp01(bands.bass) * 100).toFixed(1)}%`;

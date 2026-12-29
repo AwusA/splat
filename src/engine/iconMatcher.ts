@@ -334,6 +334,49 @@ const LEXICON: Record<string, { icon: IconId; weight: number }> = {
   party: { icon: "sparkles", weight: 0.84 },
 };
 
+const ICON_CATEGORY: Record<IconId, string> = {
+  heart: "romance",
+  "heart-broken": "emotion",
+  flame: "fire",
+  sparkles: "energy",
+  bolt: "energy",
+  "cloud-rain": "weather",
+  sun: "weather",
+  moon: "night",
+  star: "space",
+  snowflake: "weather",
+  wind: "weather",
+  wave: "nature",
+  leaf: "nature",
+  mountain: "nature",
+  planet: "space",
+  rocket: "space",
+  feather: "air",
+  clock: "time",
+  hourglass: "time",
+  music: "music",
+  headphones: "music",
+  mic: "music",
+  crown: "wealth",
+  diamond: "wealth",
+  coin: "wealth",
+  car: "movement",
+  plane: "movement",
+  compass: "movement",
+  city: "city",
+  eye: "body",
+  brain: "mind",
+  ghost: "mystery",
+  skull: "mystery",
+  sword: "conflict",
+  shield: "protection",
+  key: "symbol",
+  lock: "symbol",
+  glass: "celebration",
+  flower: "nature",
+  drop: "emotion",
+};
+
 const MIN_MATCH_SCORE = 0.78;
 
 function cleanWord(raw: string): string {
@@ -343,12 +386,19 @@ function cleanWord(raw: string): string {
     .replace(/[^a-z]/g, "");
 }
 
-function scoreWord(rawWord: string): { icon: IconId; score: number } | null {
+function scoreWord(rawWord: string): { icon: IconId; stem: string; category: string; score: number } | null {
   const w = cleanWord(rawWord);
   if (w.length < 3) return null;
 
   const exact = LEXICON[w];
-  if (exact) return { icon: exact.icon, score: exact.weight };
+  if (exact) {
+    return {
+      icon: exact.icon,
+      stem: w,
+      category: ICON_CATEGORY[exact.icon],
+      score: exact.weight,
+    };
+  }
 
   // Lightweight stemming for common English suffixes
   const stems: string[] = [];
@@ -361,7 +411,12 @@ function scoreWord(rawWord: string): { icon: IconId; score: number } | null {
   for (const s of stems) {
     const hit = LEXICON[s];
     if (hit) {
-      return { icon: hit.icon, score: hit.weight * 0.9 };
+      return {
+        icon: hit.icon,
+        stem: s,
+        category: ICON_CATEGORY[hit.icon],
+        score: hit.weight * 0.9,
+      };
     }
   }
   return null;
@@ -377,6 +432,8 @@ export interface LayoutRowLike {
 export interface IconWordMatch {
   icon: IconId;
   word: string;
+  stem: string;
+  category: string;
   x: number;
   y: number;
   triggerProgress: number;
@@ -418,6 +475,8 @@ export function matchBestWordInLayout(
         best = {
           icon: hit.icon,
           word: wm.text,
+          stem: hit.stem,
+          category: hit.category,
           x: rowLeft + wordCenterOffset,
           y: rowY,
           triggerProgress: rStart + rSpan * fracInRow,

@@ -71,7 +71,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   metricsEl.style.flexWrap = "wrap";
   metricsEl.style.gap = "8px 18px";
 
-  function makeMetric(label: string): HTMLSpanElement {
+  function makeMetric(label: string, target: HTMLElement = metricsEl): HTMLSpanElement {
     const wrap = document.createElement("span");
     const key = document.createElement("span");
     key.textContent = `${label}: `;
@@ -79,7 +79,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
     const val = document.createElement("span");
     val.style.color = "#f0f0f0";
     wrap.append(key, val);
-    metricsEl.appendChild(wrap);
+    target.appendChild(wrap);
     return val;
   }
 
@@ -94,6 +94,32 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const mRms = makeMetric("rms");
   const mPreset = makeMetric("preset");
   const mMove = makeMetric("move");
+  const mFont = makeMetric("font");
+
+  const makeTelemetryRow = (): HTMLDivElement => {
+    const row = document.createElement("div");
+    row.style.display = "flex";
+    row.style.flexWrap = "wrap";
+    row.style.gap = "6px 18px";
+    row.style.fontSize = "11px";
+    row.style.borderTop = "1px solid rgba(255, 255, 255, 0.08)";
+    row.style.paddingTop = "6px";
+    return row;
+  };
+
+  const moodRow = makeTelemetryRow();
+  const mMoodTarget = makeMetric("moodTarget", moodRow);
+  const mMoodValence = makeMetric("moodValence", moodRow);
+  const mReactivity = makeMetric("reactivity", moodRow);
+  const mSaturation = makeMetric("saturation", moodRow);
+  const mGap = makeMetric("gap", moodRow);
+
+  const semanticRow = makeTelemetryRow();
+  const mIconWord = makeMetric("match", semanticRow);
+  const mIconCat = makeMetric("category", semanticRow);
+  const mIconName = makeMetric("icon", semanticRow);
+  const mIconScore = makeMetric("score", semanticRow);
+  const mIconStatus = makeMetric("status", semanticRow);
 
   const bandsRow = document.createElement("div");
   bandsRow.style.display = "flex";
@@ -191,7 +217,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   legend.style.whiteSpace = "nowrap";
 
   metaRow.append(swatchGroup, legend);
-  footer.append(metricsEl, bandsRow, metaRow);
+  footer.append(metricsEl, moodRow, semanticRow, bandsRow, metaRow);
 
   overlay.append(header, footer);
   root.appendChild(overlay);
@@ -263,6 +289,47 @@ export function createDebugHud(root: HTMLElement): DebugHud {
 
       if (mPreset.textContent !== stageInfo.presetLabel) mPreset.textContent = stageInfo.presetLabel;
       if (mMove.textContent !== stageInfo.move) mMove.textContent = stageInfo.move;
+      if (mFont.textContent !== stageInfo.fontLabel) mFont.textContent = stageInfo.fontLabel;
+
+      const fmtSigned = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+      const mtText = fmtSigned(stageInfo.moodTarget);
+      if (mMoodTarget.textContent !== mtText) mMoodTarget.textContent = mtText;
+      const mvText = fmtSigned(stageInfo.moodValence);
+      if (mMoodValence.textContent !== mvText) mMoodValence.textContent = mvText;
+      const rxText = `${stageInfo.reactivityScale.toFixed(2)}x`;
+      if (mReactivity.textContent !== rxText) mReactivity.textContent = rxText;
+      const sxText = `${stageInfo.saturationScale.toFixed(2)}x`;
+      if (mSaturation.textContent !== sxText) mSaturation.textContent = sxText;
+      const gapText = `${stageInfo.gapStage} (${Math.round(stageInfo.gapElapsedMs)}ms)`;
+      if (mGap.textContent !== gapText) mGap.textContent = gapText;
+
+      if (stageInfo.iconWord) {
+        const cleanRaw = stageInfo.iconWord.toLowerCase().replace(/[^a-z]/g, "");
+        const wordLabel =
+          stageInfo.iconStem && stageInfo.iconStem !== cleanRaw
+            ? `${stageInfo.iconWord} -> ${stageInfo.iconStem}`
+            : stageInfo.iconWord;
+        if (mIconWord.textContent !== wordLabel) mIconWord.textContent = wordLabel;
+        if (mIconCat.textContent !== stageInfo.iconCategory) mIconCat.textContent = stageInfo.iconCategory;
+        if (mIconName.textContent !== stageInfo.iconName) mIconName.textContent = stageInfo.iconName;
+        const scoreText = stageInfo.iconScore.toFixed(2);
+        if (mIconScore.textContent !== scoreText) mIconScore.textContent = scoreText;
+        const statusText =
+          stageInfo.iconStatus === "cooldown" && stageInfo.iconCooldownMs > 0
+            ? `cooldown (${(stageInfo.iconCooldownMs / 1000).toFixed(1)}s)`
+            : stageInfo.iconStatus;
+        if (mIconStatus.textContent !== statusText) mIconStatus.textContent = statusText;
+      } else {
+        if (mIconWord.textContent !== "none") mIconWord.textContent = "none";
+        if (mIconCat.textContent !== "-") mIconCat.textContent = "-";
+        if (mIconName.textContent !== "-") mIconName.textContent = "-";
+        if (mIconScore.textContent !== "-") mIconScore.textContent = "-";
+        const idleStatus =
+          stageInfo.iconCooldownMs > 0
+            ? `cooldown (${(stageInfo.iconCooldownMs / 1000).toFixed(1)}s)`
+            : "none";
+        if (mIconStatus.textContent !== idleStatus) mIconStatus.textContent = idleStatus;
+      }
 
       const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
       barBass.style.width = `${(clamp01(bands.bass) * 100).toFixed(1)}%`;

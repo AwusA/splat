@@ -26,12 +26,29 @@ import {
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
 import { createInkBlob } from "./inkBlob";
 
+export type GapStage = "active" | "hold" | "exit" | "interlude";
+export type IconSpawnStatus = "none" | "waiting" | "spawned" | "cooldown";
+
 export interface KineticStageInfo {
   presetId: PresetId;
   presetMode: PresetMode;
   presetLabel: string;
   move: LayoutMove;
+  fontLabel: string;
   instrumentalGapSec: number;
+  moodTarget: number;
+  moodValence: number;
+  reactivityScale: number;
+  saturationScale: number;
+  gapStage: GapStage;
+  gapElapsedMs: number;
+  iconWord: string;
+  iconStem: string;
+  iconCategory: string;
+  iconName: string;
+  iconScore: number;
+  iconStatus: IconSpawnStatus;
+  iconCooldownMs: number;
 }
 
 export interface KineticStage {
@@ -98,6 +115,7 @@ const CHUNK_RISE_SEC = 0.22;
 const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
+const ICON_COOLDOWN_SEC = 3.0;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -334,7 +352,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let sRms = 0;
   let inkEnabled = true;
   let iconsEnabled = true;
-  let pendingIcon: (IconWordMatch & { spawned: boolean }) | null = null;
+  let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
+  let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
+  let lastNowSec = performance.now() * 0.001;
   let blobScale = 0.85;
   let blobAlpha = 0.3;
 
@@ -358,7 +378,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let titleCardAlpha = 0;
   let targetValence = 0;
   let moodValence = 0;
+  let reactivityScale = 1.0;
   let saturationScale = 1.0;
+  let currentGapStage: GapStage = "active";
 
   let activeScene: SceneSnapshot | null = null;
   let outgoingScene: SceneSnapshot | null = null;
@@ -738,12 +760,40 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       return activeFont;
     },
     getInfo(): KineticStageInfo {
+      const cooldownRemMs = Math.max(
+        0,
+        Math.round((ICON_COOLDOWN_SEC - (lastNowSec - lastSpawnSuccessSec)) * 1000)
+      );
+      let iconStatus: IconSpawnStatus = "none";
+      if (pendingIcon) {
+        if (pendingIcon.spawned) {
+          iconStatus = pendingIcon.blockedByCooldown ? "cooldown" : "spawned";
+        } else if (cooldownRemMs > 0) {
+          iconStatus = "cooldown";
+        } else {
+          iconStatus = "waiting";
+        }
+      }
       return {
         presetId,
         presetMode,
         presetLabel: PRESETS[presetId].label,
         move: lastMove,
+        fontLabel: activeFont.label,
         instrumentalGapSec,
+        moodTarget: targetValence,
+        moodValence,
+        reactivityScale,
+        saturationScale,
+        gapStage: currentGapStage,
+        gapElapsedMs,
+        iconWord: pendingIcon ? pendingIcon.word : "",
+        iconStem: pendingIcon ? pendingIcon.stem : "",
+        iconCategory: pendingIcon ? pendingIcon.category : "",
+        iconName: pendingIcon ? pendingIcon.icon : "",
+        iconScore: pendingIcon ? pendingIcon.score : 0,
+        iconStatus,
+        iconCooldownMs: cooldownRemMs,
       };
     },
     render(frame, bands, themeProfile): void {
@@ -757,6 +807,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       const nowMs = performance.now();
       const nowSec = nowMs * 0.001;
+      lastNowSec = nowSec;
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastRenderMs) / 1000));
       lastRenderMs = nowMs;
       const dtScale = dt * 60;
@@ -822,7 +873,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       moodValence = Math.max(-1, Math.min(1, moodValence));
 
       // Bounded multipliers: sad (-1) -> neutral (0) -> happy (+1)
-      const reactivityScale =
+      reactivityScale =
         moodValence >= 0
           ? 1.0 + moodValence * 0.45
           : 1.0 + moodValence * 0.55; // 0.45 .. 1.0 .. 1.45
@@ -858,6 +909,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
+          currentGapStage = "hold";
           activeScene.progress = 1.0;
           const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
           const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
@@ -865,11 +917,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           drawScene(ctx, activeScene, nowSec, settleY, settleScale, 0);
         } else if (activeScene && gapElapsedMs < GAP_HOLD_MS + GAP_EXIT_DUR_MS) {
           // Stage 2 (exit phase) — Weighted ease-out sink into baseline mask (~800ms)
+          currentGapStage = "exit";
           activeScene.progress = 1.0;
           const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_EXIT_DUR_MS);
           drawScene(ctx, activeScene, nowSec, -8, 0.992, exitT);
         } else {
           // Stage 2 (ambient ink) & Stage 3 (instrumental interlude >= 5500ms)
+          currentGapStage = inStage3 ? "interlude" : "exit";
           activeScene = null;
           outgoingScene = null;
           pendingIcon = null;
@@ -887,6 +941,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           }
         }
       } else {
+        currentGapStage = "active";
         const lineChanged = frame.currentLine !== lastLineText;
 
         if (!lineChanged && layoutDirty && activeScene) {
@@ -939,7 +994,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             isSwiss,
             marginX
           );
-          pendingIcon = bestMatch ? { ...bestMatch, spawned: false } : null;
+          pendingIcon = bestMatch
+            ? { ...bestMatch, spawned: false, blockedByCooldown: false }
+            : null;
         } else if (frame.isPlaying) {
           const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
           if (rawTarget + 0.15 < smoothedProgress) {
@@ -959,13 +1016,19 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           !pendingIcon.spawned &&
           smoothedProgress >= pendingIcon.triggerProgress
         ) {
-          paperIcons.trySpawn(
+          const spawned = paperIcons.trySpawn(
             pendingIcon.icon,
             pendingIcon.x,
             pendingIcon.y,
             nowSec,
             Math.max(58, Math.min(96, activeScene.layout.fontSize * 0.72))
           );
+          if (spawned) {
+            lastSpawnSuccessSec = nowSec;
+            pendingIcon.blockedByCooldown = false;
+          } else {
+            pendingIcon.blockedByCooldown = true;
+          }
           pendingIcon.spawned = true;
         }
 

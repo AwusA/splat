@@ -1,3 +1,5 @@
+import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
+import { PaperIconSystem } from "../engine/paperIcons";
 import {
   mapEnergyPresetToId,
   nextPreset,
@@ -26,6 +28,8 @@ export interface KineticStage {
   getPreset(): PresetId;
   toggleInk(): boolean;
   isInkEnabled(): boolean;
+  toggleIcons(): boolean;
+  isIconsEnabled(): boolean;
   getInfo(): KineticStageInfo;
   render(frame: SyncFrame, bands: AudioBands, themeProfile: ThemeProfile, beatTriggered: boolean): void;
   destroy(): void;
@@ -279,6 +283,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   const ctx = canvas.getContext("2d", { alpha: false });
   const grainPattern = ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
+  const paperIcons = new PaperIconSystem();
 
   let width = 1;
   let height = 1;
@@ -306,6 +311,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let sHigh = 0;
   let sRms = 0;
   let inkEnabled = true;
+  let iconsEnabled = true;
+  let pendingIcon: (IconWordMatch & { spawned: boolean }) | null = null;
   let blobScale = 0.85;
   let blobAlpha = 0.3;
 
@@ -418,6 +425,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
     drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
 
+    // Falling monochrome vector icons render behind lyric text & over ink blob
+    if (iconsEnabled) {
+      paperIcons.draw(c, fgHex);
+    }
+
     if (layout.rows.length === 0) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
@@ -516,6 +528,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
     // Centerpiece swirling ink blob during instrumental breaks
     drawInkBackdrop(c, blobAlpha);
+
+    // Let any already-falling icons gracefully finish behind instrumental title
+    if (iconsEnabled) {
+      paperIcons.draw(c, fgHex);
+    }
 
     const title = (frame.trackTitle.trim() || "INSTRUMENTAL").toUpperCase();
     const artist = frame.artist.trim().toUpperCase();
@@ -639,6 +656,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     isInkEnabled(): boolean {
       return inkEnabled;
     },
+    toggleIcons(): boolean {
+      iconsEnabled = !iconsEnabled;
+      if (!iconsEnabled) paperIcons.clear();
+      return iconsEnabled;
+    },
+    isIconsEnabled(): boolean {
+      return iconsEnabled;
+    },
     getInfo(): KineticStageInfo {
       return {
         presetId,
@@ -705,12 +730,18 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         );
       }
 
+      // Update falling-paper icon physics every frame (smooth audio breeze)
+      if (iconsEnabled) {
+        paperIcons.update(dt, height, sMid, sRms, frame.isPlaying);
+      }
+
       if (!hasLine) {
         // Clear all lyric text immediately so nothing lingers alone.
         instrumentalGapSec += dt;
         lastLineText = "";
         activeScene = null;
         outgoingScene = null;
+        pendingIcon = null;
         lastMove = "instrumental-poster";
         drawInstrumentalPoster(ctx, theme, frame);
       } else {
@@ -736,6 +767,21 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           const move = pickNextMove(presetId, lastMove, highEnergy);
           lastMove = move;
           activeScene = makeScene(ctx, move, frame.currentLine, theme, nowSec, smoothedProgress);
+
+          // Pre-compute at most 1 winning semantic icon match + exact (x, y) on its row
+          const isSwiss = move === "swiss-editorial";
+          const marginX = Math.max(36, width * 0.085);
+          const topY = height * 0.5 - activeScene.layout.totalHeight * 0.5;
+          const bestMatch = matchBestWordInLayout(
+            activeScene.layout.rows,
+            activeScene.layout.totalChars,
+            width,
+            topY,
+            activeScene.layout.lineHeightPx,
+            isSwiss,
+            marginX
+          );
+          pendingIcon = bestMatch ? { ...bestMatch, spawned: false } : null;
         } else if (frame.isPlaying) {
           const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
           if (rawTarget + 0.15 < smoothedProgress) {
@@ -745,6 +791,24 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             smoothedProgress += (rawTarget - smoothedProgress) * alpha;
           }
           activeScene.progress = smoothedProgress;
+        }
+
+        // Spawn winning icon the moment the feathered sweep crosses the word
+        if (
+          iconsEnabled &&
+          activeScene &&
+          pendingIcon &&
+          !pendingIcon.spawned &&
+          smoothedProgress >= pendingIcon.triggerProgress
+        ) {
+          paperIcons.trySpawn(
+            pendingIcon.icon,
+            pendingIcon.x,
+            pendingIcon.y,
+            nowSec,
+            Math.max(58, Math.min(96, activeScene.layout.fontSize * 0.72))
+          );
+          pendingIcon.spawned = true;
         }
 
         const wipeT = Math.max(0, Math.min(1, (nowSec - wipeStartSec) / SHUTTER_WIPE_SEC));

@@ -7,6 +7,7 @@ export interface ControlPillCallbacks {
   onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
   onSelectPresetMode(mode: PresetMode): void;
   onToggleInk(): void;
+  onToggleIcons(): void;
   onToggleDebugHud(): void;
 }
 
@@ -17,7 +18,8 @@ export interface ControlPill {
     offsetMs: number,
     presetMode: PresetMode,
     debugVisible: boolean,
-    inkEnabled: boolean
+    inkEnabled: boolean,
+    iconsEnabled: boolean
   ): void;
   destroy(): void;
 }
@@ -148,6 +150,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
   }
 
   const inkBtn = makeBtn("Ink", () => cb.onToggleInk());
+  const iconsBtn = makeBtn("Icons", () => cb.onToggleIcons());
   const debugBtn = makeBtn("Debug HUD (D)", () => cb.onToggleDebugHud());
 
   pill.append(
@@ -162,6 +165,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
     presetWrap,
     makeDivider(),
     inkBtn,
+    iconsBtn,
     debugBtn
   );
   root.appendChild(pill);
@@ -218,7 +222,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
         reveal();
       }
     },
-    updateState(offsetMs, presetMode, debugVisible, inkEnabled): void {
+    updateState(offsetMs, presetMode, debugVisible, inkEnabled, iconsEnabled): void {
       lastOffset = Math.round(offsetMs);
       if (!isDragging) {
         const valStr = String(Math.max(-2000, Math.min(2000, lastOffset)));
@@ -235,6 +239,9 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
 
       inkBtn.style.background = inkEnabled ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
       inkBtn.style.color = inkEnabled ? "#111111" : "#f2f2f0";
+
+      iconsBtn.style.background = iconsEnabled ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
+      iconsBtn.style.color = iconsEnabled ? "#111111" : "#f2f2f0";
 
       debugBtn.style.background = debugVisible ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
       debugBtn.style.color = debugVisible ? "#111111" : "#f2f2f0";

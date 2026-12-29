@@ -4,6 +4,7 @@ mod clock;
 mod lrclib;
 mod lyrics;
 mod models;
+mod palette;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,16 +17,20 @@ use aligner_bridge::{spawn_aligner_worker, AlignerSharedState};
 use audio::{spawn_wasapi_loopback, AudioRingBuffer, RING_BUFFER_CAPACITY};
 use clock::{spawn_gsmtc_watcher, InterpolatedClock, TrackInfo};
 use lrclib::{
-    build_http_client, cache_dir, cache_key, fetch_lrclib, load_from_cache, load_track_offset,
-    offsets_file_path, save_to_cache, save_track_offset, RequestGuard,
+    build_http_client, cache_dir, cache_key, config_file_path, fetch_lrclib, load_from_cache,
+    load_global_offset, load_track_offset, offsets_file_path, save_global_offset, save_to_cache,
+    save_track_offset, RequestGuard,
 };
 use lyrics::{parse_lrc, ParsedLyrics};
-use models::{LyricSource, SyncFrame, WordSource};
+use models::{AudioBands, LyricSource, SyncFrame, ThemeProfile, WordSource};
+use palette::extract_theme_from_bytes;
 
 pub struct LyricState {
     pub lyrics: ParsedLyrics,
     pub source: LyricSource,
     pub offset_ms: i64,
+    pub track_offset_ms: i64,
+    pub global_offset_ms: i64,
     pub active_cache_key: Option<String>,
     pub active_track: Option<(String, String, u64)>,
     pub dirty_cache: bool,
@@ -37,10 +42,18 @@ impl Default for LyricState {
             lyrics: ParsedLyrics::default(),
             source: LyricSource::None,
             offset_ms: 0,
+            track_offset_ms: 0,
+            global_offset_ms: 0,
             active_cache_key: None,
             active_track: None,
             dirty_cache: false,
         }
+    }
+}
+
+impl LyricState {
+    fn recompute_offset(&mut self) {
+        self.offset_ms = (self.global_offset_ms + self.track_offset_ms).clamp(-2000, 2000);
     }
 }
 
@@ -74,6 +87,8 @@ struct AppState {
     clock: Arc<Mutex<InterpolatedClock>>,
     track: Arc<Mutex<TrackInfo>>,
     lyrics: Arc<Mutex<LyricState>>,
+    theme: Arc<Mutex<ThemeProfile>>,
+    _bands: Arc<Mutex<AudioBands>>,
     _rms_bits: Arc<AtomicU32>,
     _ring: Arc<Mutex<AudioRingBuffer>>,
     _req_guard: RequestGuard,
@@ -106,17 +121,41 @@ fn find_sample_lrc() -> Option<PathBuf> {
 
 #[tauri::command]
 fn nudge_offset(delta_ms: i64, state: State<'_, AppState>) -> i64 {
-    let (new_offset, key_opt) = {
+    let (new_total, new_track, key_opt) = {
         let mut l = state.lyrics.lock().expect("lyrics mutex poisoned");
-        l.offset_ms = (l.offset_ms + delta_ms).clamp(-2000, 2000);
-        (l.offset_ms, l.active_cache_key.clone())
+        l.track_offset_ms = (l.track_offset_ms + delta_ms).clamp(-2000, 2000);
+        l.recompute_offset();
+        (l.offset_ms, l.track_offset_ms, l.active_cache_key.clone())
     };
     if let Some(key) = key_opt {
-        if let Err(e) = save_track_offset(&offsets_file_path(), &key, new_offset) {
+        if let Err(e) = save_track_offset(&offsets_file_path(), &key, new_track) {
             eprintln!("[lyrics] failed to persist offset: {e}");
         }
     }
-    new_offset
+    new_total
+}
+
+#[tauri::command]
+fn nudge_global_offset(delta_ms: i64, state: State<'_, AppState>) -> (i64, i64) {
+    let (new_global, new_total) = {
+        let mut l = state.lyrics.lock().expect("lyrics mutex poisoned");
+        l.global_offset_ms = (l.global_offset_ms + delta_ms).clamp(-2000, 2000);
+        l.recompute_offset();
+        (l.global_offset_ms, l.offset_ms)
+    };
+    if let Err(e) = save_global_offset(&config_file_path(), new_global) {
+        eprintln!("[lyrics] failed to persist global offset: {e}");
+    }
+    (new_global, new_total)
+}
+
+#[tauri::command]
+fn get_theme_profile(state: State<'_, AppState>) -> ThemeProfile {
+    state
+        .theme
+        .lock()
+        .map(|t| t.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -159,7 +198,14 @@ fn reload_sample_lrc(state: State<'_, AppState>) -> Result<String, String> {
 pub fn run() {
     let clock = Arc::new(Mutex::new(InterpolatedClock::new(Instant::now())));
     let track = Arc::new(Mutex::new(TrackInfo::default()));
-    let lyrics = Arc::new(Mutex::new(LyricState::default()));
+    let initial_global_offset = load_global_offset(&config_file_path());
+    let lyrics = Arc::new(Mutex::new(LyricState {
+        global_offset_ms: initial_global_offset,
+        offset_ms: initial_global_offset,
+        ..Default::default()
+    }));
+    let theme = Arc::new(Mutex::new(ThemeProfile::default()));
+    let bands = Arc::new(Mutex::new(AudioBands::default()));
     let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
     let ring = Arc::new(Mutex::new(AudioRingBuffer::new(RING_BUFFER_CAPACITY)));
     let req_guard = RequestGuard::new();
@@ -171,6 +217,8 @@ pub fn run() {
         clock: Arc::clone(&clock),
         track: Arc::clone(&track),
         lyrics: Arc::clone(&lyrics),
+        theme: Arc::clone(&theme),
+        _bands: Arc::clone(&bands),
         _rms_bits: Arc::clone(&rms_bits),
         _ring: Arc::clone(&ring),
         _req_guard: req_guard.clone(),
@@ -187,16 +235,23 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(app_state)
-        .invoke_handler(tauri::generate_handler![nudge_offset, reload_sample_lrc])
+        .invoke_handler(tauri::generate_handler![
+            nudge_offset,
+            nudge_global_offset,
+            get_theme_profile,
+            reload_sample_lrc
+        ])
         .setup(move |app| {
             // Start WASAPI loopback capture on its dedicated high-priority thread.
-            spawn_wasapi_loopback(Arc::clone(&ring), Arc::clone(&rms_bits));
+            spawn_wasapi_loopback(Arc::clone(&ring), Arc::clone(&rms_bits), Arc::clone(&bands));
 
             // Start GSMTC watcher thread.
             spawn_gsmtc_watcher(Arc::clone(&clock), Arc::clone(&track), track_tx);
 
-            // Spawn track-change listener -> Tier 1 cache / Tier 2 LRCLIB waterfall.
+            // Spawn track-change listener -> ThemeProfile + Tier 1 cache / Tier 2 LRCLIB waterfall.
             let lyrics_for_fetch = Arc::clone(&lyrics);
+            let theme_for_fetch = Arc::clone(&theme);
+            let handle_for_theme = app.app_handle().clone();
             let guard_for_fetch = req_guard.clone();
             let http_client = build_http_client();
             tauri::async_runtime::spawn(async move {
@@ -216,16 +271,39 @@ pub fn run() {
                     // Flush any newly aligned lines from the previous track before switching.
                     flush_dirty_cache(&lyrics_for_fetch);
 
+                    // Extract and emit ThemeProfile from GSMTC album thumbnail (or fallback).
+                    let new_theme = info
+                        .thumbnail_bytes
+                        .as_deref()
+                        .map(extract_theme_from_bytes)
+                        .unwrap_or_default();
+                    if let Ok(mut t) = theme_for_fetch.lock() {
+                        *t = new_theme.clone();
+                    }
+                    eprintln!(
+                        "[palette] theme for \"{} - {}\": bg={} fg={} accent={} accent2={} font={:?} preset={:?}",
+                        info.artist,
+                        info.title,
+                        new_theme.bg,
+                        new_theme.fg,
+                        new_theme.accent,
+                        new_theme.accent2,
+                        new_theme.font_family,
+                        new_theme.energy_preset
+                    );
+                    let _ = handle_for_theme.emit("theme-profile", &new_theme);
+
                     let req_id = guard_for_fetch.next_id();
                     let duration_secs = (info.duration_ms.max(0) / 1000) as u64;
                     let key = cache_key(&info.artist, &info.title, duration_secs);
-                    let saved_offset = load_track_offset(&offsets_file_path(), &key);
+                    let saved_track_offset = load_track_offset(&offsets_file_path(), &key);
 
                     // Reset state for new track immediately.
                     if let Ok(mut l) = lyrics_for_fetch.lock() {
                         l.lyrics = ParsedLyrics::default();
                         l.source = LyricSource::None;
-                        l.offset_ms = saved_offset;
+                        l.track_offset_ms = saved_track_offset;
+                        l.recompute_offset();
                         l.active_cache_key = Some(key);
                         l.active_track =
                             Some((info.artist.clone(), info.title.clone(), duration_secs));
@@ -306,12 +384,13 @@ pub fn run() {
                 }
             });
 
-            // 60Hz SyncFrame emitter
+            // 60Hz SyncFrame & AudioBands emitter
             let handle = app.app_handle().clone();
             let clock_emit = Arc::clone(&clock);
             let track_emit = Arc::clone(&track);
             let lyrics_emit = Arc::clone(&lyrics);
             let rms_emit = Arc::clone(&rms_bits);
+            let bands_emit = Arc::clone(&bands);
 
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_millis(16));
@@ -329,6 +408,14 @@ pub fn run() {
                     };
 
                     let rms = f32::from_bits(rms_emit.load(Ordering::Acquire));
+                    let current_bands = match bands_emit.lock() {
+                        Ok(mut b) => {
+                            let snapshot = *b;
+                            b.is_beat = false;
+                            snapshot
+                        }
+                        Err(_) => AudioBands::default(),
+                    };
                     let aligner_state = aligner_emit.state();
                     let align_latency_ms = aligner_emit.latency_ms();
 
@@ -370,6 +457,7 @@ pub fn run() {
                     };
 
                     let _ = handle.emit("sync-frame", &frame);
+                    let _ = handle.emit("audio-bands", &current_bands);
                 }
             });
 

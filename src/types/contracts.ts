@@ -19,3 +19,20 @@ export interface SyncFrame {
   alignLatencyMs: number;
   rms: number;
 }
+
+export interface AudioBands {
+  bass: number;
+  mid: number;
+  high: number;
+  rms: number;
+  isBeat: boolean;
+}
+
+export interface ThemeProfile {
+  bg: string;
+  fg: string;
+  accent: string;
+  accent2: string;
+  fontFamily: "grotesque" | "geometric" | "editorial";
+  energyPreset: "neon-tunnel" | "poster-block" | "editorial-stack";
+}

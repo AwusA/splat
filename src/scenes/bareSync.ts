@@ -89,6 +89,8 @@ export function createBareSyncHud(root: HTMLElement): BareSyncHud {
   const mOffset = makeMetric("offsetMs");
   const mWordSrc = makeMetric("wordSource");
   const mLyricSrc = makeMetric("lyricSource");
+  const mAlignerState = makeMetric("alignerState");
+  const mAlignLatency = makeMetric("alignLatencyMs");
   const mRms = makeMetric("rms");
 
   const rmsRow = document.createElement("div");
@@ -161,6 +163,14 @@ export function createBareSyncHud(root: HTMLElement): BareSyncHud {
 
       if (mWordSrc.textContent !== frame.wordSource) mWordSrc.textContent = frame.wordSource;
       if (mLyricSrc.textContent !== frame.lyricSource) mLyricSrc.textContent = frame.lyricSource;
+      if (mAlignerState.textContent !== frame.alignerState) {
+        mAlignerState.textContent = frame.alignerState;
+      }
+
+      const alignLatencyText = `${Math.round(frame.alignLatencyMs)}ms`;
+      if (mAlignLatency.textContent !== alignLatencyText) {
+        mAlignLatency.textContent = alignLatencyText;
+      }
 
       const rmsClamped = Math.max(0, Math.min(1, frame.rms));
       const rmsText = rmsClamped.toFixed(4);

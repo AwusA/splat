@@ -1,3 +1,4 @@
+mod aligner_bridge;
 mod audio;
 mod clock;
 mod lrclib;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{Emitter, Manager, State};
 
+use aligner_bridge::{spawn_aligner_worker, AlignerSharedState};
 use audio::{spawn_wasapi_loopback, AudioRingBuffer, RING_BUFFER_CAPACITY};
 use clock::{spawn_gsmtc_watcher, InterpolatedClock, TrackInfo};
 use lrclib::{
@@ -18,13 +20,15 @@ use lrclib::{
     offsets_file_path, save_to_cache, save_track_offset, RequestGuard,
 };
 use lyrics::{parse_lrc, ParsedLyrics};
-use models::{AlignerState, LyricSource, SyncFrame, WordSource};
+use models::{LyricSource, SyncFrame, WordSource};
 
-struct LyricState {
-    lyrics: ParsedLyrics,
-    source: LyricSource,
-    offset_ms: i64,
-    active_cache_key: Option<String>,
+pub struct LyricState {
+    pub lyrics: ParsedLyrics,
+    pub source: LyricSource,
+    pub offset_ms: i64,
+    pub active_cache_key: Option<String>,
+    pub active_track: Option<(String, String, u64)>,
+    pub dirty_cache: bool,
 }
 
 impl Default for LyricState {
@@ -34,7 +38,35 @@ impl Default for LyricState {
             source: LyricSource::None,
             offset_ms: 0,
             active_cache_key: None,
+            active_track: None,
+            dirty_cache: false,
         }
+    }
+}
+
+fn flush_dirty_cache(lyrics: &Arc<Mutex<LyricState>>) {
+    let payload = {
+        let Ok(mut l) = lyrics.lock() else {
+            return;
+        };
+        if !l.dirty_cache || l.source == LyricSource::Local {
+            return;
+        }
+        let Some((artist, title, duration_secs)) = l.active_track.clone() else {
+            return;
+        };
+        let enhanced = l.lyrics.to_enhanced_lrc();
+        l.dirty_cache = false;
+        (artist, title, duration_secs, enhanced)
+    };
+
+    if let Err(e) = save_to_cache(&cache_dir(), &payload.0, &payload.1, payload.2, &payload.3) {
+        eprintln!("[lyrics] failed to flush enhanced cache: {e}");
+    } else {
+        eprintln!(
+            "[lyrics] flushed enhanced cache for \"{} - {}\"",
+            payload.0, payload.1
+        );
     }
 }
 
@@ -99,6 +131,7 @@ fn reload_sample_lrc(state: State<'_, AppState>) -> Result<String, String> {
         let mut l = state.lyrics.lock().expect("lyrics mutex poisoned");
         l.lyrics = parsed;
         l.source = LyricSource::Local;
+        l.dirty_cache = false;
     }
 
     // If no GSMTC track is currently active/playing, start the local clock from 0
@@ -130,6 +163,7 @@ pub fn run() {
     let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
     let ring = Arc::new(Mutex::new(AudioRingBuffer::new(RING_BUFFER_CAPACITY)));
     let req_guard = RequestGuard::new();
+    let aligner_shared = AlignerSharedState::new();
 
     let (track_tx, track_rx) = mpsc::channel::<TrackInfo>();
 
@@ -142,7 +176,16 @@ pub fn run() {
         _req_guard: req_guard.clone(),
     };
 
-    tauri::Builder::default()
+    let lyrics_for_exit = Arc::clone(&lyrics);
+    let aligner_handle = spawn_aligner_worker(
+        aligner_shared.clone(),
+        Arc::clone(&clock),
+        Arc::clone(&ring),
+        Arc::clone(&lyrics),
+    );
+    let aligner_emit = aligner_shared.clone();
+
+    let app = tauri::Builder::default()
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![nudge_offset, reload_sample_lrc])
         .setup(move |app| {
@@ -170,6 +213,9 @@ pub fn run() {
                     .expect("failed to spawn track-bridge thread");
 
                 while let Some(info) = async_rx.recv().await {
+                    // Flush any newly aligned lines from the previous track before switching.
+                    flush_dirty_cache(&lyrics_for_fetch);
+
                     let req_id = guard_for_fetch.next_id();
                     let duration_secs = (info.duration_ms.max(0) / 1000) as u64;
                     let key = cache_key(&info.artist, &info.title, duration_secs);
@@ -181,6 +227,9 @@ pub fn run() {
                         l.source = LyricSource::None;
                         l.offset_ms = saved_offset;
                         l.active_cache_key = Some(key);
+                        l.active_track =
+                            Some((info.artist.clone(), info.title.clone(), duration_secs));
+                        l.dirty_cache = false;
                     }
 
                     let cache = cache_dir();
@@ -280,6 +329,8 @@ pub fn run() {
                     };
 
                     let rms = f32::from_bits(rms_emit.load(Ordering::Acquire));
+                    let aligner_state = aligner_emit.state();
+                    let align_latency_ms = aligner_emit.latency_ms();
 
                     let frame = match lyrics_emit.lock() {
                         Ok(l) => {
@@ -297,8 +348,8 @@ pub fn run() {
                                 word_progress: lookup.word_progress,
                                 word_source: lookup.word_source,
                                 lyric_source: l.source,
-                                aligner_state: AlignerState::Idle,
-                                align_latency_ms: 0,
+                                aligner_state,
+                                align_latency_ms,
                                 rms,
                             }
                         }
@@ -310,7 +361,8 @@ pub fn run() {
                             anchor_drift_ms,
                             word_source: WordSource::None,
                             lyric_source: LyricSource::None,
-                            aligner_state: AlignerState::Idle,
+                            aligner_state,
+                            align_latency_ms,
                             rms,
                             ..Default::default()
                         },
@@ -322,6 +374,13 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            flush_dirty_cache(&lyrics_for_exit);
+            aligner_handle.shutdown();
+        }
+    });
 }

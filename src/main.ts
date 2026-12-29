@@ -2,9 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createDebugHud } from "./scenes/bareSync";
-import { createControlPill, type OffsetScope } from "./scenes/controlPill";
 import { createKineticStage } from "./scenes/kineticStage";
-import { createSettingsSidebar } from "./ui/settingsSidebar";
+import { createSettingsSidebar, type OffsetScope } from "./ui/settingsSidebar";
 import {
   consumeBeat,
   getBands,
@@ -116,12 +115,45 @@ if (isOverlay) {
 } else {
   let overlayEnabled = false;
   let overlayLocked = true;
+  let lastKnownGlobalOffset = 0;
 
   const debugHud = createDebugHud(root);
 
   const setStatus = (note: string) => {
     debugHud.setStatusNote(note);
     settingsSidebar.setStatusNote(note);
+  };
+
+  const nudgeOffset = (scope: OffsetScope, deltaMs: number) => {
+    if (scope === "global") {
+      void invoke<[number, number]>("nudge_global_offset", { deltaMs }).then(
+        ([globalOffset, total]) => {
+          lastKnownGlobalOffset = globalOffset;
+          setStatus(
+            `global ${globalOffset >= 0 ? "+" : ""}${globalOffset}ms (total ${total >= 0 ? "+" : ""}${total}ms)`
+          );
+        }
+      );
+    } else {
+      void invoke<number>("nudge_offset", { deltaMs }).then(() => {
+        setStatus("");
+      });
+    }
+  };
+
+  const setOffsetAbsolute = (scope: OffsetScope, targetMs: number) => {
+    const currentTotal = getFrame().offsetMs;
+    if (scope === "global") {
+      const delta = Math.round(targetMs - lastKnownGlobalOffset);
+      if (delta !== 0) {
+        nudgeOffset("global", delta);
+      }
+    } else {
+      const delta = Math.round(targetMs - currentTotal);
+      if (delta !== 0) {
+        nudgeOffset("track", delta);
+      }
+    }
   };
 
   const reloadSample = () => {
@@ -167,6 +199,8 @@ if (isOverlay) {
           setStatus(`snap error: ${String(err)}`);
         });
     },
+    onNudgeOffset: nudgeOffset,
+    onSetOffsetAbsolute: setOffsetAbsolute,
     onToggleNsfw: () => {
       const enabled = stage.toggleNsfw();
       setStatus(`nsfw: ${enabled ? "on" : "off"}`);
@@ -200,64 +234,6 @@ if (isOverlay) {
       setStatus(`telemetry: ${visible ? "on" : "off"}`);
     },
     onReloadSample: reloadSample,
-  });
-
-  let lastKnownGlobalOffset = 0;
-
-  const nudgeOffset = (scope: OffsetScope, deltaMs: number) => {
-    if (scope === "global") {
-      void invoke<[number, number]>("nudge_global_offset", { deltaMs }).then(
-        ([globalOffset, total]) => {
-          lastKnownGlobalOffset = globalOffset;
-          setStatus(
-            `global ${globalOffset >= 0 ? "+" : ""}${globalOffset}ms (total ${total >= 0 ? "+" : ""}${total}ms)`
-          );
-        }
-      );
-    } else {
-      void invoke<number>("nudge_offset", { deltaMs }).then(() => {
-        setStatus("");
-      });
-    }
-  };
-
-  const setOffsetAbsolute = (scope: OffsetScope, targetMs: number) => {
-    const currentTotal = getFrame().offsetMs;
-    if (scope === "global") {
-      const delta = Math.round(targetMs - lastKnownGlobalOffset);
-      if (delta !== 0) {
-        nudgeOffset("global", delta);
-      }
-    } else {
-      const delta = Math.round(targetMs - currentTotal);
-      if (delta !== 0) {
-        nudgeOffset("track", delta);
-      }
-    }
-  };
-
-  const controlPill = createControlPill(root, {
-    onNudgeOffset: nudgeOffset,
-    onSetOffsetAbsolute: setOffsetAbsolute,
-    onSelectPresetMode: (mode) => {
-      stage.setPresetMode(mode);
-      setStatus(`preset: ${mode}`);
-    },
-    onToggleInk: () => {
-      const enabled = stage.toggleInk();
-      setStatus(`ink blob: ${enabled ? "on" : "off"}`);
-    },
-    onToggleIcons: () => {
-      const enabled = stage.toggleIcons();
-      setStatus(`icons: ${enabled ? "on" : "off"}`);
-    },
-    onCycleFont: (step) => {
-      const next = stage.cycleFont(step);
-      setStatus(`font: ${next.label}`);
-    },
-    onToggleDebugHud: () => {
-      debugHud.toggle();
-    },
   });
 
   window.addEventListener("keydown", (event) => {
@@ -296,8 +272,6 @@ if (isOverlay) {
     } else if (event.key === "f" || event.key === "F") {
       const next = stage.cycleFont(event.shiftKey ? -1 : 1);
       setStatus(`font: ${next.label}`);
-    } else if (event.key === "o" || event.key === "O") {
-      controlPill.toggle();
     } else if (event.key === "{" || (event.shiftKey && event.code === "BracketLeft")) {
       nudgeOffset("global", -50);
     } else if (event.key === "}" || (event.shiftKey && event.code === "BracketRight")) {
@@ -326,17 +300,10 @@ if (isOverlay) {
       const fontLabel = stage.getActiveFont().label;
       const presetMode = stage.getPresetMode();
 
-      controlPill.updateState(
-        frame.offsetMs,
-        presetMode,
-        telemetryVisible,
-        inkEnabled,
-        iconsEnabled,
-        fontLabel
-      );
       settingsSidebar.updateState({
         overlayEnabled,
         overlayLocked,
+        offsetMs: frame.offsetMs,
         nsfwEnabled: stageInfo.nsfwEnabled,
         zoomEnabled: stageInfo.zoomEnabled,
         pageWipeEnabled: stageInfo.pageWipeEnabled,

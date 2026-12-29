@@ -1,11 +1,14 @@
 import type { PresetMode } from "../styles/presets";
 
 export type OverlaySnapPreset = "top" | "mid" | "bot";
+export type OffsetScope = "track" | "global";
 
 export interface SettingsSidebarCallbacks {
   onToggleOverlay(): void;
   onToggleOverlayLock(): void;
   onSnapOverlay(preset: OverlaySnapPreset): void;
+  onNudgeOffset(scope: OffsetScope, deltaMs: number): void;
+  onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
   onToggleNsfw(): void;
   onToggleZoom(): void;
   onTogglePageWipe(): void;
@@ -20,6 +23,7 @@ export interface SettingsSidebarCallbacks {
 export interface SettingsSidebarState {
   overlayEnabled: boolean;
   overlayLocked: boolean;
+  offsetMs: number;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
   pageWipeEnabled: boolean;
@@ -63,6 +67,9 @@ export function createSettingsSidebar(
   let open = false;
   let lastNote = "";
   let cachedKey = "";
+  let offsetScope: OffsetScope = "track";
+  let isDraggingOffset = false;
+  let lastRenderedOffset = Number.NaN;
 
   // Minimal unobtrusive top-right corner trigger
   const triggerBtn = document.createElement("button");
@@ -313,6 +320,89 @@ export function createSettingsSidebar(
   snapRow.append(snapLbl, snapGroup);
   overlaySec.append(overlayRow.row, dragRow.row, snapRow);
 
+  // --- Section 1b: Sync Offset ---
+  const offsetSec = makeSection("Sync Offset");
+
+  const offsetHeaderRow = document.createElement("div");
+  Object.assign(offsetHeaderRow.style, {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
+    minHeight: "26px",
+  });
+
+  const scopeBtn = makeActionBtn("Track", () => {
+    offsetScope = offsetScope === "track" ? "global" : "track";
+    styleToggleBtn(
+      scopeBtn,
+      offsetScope === "global",
+      offsetScope === "global" ? "Global" : "Track"
+    );
+  });
+  scopeBtn.style.minWidth = "64px";
+  scopeBtn.style.padding = "3px 8px";
+  scopeBtn.style.fontSize = "10px";
+  scopeBtn.title = "Switch between per-track and global timing offset";
+
+  const offsetReadout = document.createElement("span");
+  offsetReadout.textContent = "+0ms";
+  Object.assign(offsetReadout.style, {
+    fontSize: "12px",
+    fontWeight: "600",
+    color: CREAM,
+    fontVariantNumeric: "tabular-nums",
+    textAlign: "right",
+  });
+  offsetHeaderRow.append(scopeBtn, offsetReadout);
+
+  const offsetSlider = document.createElement("input");
+  offsetSlider.type = "range";
+  offsetSlider.min = "-2000";
+  offsetSlider.max = "2000";
+  offsetSlider.step = "10";
+  offsetSlider.value = "0";
+  Object.assign(offsetSlider.style, {
+    width: "100%",
+    accentColor: CREAM,
+    cursor: "pointer",
+    margin: "2px 0",
+  });
+  offsetSlider.addEventListener("pointerdown", () => {
+    isDraggingOffset = true;
+  });
+  const endOffsetDrag = () => {
+    isDraggingOffset = false;
+  };
+  offsetSlider.addEventListener("pointerup", endOffsetDrag);
+  offsetSlider.addEventListener("pointercancel", endOffsetDrag);
+  offsetSlider.addEventListener("blur", endOffsetDrag);
+  offsetSlider.addEventListener("input", () => {
+    const target = Number.parseInt(offsetSlider.value, 10);
+    if (!Number.isNaN(target)) {
+      offsetReadout.textContent = `${target >= 0 ? "+" : ""}${target}ms`;
+      lastRenderedOffset = target;
+      cb.onSetOffsetAbsolute(offsetScope, target);
+    }
+  });
+
+  const nudgeRow = document.createElement("div");
+  Object.assign(nudgeRow.style, {
+    display: "grid",
+    gridTemplateColumns: "repeat(4, 1fr)",
+    gap: "4px",
+  });
+  for (const delta of [-100, -50, 50, 100]) {
+    const b = makeActionBtn(delta > 0 ? `+${delta}` : String(delta), () => {
+      cb.onNudgeOffset(offsetScope, delta);
+    });
+    b.style.padding = "4px 4px";
+    b.style.fontSize = "10px";
+    nudgeRow.appendChild(b);
+  }
+
+  offsetSec.append(offsetHeaderRow, offsetSlider, nudgeRow);
+
   // --- Section 2: Content & Display ---
   const displaySec = makeSection("Content & Display");
   const nsfwRow = makeToggleRow(
@@ -458,7 +548,7 @@ export function createSettingsSidebar(
 
   footer.append(statusEl, hintEl);
 
-  panel.append(header, overlaySec, displaySec, devSec, footer);
+  panel.append(header, overlaySec, offsetSec, displaySec, devSec, footer);
   root.append(panel, triggerBtn);
 
   const setOpen = (next: boolean) => {
@@ -487,6 +577,16 @@ export function createSettingsSidebar(
       }
     },
     updateState(s: SettingsSidebarState): void {
+      if (!isDraggingOffset) {
+        const rounded = Math.round(s.offsetMs);
+        if (rounded !== lastRenderedOffset) {
+          lastRenderedOffset = rounded;
+          const clamped = Math.max(-2000, Math.min(2000, rounded));
+          offsetSlider.value = String(clamped);
+          offsetReadout.textContent = `${rounded >= 0 ? "+" : ""}${rounded}ms`;
+        }
+      }
+
       const nextKey = [
         s.overlayEnabled ? 1 : 0,
         s.overlayLocked ? 1 : 0,

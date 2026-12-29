@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+aligner/__pycache__/
+.venv/
+*.pt
+*.bin
+*.safetensors
+.cache/
+.DS_Store
+Thumbs.db

@@ -1,6 +1,6 @@
 # Project Specification: Live Audio-Synced Kinetic Typography Visualizer
 
-**Document Version:** 2.1 (GPU Forced-Alignment Architecture)
+**Document Version:** 2.2 (First-Play Feathered Line Sweep Architecture)
 **Status:** Active Blueprint
 **Target Platform:** Windows 10/11 (Primary)
 **Stack:** Tauri v2 (Rust Backend + Vite / TypeScript Frontend) + Python CUDA Forced-Alignment Sidecar
@@ -9,14 +9,14 @@
 
 ## 1. Product Goal & Core Principles
 
-Build a Windows desktop application that listens to system audio, shows synced lyrics with **word-level timing from GPU forced alignment**, and renders stylized, 60fps+ kinetic typography that adapts to the song and album.
+Build a Windows desktop application that listens to system audio, displays synced lyrics using a **wide, soft horizontal feathered gradient sweep across `currentLine`** driven by line-level LRCLIB timestamps (working cleanly on the first play), and renders stylized, 60fps+ kinetic typography that adapts to the song and album.
 
-**Timing model (important):** loopback audio only contains what has already played, so a line can only be aligned *after* it is sung. The first play of a song uses `estimated` word pacing while alignment runs behind it and fills the cache. Replays use `exact` word timing.
+**Timing model (important):** the primary display relies on line-level timestamps (`lineProgress` 0.0..1.0) so every song renders fluidly on the very first play with zero pre-alignment delay. Exact word tags are optional when available (cached or aligned behind playback by the optional CUDA sidecar).
 
 ### Core Engineering Principles
-1. **Sync Before Style:** Prove accurate word-level alignment on real system audio (see Phase 1 gate) before writing a single animation or shader.
-2. **Forced Alignment Over Transcription:** Never use slow speech-to-text (e.g., Whisper) for known lyrics. Fetch the text from LRCLIB first, then align known words against the live audio buffer with a lightweight CTC phoneme model (`wav2vec2` / MMS) on CUDA.
-3. **Align Once, Cache Forever:** Every line aligned live is written back to disk as an enhanced word-level `.lrc` (`<mm:ss.xx>`). Replaying a song hits the local cache at 0 ms compute cost.
+1. **First-Play Fluidity Over Fragile Word Popping:** Drive a wide, soft horizontal gradient sweep across `currentLine` from line-level timestamps so sync feels smooth immediately; exact word-level timing enhances playback when available but never gates rendering.
+2. **Optional Non-Blocking Forced Alignment:** Known lyrics come from LRCLIB first. The Python CTC phoneme aligner (`wav2vec2` / MMS on CUDA) is optional and non-blocking—it never gates display or crashes playback if unavailable or low-confidence.
+3. **Cache When Available:** Lyrics and any accepted aligned enhanced `.lrc` (`<mm:ss.xx>`) files are cached locally on disk for instant 0 ms replay.
 4. **Decoupled Real-Time Clocks:** Playback timing (interpolated GSMTC clock + alignment corrections), reactive audio energy (WASAPI FFT), and rendering (`requestAnimationFrame`) run on separate paths. Never mutate the DOM inside IPC event callbacks.
 5. **Local-First & Zero Bloat:** Local `.git` repository only (no remote assumptions). No Electron, no heavy frontend frameworks, no unrequested refactoring outside the active phase.
 
@@ -94,6 +94,7 @@ export interface SyncFrame {
   currentLine: string;
   nextLine: string;
   wordProgress: number;    // 0.0..1.0 within active word duration
+  lineProgress: number;    // 0.0..1.0 normalized progress within active line
   wordSource: WordSource;
   lyricSource: LyricSource;
   alignerState: "idle" | "warming" | "ready" | "aligning" | "error";
@@ -169,9 +170,9 @@ export interface ThemeProfile {
 1. **Tier 1 — Disk Cache (`%APPDATA%\visualizer\cache\lyrics\`):** Keyed by a hash of normalized `artist + title + duration` (keeps album, live and radio edits apart). Lines with word tags are served as `exact`; lines without are `estimated`.
 2. **Tier 2 — LRCLIB Online Fetch:** Query `https://lrclib.net/api/get` (fallback `/api/search`, picking the closest duration) with a descriptive `User-Agent`. Guard in-flight requests with a monotonic `req_id`. LRCLIB results are treated as line-level. If only plain or no lyrics exist, use `wordSource: "none"`.
    * **Estimated pacing:** a line runs to the next timestamp, capped at 6 s. Split that time across words in proportion to character count.
-3. **Tier 3 — GPU Forced Alignment (`aligner/`), runs behind playback:**
-   * Triggered automatically whenever a loaded `.lrc` contains line-level (`estimated`) timestamps.
-   * After `line_end + 300ms` has been captured, Rust slices `line_start - 300ms` to `line_end + 300ms` from the ring buffer and sends it to the sidecar. Skip lines interrupted by a pause or seek.
+3. **Tier 3 — Optional Non-Blocking GPU Forced Alignment (`aligner/`):**
+   * **Optional / Non-Blocking:** Rendering never waits on or requires the Python CUDA sidecar. First-play display is driven smoothly by line-level timestamps (`lineProgress`).
+   * When enabled and a loaded `.lrc` contains line-level (`estimated`) timestamps, after `line_end + 300ms` has been captured, Rust slices `line_start - 300ms` to `line_end + 300ms` from the ring buffer and sends it to the sidecar. Skip lines interrupted by a pause or seek.
    * The sidecar runs CTC forced alignment on the RTX 4060 Laptop GPU (target **< 60 ms per line**, model kept loaded) and returns per-word `start_ms` / `end_ms`.
    * Before alignment, normalize text to the model's character set (lowercase, strip punctuation, spell out numbers, skip parenthetical ad-libs) and map results back to the original words. Non-Latin lyrics stay `estimated` for now.
    * Rust stores accepted lines and writes the enhanced `<mm:ss.xx>` `.lrc` to the cache on track change or exit. `aligned_live` applies only if the line is heard again in the same session.
@@ -206,11 +207,10 @@ Stop and wait for explicit sign-off after each phase.
 * **Non-Goals:** No Python sidecar yet, no FFT bands, no animations/themes.
 * **Gate:** `cargo test` & `npm run build` pass; playing a track shows non-zero live WASAPI `rms` moving with audio, instant pause freeze, and seek snap within < 300 ms.
 
-### Phase 1 — Python CUDA Forced-Alignment Sidecar & Auto-Cache
-* **Step 1 (accuracy test, before any app integration):** `align.py` runs offline on recorded clips of 3 different songs. Hand-label at least 20 lines of word onsets (Audacity labels). If the accuracy gate fails on the full mix, try vocal separation (e.g. Demucs) before continuing; latency is not critical because alignment runs behind playback. Set the confidence rejection threshold from these results.
-* **Scope:** `aligner/server.py` + `align.py` running `wav2vec2` / MMS CTC forced alignment on CUDA; `aligner_bridge.rs` lifecycle and JSON-lines protocol; `alignLatencyMs` in HUD; automatic write-back of aligned `.lrc` files.
-* **Non-Goals:** No frontend visual styling, shaders, or animations yet. Keep bare single-word HUD.
-* **Gate:** Median word-onset error ≤ 100 ms and 90% of words within 250 ms on the labelled lines; alignment < 100 ms per line; replaying a fully played song loads accepted lines from `cache` as `exact` with no GPU work for them.
+### Phase 1 — First-Play Feathered Gradient Line Sweep & Optional Sidecar
+* **Scope:** Add `lineProgress` (`0.0..1.0`) to `SyncFrame` and lyric lookup; update the minimal dark HUD (`bareSync.ts`) to display `currentLine` large and centered with a wide, soft horizontal feathered gradient sweep (`background-clip: text`, ~35–40% feather zone) driven by `lineProgress`, dimmer `nextLine` underneath, and smooth vertical/opacity line transitions; keep `[` / `]` / `R` hotkeys and `wordSource` / `lyricSource` visible. The Python CUDA forced-alignment sidecar (`aligner/server.py` + `aligner_bridge.rs`) remains optional and non-blocking (auto-caching enhanced `.lrc` files when accepted).
+* **Non-Goals:** No FFT bands, album palettes, themes, or shaders yet.
+* **Gate:** `cargo test`, `cargo check`, and `npm run build` pass; live playback verifies a smooth first-play `lineProgress` feathered sweep across `currentLine`, clean line transitions with dimmer `nextLine` underneath, and working `[` / `]` (`±50 ms`) offset nudging.
 
 ### Phase 2 — Real-Time FFT Audio Bands & Album Palette
 * **Scope:** Add FFT band extraction (`bass`, `mid`, `high`, `isBeat`) inside `audio.rs` emitting `AudioBands`; add `palette.rs` extracting `ThemeProfile` (`bg`, `fg`, `accent`, `accent2`) from GSMTC album thumbnail.

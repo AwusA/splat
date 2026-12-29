@@ -32,6 +32,10 @@ const debugHud = createDebugHud(root, {
     const enabled = stage.toggleNsfw();
     debugHud.setStatusNote(`nsfw: ${enabled ? "on" : "off"}`);
   },
+  onToggleZoom: () => {
+    const enabled = stage.toggleZoom();
+    debugHud.setStatusNote(`zoom: ${enabled ? "on" : "off"}`);
+  },
 });
 
 let lastKnownGlobalOffset = 0;

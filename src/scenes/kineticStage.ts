@@ -80,6 +80,7 @@ export interface KineticStageInfo {
   zoomScale: number;
   pageWipeEnabled: boolean;
   nsfwEnabled: boolean;
+  zoomEnabled: boolean;
   driftDirection: DriftDirection;
   driftPhrase: string;
   driftStatus: "none" | "armed" | "active";
@@ -101,6 +102,8 @@ export interface KineticStage {
   isPageWipeEnabled(): boolean;
   toggleNsfw(): boolean;
   isNsfwEnabled(): boolean;
+  toggleZoom(): boolean;
+  isZoomEnabled(): boolean;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
@@ -191,6 +194,7 @@ const CHUNK_RISE_SEC = 0.22;
 const LINE_FADE_IN_SEC = 0.28;
 const PAGE_WIPE_STORAGE_KEY = "lyrics.pageWipeEnabled";
 const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
+const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
 const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
@@ -301,6 +305,22 @@ function loadNsfwEnabled(): boolean {
 function saveNsfwEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(NSFW_STORAGE_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadZoomEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(ZOOM_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveZoomEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(ZOOM_STORAGE_KEY, String(enabled));
   } catch {
     // ignore storage errors
   }
@@ -656,6 +676,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let iconsEnabled = true;
   let pageWipeEnabled = loadPageWipeEnabled();
   let nsfwEnabled = loadNsfwEnabled();
+  let zoomEnabled = loadZoomEnabled();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
@@ -1493,6 +1514,17 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     isNsfwEnabled(): boolean {
       return nsfwEnabled;
     },
+    toggleZoom(): boolean {
+      zoomEnabled = !zoomEnabled;
+      saveZoomEnabled(zoomEnabled);
+      if (!zoomEnabled) {
+        startCameraRelease();
+      }
+      return zoomEnabled;
+    },
+    isZoomEnabled(): boolean {
+      return zoomEnabled;
+    },
     cycleFont(step: 1 | -1 = 1): DisplayFont {
       const next = nextDisplayFont(activeFont.id, step);
       activeFont = next;
@@ -1552,6 +1584,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         zoomScale: camScale,
         pageWipeEnabled,
         nsfwEnabled,
+        zoomEnabled,
         driftDirection: activeScene ? activeScene.driftDir : "none",
         driftPhrase: activeScene ? activeScene.driftPhrase : "",
         driftStatus:
@@ -1919,7 +1952,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           // Pick at most one focal zoom word per line (8s cooldown):
           // 1) Strongest sentiment word (|score| >= 0.45), 2) winning iconMatcher word, 3) null.
           focalTarget = null;
-          if (nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+          if (zoomEnabled && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
             const centerX = width * 0.5;
             const totalChars = activeScene.layout.totalChars;
             const lineH = activeScene.layout.lineHeightPx;

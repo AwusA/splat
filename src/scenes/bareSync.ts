@@ -18,6 +18,7 @@ export interface DebugHud {
 export interface DebugHudCallbacks {
   onTogglePageWipe?: () => void;
   onToggleNsfw?: () => void;
+  onToggleZoom?: () => void;
 }
 
 /**
@@ -98,7 +99,26 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     callbacks?.onToggleNsfw?.();
   });
 
-  headerRight.append(statusNoteEl, wipeBtn, nsfwBtn, headerOffsetEl);
+  const zoomBtn = document.createElement("button");
+  zoomBtn.type = "button";
+  zoomBtn.textContent = "zoom: ON";
+  zoomBtn.style.pointerEvents = "auto";
+  zoomBtn.style.cursor = "pointer";
+  zoomBtn.style.fontFamily = "inherit";
+  zoomBtn.style.fontSize = "11px";
+  zoomBtn.style.padding = "2px 8px";
+  zoomBtn.style.borderRadius = "3px";
+  zoomBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  zoomBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  zoomBtn.style.color = "#b8b8b8";
+  zoomBtn.title = "Toggle word-focus camera zoom";
+  zoomBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    zoomBtn.blur();
+    callbacks?.onToggleZoom?.();
+  });
+
+  headerRight.append(statusNoteEl, zoomBtn, wipeBtn, nsfwBtn, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -334,6 +354,18 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
           : "rgba(255, 255, 255, 0.06)";
         nsfwBtn.style.borderColor = stageInfo.nsfwEnabled
           ? "#c95d5d"
+          : "rgba(255, 255, 255, 0.22)";
+      }
+
+      const zoomBtnText = `zoom: ${stageInfo.zoomEnabled ? "ON" : "OFF"}`;
+      if (zoomBtn.textContent !== zoomBtnText) {
+        zoomBtn.textContent = zoomBtnText;
+        zoomBtn.style.color = stageInfo.zoomEnabled ? "#0b0b0b" : "#b8b8b8";
+        zoomBtn.style.background = stageInfo.zoomEnabled
+          ? theme.accent
+          : "rgba(255, 255, 255, 0.06)";
+        zoomBtn.style.borderColor = stageInfo.zoomEnabled
+          ? theme.accent
           : "rgba(255, 255, 255, 0.22)";
       }
 

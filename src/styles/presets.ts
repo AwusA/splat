@@ -3,7 +3,7 @@ export type PresetMode = "auto" | PresetId;
 
 export type LayoutMove =
   | "poster-knockout"
-  | "swiss-editorial"
+  | "staggered-cascade"
   | "inverted-impact"
   | "instrumental-poster";
 
@@ -39,7 +39,7 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     letterSpacing: "-0.04em",
     lineHeight: "0.92",
     springOmega: 20,
-    moves: ["poster-knockout", "inverted-impact", "swiss-editorial"],
+    moves: ["poster-knockout", "inverted-impact", "staggered-cascade"],
   },
   "editorial-stack": {
     id: "editorial-stack",
@@ -49,7 +49,7 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     letterSpacing: "-0.04em",
     lineHeight: "0.92",
     springOmega: 18,
-    moves: ["swiss-editorial", "poster-knockout"],
+    moves: ["staggered-cascade", "poster-knockout"],
   },
   "high-contrast": {
     id: "high-contrast",

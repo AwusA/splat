@@ -14,7 +14,6 @@ import {
   deformTornBarForPeel,
   isNsfwWord,
   nsfwSeed,
-  nsfwTiltRad,
   tornBarPadX,
 } from "../engine/nsfwWords";
 import { getCardstockPattern, isDarkHex, PaperIconSystem } from "../engine/paperIcons";
@@ -1198,7 +1197,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         return;
       }
 
-      // ON: calmer desaturated crimson red + seeded tilt + smooth throb (no shake)
+      // ON: calmer desaturated crimson red + smooth throb (no shake, no tilt)
       const crimsonHex = useDarkStrip ? "#7a3c3c" : "#b67272";
       const crimsonStyle = makeRowSweepGradient(
         c,
@@ -1209,7 +1208,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         crimsonHex,
         dimHex
       );
-      const tilt = nsfwTiltRad(s.rowParity, wi);
       const cx = baseDrawX + wm.width * 0.5;
       const scale =
         wordSweepP > 0.02
@@ -1218,7 +1216,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       c.save();
       c.translate(cx, drawY);
-      c.rotate(tilt);
       c.scale(scale, scale);
       c.translate(-cx, -drawY);
       c.fillStyle = crimsonStyle;

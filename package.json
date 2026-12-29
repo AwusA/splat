@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:icons": "node scripts/build-icon-index.mjs",
     "build": "tsc && vite build",
     "tauri": "tauri"
   },
@@ -12,6 +13,8 @@
     "@tauri-apps/api": "^2"
   },
   "devDependencies": {
+    "@iconify-json/game-icons": "^1.2.4",
+    "@iconify-json/mdi": "^1.2.3",
     "@tauri-apps/cli": "^2",
     "typescript": "^5.7.2",
     "vite": "^6.0.0"

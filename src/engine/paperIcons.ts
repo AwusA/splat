@@ -1,4 +1,4 @@
-import { getIconPath, type IconId } from "./iconMatcher";
+import { getIconRenderData, type IconId } from "./iconMatcher";
 
 const SPAWN_COOLDOWN_SEC = 3.0;
 const MAX_ACTIVE_ICONS = 4;
@@ -201,16 +201,20 @@ export class PaperIconSystem {
       const pose = samplePose(item, tQuant);
       if (pose.alpha <= 0.01) continue;
 
+      const data = getIconRenderData(item.icon);
+      if (!data) continue;
+
       ctx.save();
       ctx.globalAlpha = pose.alpha;
       ctx.translate(pose.x, pose.y);
       ctx.rotate(pose.rotZ);
       ctx.scale(pose.scaleX, pose.scaleY);
 
-      const s = item.size / 24;
+      const maxDim = Math.max(1, data.width, data.height);
+      const s = item.size / maxDim;
       ctx.scale(s, s);
-      ctx.translate(-12, -12);
-      ctx.fill(getIconPath(item.icon), "evenodd");
+      ctx.translate(-data.width * 0.5, -data.height * 0.5);
+      ctx.fill(data.path, data.fillRule);
       ctx.restore();
     }
 

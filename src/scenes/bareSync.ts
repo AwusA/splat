@@ -115,9 +115,9 @@ export function createDebugHud(root: HTMLElement): DebugHud {
 
   const semanticRow = makeTelemetryRow();
   const mIconWord = makeMetric("match", semanticRow);
-  const mIconCat = makeMetric("category", semanticRow);
   const mIconName = makeMetric("icon", semanticRow);
   const mIconScore = makeMetric("score", semanticRow);
+  const mIconCat = makeMetric("category", semanticRow);
   const mIconStatus = makeMetric("status", semanticRow);
 
   const bandsRow = document.createElement("div");

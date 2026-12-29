@@ -68,6 +68,49 @@ impl AudioRingBuffer {
         }
         out
     }
+
+    /// Slices PCM covering `[start_instant, end_instant]` mapped relative to
+    /// `self.last_capture_instant` (corresponding to `self.total_written`).
+    /// Returns `None` if `end_instant <= start_instant` or if `start_instant`
+    /// has already been overwritten or lies before the start of captured audio.
+    pub fn slice_by_instant(
+        &self,
+        start_instant: Instant,
+        end_instant: Instant,
+        sample_rate: u32,
+    ) -> Option<Vec<f32>> {
+        if end_instant <= start_instant || self.buf.is_empty() || self.total_written == 0 {
+            return None;
+        }
+        let end_age = self.last_capture_instant.checked_duration_since(end_instant)?;
+        let start_age = self.last_capture_instant.checked_duration_since(start_instant)?;
+        if start_age < end_age {
+            return None;
+        }
+
+        let sr = sample_rate as f64;
+        let start_offset_samples = (start_age.as_secs_f64() * sr).round() as u64;
+        let end_offset_samples = (end_age.as_secs_f64() * sr).round() as u64;
+        if start_offset_samples <= end_offset_samples {
+            return None;
+        }
+
+        let cap = self.buf.len() as u64;
+        let available = self.total_written.min(cap);
+        if start_offset_samples > available {
+            return None;
+        }
+
+        let count = (start_offset_samples - end_offset_samples) as usize;
+        let cap_usize = self.buf.len();
+        let start_idx =
+            (self.write_pos + cap_usize - (start_offset_samples as usize % cap_usize)) % cap_usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            out.push(self.buf[(start_idx + i) % cap_usize]);
+        }
+        Some(out)
+    }
 }
 
 pub struct LinearResampler {
@@ -383,5 +426,56 @@ mod tests {
         assert_eq!(compute_rms(&[]), 0.0);
         assert_eq!(compute_rms(&[0.0, 0.0, 0.0]), 0.0);
         assert!((compute_rms(&[0.5, -0.5, 0.5, -0.5]) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn slice_by_instant_handles_normal_wraparound_and_oob() {
+        let t0 = Instant::now();
+        // 10 samples at 10 Hz = 1000 ms capacity
+        let mut ring = AudioRingBuffer::new(10);
+        let s1: Vec<f32> = (0..8).map(|i| i as f32).collect();
+        ring.push_samples(&s1, t0 + Duration::from_millis(800));
+
+        // [200ms, 600ms] => indices 2..6
+        let mid = ring
+            .slice_by_instant(
+                t0 + Duration::from_millis(200),
+                t0 + Duration::from_millis(600),
+                10,
+            )
+            .expect("mid slice should exist");
+        assert_eq!(mid, vec![2.0, 3.0, 4.0, 5.0]);
+
+        // Wrap around: push 6 more samples (total 14, last 10 are 4..14) at t0+1400ms
+        let s2: Vec<f32> = (8..14).map(|i| i as f32).collect();
+        ring.push_samples(&s2, t0 + Duration::from_millis(1400));
+
+        // [800ms, 1200ms] => values 8, 9, 10, 11
+        let wrapped = ring
+            .slice_by_instant(
+                t0 + Duration::from_millis(800),
+                t0 + Duration::from_millis(1200),
+                10,
+            )
+            .expect("wrapped slice should exist");
+        assert_eq!(wrapped, vec![8.0, 9.0, 10.0, 11.0]);
+
+        // Overwritten region [100ms, 500ms] => None
+        assert!(ring
+            .slice_by_instant(
+                t0 + Duration::from_millis(100),
+                t0 + Duration::from_millis(500),
+                10,
+            )
+            .is_none());
+
+        // End after last_capture_instant => None
+        assert!(ring
+            .slice_by_instant(
+                t0 + Duration::from_millis(900),
+                t0 + Duration::from_millis(1600),
+                10,
+            )
+            .is_none());
     }
 }

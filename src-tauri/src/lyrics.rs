@@ -15,7 +15,33 @@ pub struct LyricLine {
     pub end_ms: i64,
     pub text: String,
     pub words: Vec<WordTiming>,
-    pub is_exact: bool,
+    pub word_source: WordSource,
+}
+
+impl LyricLine {
+    pub fn apply_aligned_words(&mut self, words: Vec<WordTiming>) {
+        if words.is_empty() {
+            return;
+        }
+        self.start_ms = words.first().map(|w| w.start_ms).unwrap_or(self.start_ms);
+        self.end_ms = words.last().map(|w| w.end_ms).unwrap_or(self.end_ms);
+        self.words = words;
+        self.word_source = WordSource::AlignedLive;
+    }
+}
+
+fn format_lrc_ts(ms: i64, angle: bool) -> String {
+    let clamped = ms.max(0);
+    let total_cs = clamped / 10;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let m = total_s / 60;
+    if angle {
+        format!("<{m:02}:{s:02}.{cs:02}>")
+    } else {
+        format!("[{m:02}:{s:02}.{cs:02}]")
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -246,7 +272,7 @@ pub fn parse_lrc(input: &str) -> ParsedLyrics {
                 end_ms: next_start.unwrap_or(raw.start_ms),
                 text: String::new(),
                 words: Vec::new(),
-                is_exact: false,
+                word_source: WordSource::None,
             });
             continue;
         }
@@ -280,7 +306,7 @@ pub fn parse_lrc(input: &str) -> ParsedLyrics {
                 end_ms: line_end_ms,
                 text: full_text,
                 words,
-                is_exact: true,
+                word_source: WordSource::Exact,
             });
         } else {
             let words = build_estimated_words(&raw.body, raw.start_ms, capped_end);
@@ -289,7 +315,7 @@ pub fn parse_lrc(input: &str) -> ParsedLyrics {
                 end_ms: capped_end,
                 text: raw.body.clone(),
                 words,
-                is_exact: false,
+                word_source: WordSource::Estimated,
             });
         }
     }
@@ -331,11 +357,7 @@ impl ParsedLyrics {
             };
         }
 
-        let word_source = if line.is_exact {
-            WordSource::Exact
-        } else {
-            WordSource::Estimated
-        };
+        let word_source = line.word_source;
 
         let word = line
             .words
@@ -359,6 +381,32 @@ impl ParsedLyrics {
             word_source,
         }
     }
+
+    pub fn to_enhanced_lrc(&self) -> String {
+        let mut out = Vec::with_capacity(self.lines.len());
+        for line in &self.lines {
+            if line.text.is_empty() {
+                out.push(format_lrc_ts(line.start_ms, false));
+                continue;
+            }
+            match line.word_source {
+                WordSource::Exact | WordSource::AlignedLive if !line.words.is_empty() => {
+                    let mut parts = Vec::with_capacity(line.words.len() + 2);
+                    parts.push(format_lrc_ts(line.start_ms, false));
+                    for w in &line.words {
+                        parts.push(format!("{} {}", format_lrc_ts(w.start_ms, true), w.text));
+                    }
+                    let last_end = line.words.last().map(|w| w.end_ms).unwrap_or(line.end_ms);
+                    parts.push(format_lrc_ts(last_end, true));
+                    out.push(parts.join(" "));
+                }
+                _ => {
+                    out.push(format!("{} {}", format_lrc_ts(line.start_ms, false), line.text));
+                }
+            }
+        }
+        out.join("\n") + "\n"
+    }
 }
 
 #[cfg(test)]
@@ -375,7 +423,7 @@ mod tests {
         let parsed = parse_lrc(lrc);
         assert_eq!(parsed.lines.len(), 2);
         let first = &parsed.lines[0];
-        assert!(first.is_exact);
+        assert_eq!(first.word_source, WordSource::Exact);
         assert_eq!(first.text, "Lanterns hum");
         assert_eq!(first.words.len(), 2);
         assert_eq!(first.words[0].start_ms, 1000);
@@ -413,7 +461,7 @@ mod tests {
 ";
         let parsed = parse_lrc(lrc);
         let first = &parsed.lines[0];
-        assert!(!first.is_exact);
+        assert_eq!(first.word_source, WordSource::Estimated);
         assert_eq!(first.end_ms, 6000); // capped at 6s
         assert_eq!(first.words.len(), 2);
         // "aa" = 2 chars, "bbbbbbbb" = 8 chars => 20% / 80% of 6000ms
@@ -441,5 +489,32 @@ mod tests {
         assert_eq!(during_gap.word_source, WordSource::None);
         assert_eq!(during_gap.current_word, "");
         assert_eq!(during_gap.next_line, "Second line here");
+    }
+
+    #[test]
+    fn enhanced_lrc_roundtrip_turns_aligned_live_into_exact() {
+        let mut parsed = parse_lrc("[00:01.00] Hello world\n[00:04.00] Next line\n");
+        assert_eq!(parsed.lines[0].word_source, WordSource::Estimated);
+        parsed.lines[0].apply_aligned_words(vec![
+            WordTiming {
+                text: "Hello".to_string(),
+                start_ms: 1120,
+                end_ms: 1580,
+            },
+            WordTiming {
+                text: "world".to_string(),
+                start_ms: 1580,
+                end_ms: 2100,
+            },
+        ]);
+        assert_eq!(parsed.lines[0].word_source, WordSource::AlignedLive);
+
+        let serialized = parsed.to_enhanced_lrc();
+        let reloaded = parse_lrc(&serialized);
+        assert_eq!(reloaded.lines[0].word_source, WordSource::Exact);
+        assert_eq!(reloaded.lines[0].words[0].start_ms, 1120);
+        assert_eq!(reloaded.lines[0].words[1].start_ms, 1580);
+        assert_eq!(reloaded.lines[0].words[1].end_ms, 2100);
+        assert_eq!(reloaded.lines[1].word_source, WordSource::Estimated);
     }
 }

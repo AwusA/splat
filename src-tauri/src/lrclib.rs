@@ -242,7 +242,7 @@ mod tests {
         save_to_cache(&dir, "Artist", "Title", 120, lrc).unwrap();
         let loaded = load_from_cache(&dir, "Artist", "Title", 120).unwrap();
         assert_eq!(loaded.lines.len(), 1);
-        assert!(loaded.lines[0].is_exact);
+        assert_eq!(loaded.lines[0].word_source, crate::models::WordSource::Exact);
 
         let offsets_path = dir.join("offsets.json");
         let key = cache_key("Artist", "Title", 120);

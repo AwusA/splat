@@ -56,12 +56,21 @@ pub fn normalize_artist(artist: &str, album: &str) -> String {
     trimmed.to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCaptureStatus {
+    Pending,
+    Interrupted,
+    Ready(Instant, Instant),
+}
+
 #[derive(Debug, Clone)]
 pub struct InterpolatedClock {
     pub anchor_pos_ms: i64,
     pub anchor_instant: Instant,
     pub is_playing: bool,
     pub anchor_drift_ms: i64,
+    pub continuous_since_track_ms: i64,
+    pub continuous_since_instant: Instant,
 }
 
 impl InterpolatedClock {
@@ -71,6 +80,8 @@ impl InterpolatedClock {
             anchor_instant: now,
             is_playing: false,
             anchor_drift_ms: 0,
+            continuous_since_track_ms: 0,
+            continuous_since_instant: now,
         }
     }
 
@@ -84,10 +95,13 @@ impl InterpolatedClock {
     }
 
     pub fn reset_for_track(&mut self, pos_ms: i64, is_playing: bool, now: Instant) {
-        self.anchor_pos_ms = pos_ms.max(0);
+        let clamped = pos_ms.max(0);
+        self.anchor_pos_ms = clamped;
         self.anchor_instant = now;
         self.is_playing = is_playing;
         self.anchor_drift_ms = 0;
+        self.continuous_since_track_ms = clamped;
+        self.continuous_since_instant = now;
     }
 
     pub fn apply_gsmtc_update(&mut self, effective_pos_ms: i64, is_playing: bool, now: Instant) {
@@ -97,30 +111,60 @@ impl InterpolatedClock {
         self.anchor_drift_ms = drift;
 
         match (self.is_playing, is_playing) {
-            // Play -> Pause: freeze immediately.
+            // Play -> Pause: freeze immediately and reset continuity.
             (true, false) => {
-                self.anchor_pos_ms = if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
+                let freeze_pos = if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
                     clamped_pos
                 } else {
                     local_ms
                 };
+                self.anchor_pos_ms = freeze_pos;
                 self.anchor_instant = now;
                 self.is_playing = false;
+                self.continuous_since_track_ms = freeze_pos;
+                self.continuous_since_instant = now;
             }
-            // Pause -> Play: re-anchor to reported effective position.
+            // Pause -> Play: re-anchor to reported effective position and reset continuity.
             (false, true) => {
                 self.anchor_pos_ms = clamped_pos;
                 self.anchor_instant = now;
                 self.is_playing = true;
+                self.continuous_since_track_ms = clamped_pos;
+                self.continuous_since_instant = now;
             }
             // Steady state: hard-snap only when drift exceeds threshold.
             _ => {
                 if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
                     self.anchor_pos_ms = clamped_pos;
                     self.anchor_instant = now;
+                    self.continuous_since_track_ms = clamped_pos;
+                    self.continuous_since_instant = now;
                 }
             }
         }
+    }
+
+    /// Maps `[slice_start_track_ms, slice_end_track_ms]` to monotonic capture
+    /// `Instant`s if playback has continuously covered the full window.
+    pub fn capture_window_instants(
+        &self,
+        slice_start_track_ms: i64,
+        slice_end_track_ms: i64,
+        now: Instant,
+    ) -> WindowCaptureStatus {
+        let current_ms = self.now_ms(now);
+        if !self.is_playing || current_ms < slice_end_track_ms {
+            return WindowCaptureStatus::Pending;
+        }
+        if self.continuous_since_track_ms > slice_start_track_ms {
+            return WindowCaptureStatus::Interrupted;
+        }
+        let start_delta_ms = (slice_start_track_ms - self.continuous_since_track_ms).max(0) as u64;
+        let end_delta_ms = (slice_end_track_ms - self.continuous_since_track_ms).max(0) as u64;
+        WindowCaptureStatus::Ready(
+            self.continuous_since_instant + Duration::from_millis(start_delta_ms),
+            self.continuous_since_instant + Duration::from_millis(end_delta_ms),
+        )
     }
 }
 
@@ -328,5 +372,45 @@ mod tests {
         clock.apply_gsmtc_update(7_600, true, t2);
         assert_eq!(clock.anchor_drift_ms, -5_000);
         assert_eq!(clock.now_ms(t2), 7_600);
+    }
+
+    #[test]
+    fn capture_window_detects_ready_pause_and_seek_interruption() {
+        let t0 = Instant::now();
+        let mut clock = InterpolatedClock::new(t0);
+        clock.reset_for_track(0, true, t0);
+
+        // Before window end -> Pending
+        assert_eq!(
+            clock.capture_window_instants(1_000, 3_000, t0 + Duration::from_millis(2_500)),
+            WindowCaptureStatus::Pending
+        );
+
+        // After window end with continuous play -> Ready with exact instants
+        assert_eq!(
+            clock.capture_window_instants(1_000, 3_000, t0 + Duration::from_millis(3_100)),
+            WindowCaptureStatus::Ready(
+                t0 + Duration::from_millis(1_000),
+                t0 + Duration::from_millis(3_000)
+            )
+        );
+
+        // Pause inside window and resume -> Interrupted for [1000, 3000]
+        let t_pause = t0 + Duration::from_millis(2_000);
+        clock.apply_gsmtc_update(2_000, false, t_pause);
+        let t_resume = t0 + Duration::from_millis(3_000);
+        clock.apply_gsmtc_update(2_000, true, t_resume);
+        assert_eq!(
+            clock.capture_window_instants(1_000, 3_000, t_resume + Duration::from_millis(1_500)),
+            WindowCaptureStatus::Interrupted
+        );
+
+        // Seek > 250ms resets continuity -> Interrupted for window spanning pre-seek
+        let t_seek = t_resume + Duration::from_millis(2_000);
+        clock.apply_gsmtc_update(10_000, true, t_seek);
+        assert_eq!(
+            clock.capture_window_instants(8_000, 11_000, t_seek + Duration::from_millis(1_200)),
+            WindowCaptureStatus::Interrupted
+        );
     }
 }

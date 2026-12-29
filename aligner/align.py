@@ -191,7 +191,9 @@ class ForcedAligner:
     def _warmup(self) -> None:
         dummy = torch.zeros(1, self.sample_rate, dtype=torch.float32, device=self.device)
         with torch.inference_mode():
-            self.model(dummy)
+            emission, _ = self.model(dummy)
+            tokens = self.tokenizer(["a"])
+            self.aligner(emission[0], tokens)
         _sync_device(self.device)
 
     def align_window(

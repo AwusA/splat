@@ -2,10 +2,15 @@ export type PresetId = "poster-block" | "editorial-stack" | "neon-tunnel";
 
 export type LayoutMove =
   | "hero-sweep"
-  | "block-mask"
-  | "stacked-echo"
-  | "tiled-grid"
-  | "editorial-flip";
+  | "poster-bars"
+  | "poster-grid"
+  | "poster-diagonal"
+  | "editorial-stack"
+  | "editorial-split"
+  | "editorial-perp"
+  | "editorial-flip"
+  | "neon-drop"
+  | "neon-micro";
 
 export interface PresetConfig {
   id: PresetId;
@@ -15,9 +20,8 @@ export interface PresetConfig {
   letterSpacing: string;
   lineHeight: string;
   springOmega: number;
-  tiltMaxDeg: number;
+  diagonalAngleDeg: number;
   baseTunnelOpacity: number;
-  glowStrength: number;
   moves: readonly LayoutMove[];
 }
 
@@ -34,12 +38,11 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     hotkey: "1",
     uppercase: true,
     letterSpacing: "-0.03em",
-    lineHeight: "1.08",
-    springOmega: 24,
-    tiltMaxDeg: 3.5,
+    lineHeight: "1.02",
+    springOmega: 28,
+    diagonalAngleDeg: 18,
     baseTunnelOpacity: 0,
-    glowStrength: 0,
-    moves: ["block-mask", "hero-sweep", "tiled-grid"],
+    moves: ["poster-bars", "poster-grid", "poster-diagonal", "hero-sweep"],
   },
   "editorial-stack": {
     id: "editorial-stack",
@@ -47,25 +50,23 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     hotkey: "2",
     uppercase: true,
     letterSpacing: "-0.04em",
-    lineHeight: "1.04",
-    springOmega: 17,
-    tiltMaxDeg: 0.8,
+    lineHeight: "0.98",
+    springOmega: 20,
+    diagonalAngleDeg: 0,
     baseTunnelOpacity: 0,
-    glowStrength: 0,
-    moves: ["editorial-flip", "stacked-echo", "hero-sweep"],
+    moves: ["editorial-stack", "editorial-split", "editorial-perp", "editorial-flip"],
   },
   "neon-tunnel": {
     id: "neon-tunnel",
     label: "Neon Tunnel",
     hotkey: "3",
-    uppercase: false,
-    letterSpacing: "-0.02em",
-    lineHeight: "1.14",
-    springOmega: 20,
-    tiltMaxDeg: 1.5,
-    baseTunnelOpacity: 0.42,
-    glowStrength: 1,
-    moves: ["hero-sweep", "stacked-echo", "tiled-grid"],
+    uppercase: true,
+    letterSpacing: "0.02em",
+    lineHeight: "1.04",
+    springOmega: 24,
+    diagonalAngleDeg: 0,
+    baseTunnelOpacity: 0.72,
+    moves: ["neon-drop", "neon-micro", "hero-sweep"],
   },
 };
 

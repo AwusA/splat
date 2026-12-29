@@ -100,6 +100,17 @@ interface WordMetric {
   colorSpec: ColorWordSpec | null;
 }
 
+interface TrailingQuestionMetric {
+  wordIdx: number;
+  stem: string;
+  qText: string;
+  qOffset: number;
+  qWidth: number;
+  qBottomOffset: number;
+  suffix: string;
+  suffixOffset: number;
+}
+
 interface RowMetric {
   text: string;
   width: number;
@@ -107,6 +118,7 @@ interface RowMetric {
   charEnd: number;
   words: WordMetric[];
   hasColorWord: boolean;
+  trailingQ: TrailingQuestionMetric | null;
 }
 
 interface FullFrameLayout {
@@ -117,6 +129,7 @@ interface FullFrameLayout {
   totalChars: number;
   fontCss: string;
   letterSpacingCss: string;
+  qTriggerProgress: number | null;
 }
 
 interface SceneSnapshot {
@@ -136,6 +149,10 @@ interface SceneSnapshot {
   driftTriggered: boolean;
   driftAgeSec: number;
   driftDist: number;
+  qTriggerProgress: number | null;
+  qTriggered: boolean;
+  qAngleRad: number;
+  qAngVel: number;
 }
 
 const DISPLAY_FONT_STACK =
@@ -157,6 +174,9 @@ const DRIFT_SPEED_PX_PER_SEC = 18;
 const DRIFT_EASE_IN_SEC = 0.3;
 const DRIFT_SWAY_AMP_PX = 3.0;
 const DRIFT_SWAY_FREQ_RAD = 1.5;
+const Q_SPRING_OMEGA = 20.0;
+const Q_SPRING_ZETA = 0.34;
+const Q_IMPULSE_VEL = 9.2;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -335,6 +355,7 @@ function buildFullFrameLayout(
       totalChars: 1,
       fontCss: `${font.weight} 64px ${font.fontStack}`,
       letterSpacingCss: font.letterSpacing,
+      qTriggerProgress: null,
     };
   }
 
@@ -357,17 +378,22 @@ function buildFullFrameLayout(
   const fontCss = `${font.weight} ${fontSize.toFixed(1)}px ${font.fontStack}`;
   ctx.font = fontCss;
   setLetterSpacing(ctx, font.letterSpacing);
+  ctx.textBaseline = "middle";
 
   const rows: RowMetric[] = [];
   let charCursor = 0;
 
-  for (const r of rowStrings) {
+  for (let rIdx = 0; rIdx < rowStrings.length; rIdx++) {
+    const r = rowStrings[rIdx];
+    const isLastRow = rIdx === rowStrings.length - 1;
     const rw = ctx.measureText(r).width;
     const wList = r.split(/\s+/);
     const wordMetrics: WordMetric[] = [];
     let searchIdx = 0;
     let hasColorWord = false;
-    for (const wt of wList) {
+    let trailingQ: TrailingQuestionMetric | null = null;
+    for (let wi = 0; wi < wList.length; wi++) {
+      const wt = wList[wi];
       const idxInRow = r.indexOf(wt, searchIdx);
       const prefix = idxInRow > 0 ? r.slice(0, idxInRow) : "";
       const xOffset = prefix ? ctx.measureText(prefix).width : 0;
@@ -375,6 +401,35 @@ function buildFullFrameLayout(
       const colorSpec = matchColorWord(wt);
       if (colorSpec) hasColorWord = true;
       wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec });
+
+      // Detect trailing question mark(s) on the final word of the final row
+      if (isLastRow && wi === wList.length - 1) {
+        const qm = /^(.*?)(\?+)(["”'’)\]]*)$/.exec(wt);
+        if (qm) {
+          const [, stem, qText, suffix] = qm;
+          const qPrefix = idxInRow >= 0 ? r.slice(0, idxInRow) + stem : prefix + stem;
+          const qOffset = qPrefix ? ctx.measureText(qPrefix).width : 0;
+          const qMetrics = ctx.measureText(qText);
+          const qWidth = qMetrics.width;
+          const qBottomOffset =
+            qMetrics.actualBoundingBoxDescent > 0
+              ? qMetrics.actualBoundingBoxDescent
+              : fontSize * 0.34;
+          const suffixPrefix = qPrefix + qText;
+          const suffixOffset = suffix ? ctx.measureText(suffixPrefix).width : qOffset + qWidth;
+          trailingQ = {
+            wordIdx: wi,
+            stem,
+            qText,
+            qOffset,
+            qWidth,
+            qBottomOffset,
+            suffix,
+            suffixOffset,
+          };
+        }
+      }
+
       searchIdx = (idxInRow >= 0 ? idxInRow : searchIdx) + wt.length;
     }
     const rLen = Math.max(1, r.length);
@@ -385,8 +440,48 @@ function buildFullFrameLayout(
       charEnd: charCursor + rLen,
       words: wordMetrics,
       hasColorWord,
+      trailingQ,
     });
     charCursor += rLen;
+  }
+
+  const totalChars = Math.max(1, charCursor);
+  let qTriggerProgress: number | null = null;
+  if (rows.length > 0) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow.trailingQ) {
+      const tq = lastRow.trailingQ;
+      const rStart = lastRow.charStart / totalChars;
+      const rEnd = lastRow.charEnd / totalChars;
+      const rSpan = Math.max(1e-4, rEnd - rStart);
+      const safeRowW = Math.max(1, lastRow.width);
+
+      // Fire when sweep reaches the start of the word immediately preceding `?`.
+      let triggerRow = lastRow;
+      let triggerX = lastRow.words[tq.wordIdx]?.xOffset ?? 0;
+      if (!tq.stem) {
+        if (tq.wordIdx > 0) {
+          triggerX = lastRow.words[tq.wordIdx - 1].xOffset;
+        } else if (rows.length > 1) {
+          triggerRow = rows[rows.length - 2];
+          triggerX = triggerRow.words[triggerRow.words.length - 1]?.xOffset ?? 0;
+        }
+      }
+      if (triggerRow !== lastRow) {
+        const prStart = triggerRow.charStart / totalChars;
+        const prEnd = triggerRow.charEnd / totalChars;
+        const prSpan = Math.max(1e-4, prEnd - prStart);
+        qTriggerProgress = Math.max(
+          0,
+          Math.min(0.96, prStart + prSpan * Math.max(0, Math.min(1, triggerX / Math.max(1, triggerRow.width))))
+        );
+      } else {
+        qTriggerProgress = Math.max(
+          0,
+          Math.min(0.96, rStart + rSpan * Math.max(0, Math.min(1, triggerX / safeRowW)))
+        );
+      }
+    }
   }
 
   const lineHeightPx = fontSize * LINE_HEIGHT_RATIO;
@@ -395,9 +490,10 @@ function buildFullFrameLayout(
     fontSize,
     lineHeightPx,
     totalHeight: rows.length * lineHeightPx,
-    totalChars: Math.max(1, charCursor),
+    totalChars,
     fontCss,
     letterSpacingCss: font.letterSpacing,
+    qTriggerProgress,
   };
 }
 
@@ -621,6 +717,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       driftTriggered: false,
       driftAgeSec: 0,
       driftDist: 0,
+      qTriggerProgress: layout.qTriggerProgress,
+      qTriggered: false,
+      qAngleRad: 0,
+      qAngVel: 0,
     };
   };
 
@@ -725,7 +825,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         leadingTint,
         dimHex
       );
-      if (!row.hasColorWord) {
+      if (!row.hasColorWord && !row.trailingQ) {
         c.textAlign = "left";
         c.fillStyle = baseStyle;
         c.fillText(row.text, rowLeft, drawY);
@@ -733,28 +833,53 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       // Render word-by-word sharing the exact row sweep bounds so colour words
-      // stay dimmed when unlit and softly light up into their tint as swept.
+      // and pivoted trailing `?` light up seamlessly with the feathered sweep.
       c.textAlign = "left";
-      for (const wm of row.words) {
-        if (wm.colorSpec) {
-          const tintedFg = resolveColorWordTint(
-            wm.colorSpec,
-            fgHex,
-            moodSnapshot.saturationScale
-          );
-          c.fillStyle = makeRowSweepGradient(
-            c,
-            rowLeft,
-            row.width,
-            localP,
-            tintedFg,
-            leadingTint,
-            dimHex
-          );
-        } else {
+      const tq = row.trailingQ;
+      for (let wi = 0; wi < row.words.length; wi++) {
+        const wm = row.words[wi];
+        const wordStyle = wm.colorSpec
+          ? makeRowSweepGradient(
+              c,
+              rowLeft,
+              row.width,
+              localP,
+              resolveColorWordTint(wm.colorSpec, fgHex, moodSnapshot.saturationScale),
+              leadingTint,
+              dimHex
+            )
+          : baseStyle;
+
+        if (tq && wi === tq.wordIdx) {
+          c.fillStyle = wordStyle;
+          if (tq.stem) {
+            c.fillText(tq.stem, rowLeft + wm.xOffset, drawY);
+          }
+
+          // Pivot `?` from its bottom dot in line-space gradient coordinates
           c.fillStyle = baseStyle;
+          if (Math.abs(s.qAngleRad) > 0.0008) {
+            const pivotX = rowLeft + tq.qOffset + tq.qWidth * 0.5;
+            const pivotY = drawY + tq.qBottomOffset;
+            const liftY = -Math.min(2, Math.abs(s.qAngleRad) * 4.5);
+            c.save();
+            c.translate(pivotX, pivotY + liftY);
+            c.rotate(s.qAngleRad);
+            c.translate(-pivotX, -pivotY);
+            c.fillText(tq.qText, rowLeft + tq.qOffset, drawY);
+            c.restore();
+          } else {
+            c.fillText(tq.qText, rowLeft + tq.qOffset, drawY);
+          }
+
+          if (tq.suffix) {
+            c.fillStyle = baseStyle;
+            c.fillText(tq.suffix, rowLeft + tq.suffixOffset, drawY);
+          }
+        } else {
+          c.fillStyle = wordStyle;
+          c.fillText(wm.text, rowLeft + wm.xOffset, drawY);
         }
-        c.fillText(wm.text, rowLeft + wm.xOffset, drawY);
       }
     };
 
@@ -779,9 +904,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           : fadeSettleY;
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
+        const clipPad = row.trailingQ ? 20 : 8;
         c.save();
         c.beginPath();
-        c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
+        c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
         c.clip();
 
         drawSweptRow(row, rowLeft, rowCenterY + riseY + sinkY, localP);
@@ -812,9 +938,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const sinkY = exitEase * layout.lineHeightPx * 0.92;
       const drawY = rowCenterY + riseY + sinkY;
 
+      const clipPad = row.trailingQ ? 20 : 8;
       c.save();
       c.beginPath();
-      c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
+      c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
       c.clip();
 
       const rowLeft = centerX - row.width * 0.5;
@@ -1196,6 +1323,30 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         s.driftDist = Math.min(maxDist, s.driftDist + DRIFT_SPEED_PX_PER_SEC * easeIn * remainFrac * dt);
       };
 
+      const advanceQuestionSpring = (s: SceneSnapshot | null) => {
+        if (!s || s.qTriggerProgress === null || !frame.isPlaying) return;
+        if (!s.qTriggered) {
+          if (s.progress >= s.qTriggerProgress) {
+            s.qTriggered = true;
+            s.qAngVel = Q_IMPULSE_VEL;
+          } else {
+            return;
+          }
+        }
+        if (Math.abs(s.qAngleRad) < 0.0008 && Math.abs(s.qAngVel) < 0.01) {
+          s.qAngleRad = 0;
+          s.qAngVel = 0;
+          return;
+        }
+        const steps = dt > 0.02 ? 2 : 1;
+        const h = dt / steps;
+        for (let i = 0; i < steps; i++) {
+          const acc = -Q_SPRING_OMEGA * Q_SPRING_OMEGA * s.qAngleRad - 2 * Q_SPRING_ZETA * Q_SPRING_OMEGA * s.qAngVel;
+          s.qAngVel += acc * h;
+          s.qAngleRad += s.qAngVel * h;
+        }
+      };
+
       if (!hasLine) {
         // Smooth easeInOutQuint release on gap/interlude entry
         if (focalTarget !== null || (!camRelease && (camScale > 1.002 || Math.abs(camOffsetX) > 0.5 || Math.abs(camOffsetY) > 0.5))) {
@@ -1221,6 +1372,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
           currentGapStage = "hold";
           advanceSceneDrift(activeScene);
+          advanceQuestionSpring(activeScene);
           activeScene.progress = 1.0;
           const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
           const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
@@ -1267,6 +1419,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             maxH,
             activeFont
           );
+          activeScene.qTriggerProgress = activeScene.layout.qTriggerProgress;
           startCameraRelease();
           layoutDirty = false;
         } else if (lineChanged || layoutDirty || !activeScene) {
@@ -1413,6 +1566,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         }
 
         advanceSceneDrift(activeScene);
+        advanceQuestionSpring(activeScene);
 
         // Spawn winning icon the moment the feathered sweep crosses the word
         if (

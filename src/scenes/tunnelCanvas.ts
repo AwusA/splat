@@ -7,16 +7,22 @@ export interface TunnelCanvas {
     dtSec: number,
     opacity: number,
     bands: AudioBands,
+    inkHex: string,
     accentHex: string,
-    accent2Hex: string,
     isPlaying: boolean
   ): void;
   destroy(): void;
 }
 
+interface LaserBurst {
+  progress: number; // 0..1 expanding from center
+  colorHex: string;
+}
+
 /**
- * Lightweight Canvas 2D perspective grid tunnel driven by bass/mid/rms.
- * Resizes strictly on window resize and skips draws when faded out.
+ * Clean Canvas 2D perspective highway grid + glowing diamond/laser bursts
+ * reacting to bass and beat hits. Resizes strictly on window resize and skips
+ * draws when faded out.
  */
 export function createTunnelCanvas(): TunnelCanvas {
   const canvas = document.createElement("canvas");
@@ -31,7 +37,9 @@ export function createTunnelCanvas(): TunnelCanvas {
   const ctx = canvas.getContext("2d");
   let width = 1;
   let height = 1;
-  let zOffset = 0;
+  let scroll = 0;
+  let bursts: LaserBurst[] = [];
+  let burstToggle = false;
 
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -47,63 +55,99 @@ export function createTunnelCanvas(): TunnelCanvas {
   resize();
   window.addEventListener("resize", resize);
 
-  const NUM_RINGS = 11;
-  const NUM_RAILS = 16;
-
   return {
     el: canvas,
-    render(dtSec, opacity, bands, accentHex, accent2Hex, isPlaying): void {
+    render(dtSec, opacity, bands, inkHex, accentHex, isPlaying): void {
       const clampedOp = Math.max(0, Math.min(1, opacity));
       canvas.style.opacity = clampedOp.toFixed(3);
       if (clampedOp < 0.01 || !ctx) {
         return;
       }
 
-      const speed = isPlaying ? 0.35 + bands.rms * 1.45 + bands.bass * 0.85 : 0.06;
-      zOffset = (zOffset + dtSec * speed) % 1;
+      const speed = isPlaying ? 0.5 + bands.rms * 1.6 + bands.bass * 1.0 : 0.08;
+      scroll = (scroll + dtSec * speed) % 1;
+
+      if (bands.isBeat && isPlaying && bursts.length < 4) {
+        burstToggle = !burstToggle;
+        bursts.push({
+          progress: 0,
+          colorHex: burstToggle ? inkHex : accentHex,
+        });
+      }
 
       ctx.clearRect(0, 0, width, height);
 
       const cx = width * 0.5;
-      const cy = height * 0.5;
-      const halfW = width * 0.55;
-      const halfH = height * 0.55;
+      const horizonY = height * 0.5;
 
-      // Subtle horizon glow
-      const glowRadius = Math.max(width, height) * (0.28 + bands.bass * 0.16);
-      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, glowRadius);
-      grad.addColorStop(0, hexToRgba(accent2Hex, 0.22 + bands.mid * 0.18));
-      grad.addColorStop(0.55, hexToRgba(accentHex, 0.08 + bands.bass * 0.08));
+      // Subtle horizon core glow
+      const glowR = Math.max(width, height) * (0.2 + bands.bass * 0.14);
+      const grad = ctx.createRadialGradient(cx, horizonY, 2, cx, horizonY, glowR);
+      grad.addColorStop(0, hexToRgba(inkHex, 0.34 + bands.mid * 0.18));
+      grad.addColorStop(0.45, hexToRgba(accentHex, 0.14 + bands.bass * 0.12));
       grad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
 
-      // Perspective radial rails
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = hexToRgba(accent2Hex, 0.26 + bands.mid * 0.25);
+      // Perspective highway rails (top & bottom symmetric corridor)
+      const numRails = 10;
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = hexToRgba(accentHex, 0.38 + bands.mid * 0.28);
       ctx.beginPath();
-      for (let i = 0; i < NUM_RAILS; i++) {
-        const angle = (i / NUM_RAILS) * Math.PI * 2;
-        const dx = Math.cos(angle);
-        const dy = Math.sin(angle);
-        ctx.moveTo(cx + dx * 10, cy + dy * 10);
-        ctx.lineTo(cx + dx * Math.max(width, height) * 0.85, cy + dy * Math.max(width, height) * 0.85);
+      for (let i = -numRails; i <= numRails; i++) {
+        const spreadX = (i / numRails) * width * 1.15;
+        // Lower highway
+        ctx.moveTo(cx, horizonY);
+        ctx.lineTo(cx + spreadX, height);
+        // Upper mirror corridor
+        ctx.moveTo(cx, horizonY);
+        ctx.lineTo(cx + spreadX, 0);
       }
       ctx.stroke();
 
-      // Receding rectangular grid rings
-      const beatBump = bands.isBeat ? 0.25 : 0;
-      for (let i = 0; i < NUM_RINGS; i++) {
-        const depth = ((i + zOffset) / NUM_RINGS);
-        const persp = Math.pow(depth, 2.2);
-        const rw = halfW * persp * 2.0;
-        const rh = halfH * persp * 2.0;
-        const alpha = Math.min(0.9, persp * (0.55 + bands.bass * 0.35 + beatBump));
-        const useAccent = i % 2 === 0;
-        ctx.strokeStyle = hexToRgba(useAccent ? accentHex : accent2Hex, alpha);
-        ctx.lineWidth = 1 + persp * (1.2 + bands.bass * 1.4);
-        ctx.strokeRect(cx - rw * 0.5, cy - rh * 0.5, rw, rh);
+      // Receding horizontal speed lines
+      const numRows = 12;
+      for (let i = 0; i < numRows; i++) {
+        const depth = (i + scroll) / numRows;
+        const persp = Math.pow(depth, 2.35);
+        const offsetY = persp * (height * 0.52);
+        const alpha = Math.min(0.9, persp * (0.55 + bands.bass * 0.35));
+        ctx.strokeStyle = hexToRgba(inkHex, alpha);
+        ctx.lineWidth = 1 + persp * (1.2 + bands.bass * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(0, horizonY + offsetY);
+        ctx.lineTo(width, horizonY + offsetY);
+        ctx.moveTo(0, horizonY - offsetY);
+        ctx.lineTo(width, horizonY - offsetY);
+        ctx.stroke();
       }
+
+      // Expanding glowing diamond / laser bursts on beats
+      const nextBursts: LaserBurst[] = [];
+      for (const b of bursts) {
+        const nextP = b.progress + dtSec * 1.85;
+        if (nextP < 1) {
+          const persp = Math.pow(nextP, 1.35);
+          const rx = width * 0.62 * persp;
+          const ry = height * 0.58 * persp;
+          const alpha = (1 - nextP) * 0.92;
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(b.colorHex, alpha);
+          ctx.lineWidth = 2.5 + (1 - nextP) * 3;
+          ctx.shadowBlur = 18;
+          ctx.shadowColor = b.colorHex;
+          ctx.beginPath();
+          ctx.moveTo(cx, horizonY - ry);
+          ctx.lineTo(cx + rx, horizonY);
+          ctx.lineTo(cx, horizonY + ry);
+          ctx.lineTo(cx - rx, horizonY);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.restore();
+          nextBursts.push({ progress: nextP, colorHex: b.colorHex });
+        }
+      }
+      bursts = nextBursts;
     },
     destroy(): void {
       window.removeEventListener("resize", resize);

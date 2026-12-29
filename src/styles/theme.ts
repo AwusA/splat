@@ -6,18 +6,14 @@ export interface ResolvedTheme {
   accent: string;
   accent2: string;
   mutedAccent: string;
+  charcoal: string;
+  cream: string;
+  editorialCream: string;
+  editorialSlate: string;
   fontStack: string;
-  condensedStack: string;
+  geometricStack: string;
   swissStack: string;
   isLightBg: boolean;
-  editorialLightBg: string;
-  editorialLightFg: string;
-  editorialDarkBg: string;
-  editorialDarkFg: string;
-  neonPrimaryBg: string;
-  neonSecondaryBg: string;
-  neonInk: string;
-  neonAccent: string;
 }
 
 const FONT_STACKS: Record<ThemeProfile["fontFamily"], string> = {
@@ -26,22 +22,17 @@ const FONT_STACKS: Record<ThemeProfile["fontFamily"], string> = {
   editorial: '"Helvetica Neue", "Arial Narrow", "Segoe UI", ui-sans-serif, sans-serif',
 };
 
-const CONDENSED_STACK =
-  '"Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Impact", ui-sans-serif, sans-serif';
-const SWISS_STACK =
-  '"Helvetica Neue", "Inter", "Segoe UI", Arial, ui-sans-serif, sans-serif';
+const GEOMETRIC_STACK =
+  '"Bahnschrift", "DIN Condensed", "Helvetica Neue", "Segoe UI", Arial, ui-sans-serif, sans-serif';
+const SWISS_STACK = '"Helvetica Neue", "Inter", "Segoe UI", Arial, ui-sans-serif, sans-serif';
 
 export function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.trim().replace(/^#/, "");
-  if (clean.length !== 6) {
-    return [17, 17, 17];
-  }
+  if (clean.length !== 6) return [17, 17, 17];
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-    return [17, 17, 17];
-  }
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [17, 17, 17];
   return [r, g, b];
 }
 
@@ -96,69 +87,31 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toByte(r1).toString(16).padStart(2, "0")}${toByte(g1).toString(16).padStart(2, "0")}${toByte(b1).toString(16).padStart(2, "0")}`;
 }
 
-/**
- * Automatic high-contrast inverted text ink for tight solid color bars.
- */
-export function pickInkForBg(hex: string): "#111111" | "#f2f2f0" {
-  return relativeLuminance(hexToRgb(hex)) > 0.34 ? "#111111" : "#f2f2f0";
+/** High-contrast inverted text ink for any solid background bar/surface. */
+export function pickInkForBg(hex: string): "#111111" | "#f4f1ea" {
+  return relativeLuminance(hexToRgb(hex)) > 0.34 ? "#111111" : "#f4f1ea";
 }
 
-/**
- * Desaturates and warms the album accent into a disciplined single Swiss highlight.
- */
+/** Desaturates/warms album accent for Swiss editorial typography. */
 export function muteAccent(hex: string): string {
   const [h, s, l] = rgbToHsl(hexToRgb(hex));
-  const mutedS = Math.min(0.46, Math.max(0.24, s * 0.58));
-  const mutedL = Math.min(0.56, Math.max(0.42, l));
-  return hslToHex(h, mutedS, mutedL);
-}
-
-/**
- * Deep midnight blue (#08144a) / deep crimson (#4a0616) neon backdrops ordered by album hue.
- */
-export function neonBackdropFromTheme(profile: ThemeProfile): {
-  primary: string;
-  secondary: string;
-  ink: string;
-  accent: string;
-} {
-  const [h] = rgbToHsl(hexToRgb(profile.accent));
-  const isWarm = h < 55 || h > 300;
-  if (isWarm) {
-    return {
-      primary: "#4a0616",
-      secondary: "#08144a",
-      ink: "#ffe600",
-      accent: "#00f0ff",
-    };
-  }
-  return {
-    primary: "#08144a",
-    secondary: "#4a0616",
-    ink: "#00f0ff",
-    accent: "#ffe600",
-  };
+  return hslToHex(h, Math.min(0.46, Math.max(0.24, s * 0.56)), Math.min(0.56, Math.max(0.4, l)));
 }
 
 export function resolveTheme(profile: ThemeProfile): ResolvedTheme {
-  const neon = neonBackdropFromTheme(profile);
   return {
     bg: profile.bg,
     fg: profile.fg,
     accent: profile.accent,
     accent2: profile.accent2,
     mutedAccent: muteAccent(profile.accent),
+    charcoal: "#111111",
+    cream: "#f4f1ea",
+    editorialCream: "#e8dfd7",
+    editorialSlate: "#152028",
     fontStack: FONT_STACKS[profile.fontFamily] ?? FONT_STACKS.grotesque,
-    condensedStack: CONDENSED_STACK,
+    geometricStack: GEOMETRIC_STACK,
     swissStack: SWISS_STACK,
     isLightBg: relativeLuminance(hexToRgb(profile.bg)) > 0.35,
-    editorialLightBg: "#e8dfd7",
-    editorialLightFg: "#152028",
-    editorialDarkBg: "#152028",
-    editorialDarkFg: "#e8dfd7",
-    neonPrimaryBg: neon.primary,
-    neonSecondaryBg: neon.secondary,
-    neonInk: neon.ink,
-    neonAccent: neon.accent,
   };
 }

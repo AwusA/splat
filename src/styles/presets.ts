@@ -1,16 +1,15 @@
-export type PresetId = "poster-block" | "editorial-stack" | "neon-tunnel";
+export type PresetId = "poster-block" | "editorial-stack" | "high-contrast";
+export type PresetMode = "auto" | PresetId;
 
 export type LayoutMove =
-  | "hero-sweep"
-  | "poster-bars"
-  | "poster-grid"
-  | "poster-diagonal"
-  | "editorial-stack"
-  | "editorial-split"
-  | "editorial-perp"
-  | "editorial-flip"
-  | "neon-drop"
-  | "neon-micro";
+  | "knockout-bars"
+  | "slit-rise"
+  | "swiss-push"
+  | "brick-bands"
+  | "perp-lockup"
+  | "feathered-spotlight";
+
+export type TransitionKind = "shutter-wipe" | "whip-pan" | "slit-mask" | "beat-invert";
 
 export interface PresetConfig {
   id: PresetId;
@@ -20,15 +19,20 @@ export interface PresetConfig {
   letterSpacing: string;
   lineHeight: string;
   springOmega: number;
-  diagonalAngleDeg: number;
-  baseTunnelOpacity: number;
   moves: readonly LayoutMove[];
 }
 
 export const PRESET_ORDER: readonly PresetId[] = [
   "poster-block",
   "editorial-stack",
-  "neon-tunnel",
+  "high-contrast",
+];
+
+export const PRESET_MODES: readonly { id: PresetMode; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "poster-block", label: "Poster" },
+  { id: "editorial-stack", label: "Editorial" },
+  { id: "high-contrast", label: "High-Contrast" },
 ];
 
 export const PRESETS: Record<PresetId, PresetConfig> = {
@@ -37,12 +41,10 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     label: "Poster Block",
     hotkey: "1",
     uppercase: true,
-    letterSpacing: "-0.03em",
-    lineHeight: "1.02",
-    springOmega: 28,
-    diagonalAngleDeg: 18,
-    baseTunnelOpacity: 0,
-    moves: ["poster-bars", "poster-grid", "poster-diagonal", "hero-sweep"],
+    letterSpacing: "-0.04em",
+    lineHeight: "0.98",
+    springOmega: 26,
+    moves: ["knockout-bars", "slit-rise", "brick-bands", "perp-lockup"],
   },
   "editorial-stack": {
     id: "editorial-stack",
@@ -51,24 +53,26 @@ export const PRESETS: Record<PresetId, PresetConfig> = {
     uppercase: true,
     letterSpacing: "-0.04em",
     lineHeight: "0.98",
-    springOmega: 20,
-    diagonalAngleDeg: 0,
-    baseTunnelOpacity: 0,
-    moves: ["editorial-stack", "editorial-split", "editorial-perp", "editorial-flip"],
+    springOmega: 19,
+    moves: ["swiss-push", "perp-lockup", "slit-rise", "feathered-spotlight"],
   },
-  "neon-tunnel": {
-    id: "neon-tunnel",
-    label: "Neon Tunnel",
+  "high-contrast": {
+    id: "high-contrast",
+    label: "High-Contrast",
     hotkey: "3",
     uppercase: true,
-    letterSpacing: "0.02em",
-    lineHeight: "1.04",
+    letterSpacing: "-0.03em",
+    lineHeight: "1.02",
     springOmega: 24,
-    diagonalAngleDeg: 0,
-    baseTunnelOpacity: 0.72,
-    moves: ["neon-drop", "neon-micro", "hero-sweep"],
+    moves: ["knockout-bars", "brick-bands", "swiss-push", "feathered-spotlight"],
   },
 };
+
+export function mapEnergyPresetToId(energyPreset: string): PresetId {
+  if (energyPreset === "editorial-stack") return "editorial-stack";
+  if (energyPreset === "neon-tunnel") return "high-contrast";
+  return "poster-block";
+}
 
 export function nextPreset(current: PresetId): PresetId {
   const idx = PRESET_ORDER.indexOf(current);

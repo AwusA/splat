@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createDebugHud } from "./scenes/bareSync";
 import { createControlPill, type OffsetScope } from "./scenes/controlPill";
 import { createKineticStage } from "./scenes/kineticStage";
+import { createSettingsSidebar } from "./ui/settingsSidebar";
 import {
   consumeBeat,
   getBands,
@@ -95,6 +96,10 @@ if (isOverlay) {
     dragFrame.style.display = event.payload ? "block" : "none";
   });
 
+  void listen<{ isBright: boolean; luma: number }>("overlay-backdrop-luminance", (event) => {
+    stage.setOverlayBackdropBright(event.payload.isBright);
+  });
+
   function tickOverlay(): void {
     try {
       const frame = getFrame();
@@ -112,33 +117,32 @@ if (isOverlay) {
   let overlayEnabled = false;
   let overlayLocked = true;
 
-  const debugHud = createDebugHud(root, {
-    onTogglePageWipe: () => {
-      const enabled = stage.togglePageWipe();
-      debugHud.setStatusNote(`wipe: ${enabled ? "on" : "off"}`);
-    },
-    onToggleNsfw: () => {
-      const enabled = stage.toggleNsfw();
-      debugHud.setStatusNote(`nsfw: ${enabled ? "on" : "off"}`);
-    },
-    onToggleZoom: () => {
-      const enabled = stage.toggleZoom();
-      debugHud.setStatusNote(`zoom: ${enabled ? "on" : "off"}`);
-    },
+  const debugHud = createDebugHud(root);
+
+  const setStatus = (note: string) => {
+    debugHud.setStatusNote(note);
+    settingsSidebar.setStatusNote(note);
+  };
+
+  const reloadSample = () => {
+    void invoke<string>("reload_sample_lrc")
+      .then((msg) => setStatus(msg))
+      .catch((err) => setStatus(`reload error: ${String(err)}`));
+  };
+
+  const settingsSidebar = createSettingsSidebar(root, {
     onToggleOverlay: () => {
       const target = !overlayEnabled;
       void invoke<boolean>("set_overlay_enabled", { enabled: target })
         .then((actual) => {
           overlayEnabled = actual;
-          debugHud.setOverlayEnabled(actual);
           if (!actual) {
             overlayLocked = true;
-            debugHud.setOverlayLocked(true);
           }
-          debugHud.setStatusNote(`overlay: ${actual ? "on" : "off"}`);
+          setStatus(`overlay: ${actual ? "on" : "off"}`);
         })
         .catch((err) => {
-          debugHud.setStatusNote(`overlay error: ${String(err)}`);
+          setStatus(`overlay error: ${String(err)}`);
         });
     },
     onToggleOverlayLock: () => {
@@ -147,23 +151,55 @@ if (isOverlay) {
       void invoke<boolean>("set_overlay_locked", { locked: targetLocked })
         .then((actualLocked) => {
           overlayLocked = actualLocked;
-          debugHud.setOverlayLocked(actualLocked);
-          debugHud.setStatusNote(actualLocked ? "overlay: locked" : "overlay: move mode");
+          setStatus(actualLocked ? "overlay: locked" : "overlay: move mode");
         })
         .catch((err) => {
-          debugHud.setStatusNote(`overlay lock error: ${String(err)}`);
+          setStatus(`overlay lock error: ${String(err)}`);
         });
     },
     onSnapOverlay: (preset) => {
       if (!overlayEnabled) return;
       void invoke("snap_overlay", { preset })
         .then(() => {
-          debugHud.setStatusNote(`overlay snap: ${preset}`);
+          setStatus(`overlay snap: ${preset}`);
         })
         .catch((err) => {
-          debugHud.setStatusNote(`snap error: ${String(err)}`);
+          setStatus(`snap error: ${String(err)}`);
         });
     },
+    onToggleNsfw: () => {
+      const enabled = stage.toggleNsfw();
+      setStatus(`nsfw: ${enabled ? "on" : "off"}`);
+    },
+    onToggleZoom: () => {
+      const enabled = stage.toggleZoom();
+      setStatus(`zoom: ${enabled ? "on" : "off"}`);
+    },
+    onTogglePageWipe: () => {
+      const enabled = stage.togglePageWipe();
+      setStatus(`wipe: ${enabled ? "on" : "off"}`);
+    },
+    onToggleInk: () => {
+      const enabled = stage.toggleInk();
+      setStatus(`ink blob: ${enabled ? "on" : "off"}`);
+    },
+    onToggleIcons: () => {
+      const enabled = stage.toggleIcons();
+      setStatus(`icons: ${enabled ? "on" : "off"}`);
+    },
+    onSelectPresetMode: (mode) => {
+      stage.setPresetMode(mode);
+      setStatus(`preset: ${mode}`);
+    },
+    onCycleFont: (step) => {
+      const next = stage.cycleFont(step);
+      setStatus(`font: ${next.label}`);
+    },
+    onToggleTelemetry: () => {
+      const visible = debugHud.toggle();
+      setStatus(`telemetry: ${visible ? "on" : "off"}`);
+    },
+    onReloadSample: reloadSample,
   });
 
   let lastKnownGlobalOffset = 0;
@@ -173,14 +209,14 @@ if (isOverlay) {
       void invoke<[number, number]>("nudge_global_offset", { deltaMs }).then(
         ([globalOffset, total]) => {
           lastKnownGlobalOffset = globalOffset;
-          debugHud.setStatusNote(
+          setStatus(
             `global ${globalOffset >= 0 ? "+" : ""}${globalOffset}ms (total ${total >= 0 ? "+" : ""}${total}ms)`
           );
         }
       );
     } else {
       void invoke<number>("nudge_offset", { deltaMs }).then(() => {
-        debugHud.setStatusNote("");
+        setStatus("");
       });
     }
   };
@@ -205,19 +241,19 @@ if (isOverlay) {
     onSetOffsetAbsolute: setOffsetAbsolute,
     onSelectPresetMode: (mode) => {
       stage.setPresetMode(mode);
-      debugHud.setStatusNote(`preset: ${mode}`);
+      setStatus(`preset: ${mode}`);
     },
     onToggleInk: () => {
       const enabled = stage.toggleInk();
-      debugHud.setStatusNote(`ink blob: ${enabled ? "on" : "off"}`);
+      setStatus(`ink blob: ${enabled ? "on" : "off"}`);
     },
     onToggleIcons: () => {
       const enabled = stage.toggleIcons();
-      debugHud.setStatusNote(`icons: ${enabled ? "on" : "off"}`);
+      setStatus(`icons: ${enabled ? "on" : "off"}`);
     },
     onCycleFont: (step) => {
       const next = stage.cycleFont(step);
-      debugHud.setStatusNote(`font: ${next.label}`);
+      setStatus(`font: ${next.label}`);
     },
     onToggleDebugHud: () => {
       debugHud.toggle();
@@ -225,24 +261,41 @@ if (isOverlay) {
   });
 
   window.addEventListener("keydown", (event) => {
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      return;
+    }
+
+    if (event.key === "Escape") {
+      if (settingsSidebar.isOpen()) {
+        settingsSidebar.setOpen(false);
+      }
+      return;
+    }
+    if (event.key === "s" || event.key === "S") {
+      settingsSidebar.toggle();
+      return;
+    }
+
     if (event.key === "1") {
       stage.setPreset("poster-block");
-      debugHud.setStatusNote("preset: Poster Block");
+      setStatus("preset: Poster Block");
     } else if (event.key === "2") {
       stage.setPreset("editorial-stack");
-      debugHud.setStatusNote("preset: Editorial Stack");
+      setStatus("preset: Editorial Stack");
     } else if (event.key === "3") {
       stage.setPreset("high-contrast");
-      debugHud.setStatusNote("preset: High-Contrast");
+      setStatus("preset: High-Contrast");
     } else if (event.key === "Tab") {
       event.preventDefault();
       const next = stage.cyclePreset();
-      debugHud.setStatusNote(`preset: ${next}`);
+      setStatus(`preset: ${next}`);
     } else if (event.key === "d" || event.key === "D") {
-      debugHud.toggle();
+      const visible = debugHud.toggle();
+      setStatus(`telemetry: ${visible ? "on" : "off"}`);
     } else if (event.key === "f" || event.key === "F") {
       const next = stage.cycleFont(event.shiftKey ? -1 : 1);
-      debugHud.setStatusNote(`font: ${next.label}`);
+      setStatus(`font: ${next.label}`);
     } else if (event.key === "o" || event.key === "O") {
       controlPill.toggle();
     } else if (event.key === "{" || (event.shiftKey && event.code === "BracketLeft")) {
@@ -254,9 +307,7 @@ if (isOverlay) {
     } else if (event.key === "]") {
       nudgeOffset("track", 50);
     } else if (event.key === "r" || event.key === "R") {
-      void invoke<string>("reload_sample_lrc")
-        .then((msg) => debugHud.setStatusNote(msg))
-        .catch((err) => debugHud.setStatusNote(`reload error: ${String(err)}`));
+      reloadSample();
     }
   });
 
@@ -268,16 +319,35 @@ if (isOverlay) {
       const beat = consumeBeat();
 
       stage.render(frame, bands, theme, beat);
+      const stageInfo = stage.getInfo();
+      const telemetryVisible = debugHud.isVisible();
+      const inkEnabled = stage.isInkEnabled();
+      const iconsEnabled = stage.isIconsEnabled();
+      const fontLabel = stage.getActiveFont().label;
+      const presetMode = stage.getPresetMode();
+
       controlPill.updateState(
         frame.offsetMs,
-        stage.getPresetMode(),
-        debugHud.isVisible(),
-        stage.isInkEnabled(),
-        stage.isIconsEnabled(),
-        stage.getActiveFont().label
+        presetMode,
+        telemetryVisible,
+        inkEnabled,
+        iconsEnabled,
+        fontLabel
       );
-      if (debugHud.isVisible()) {
-        debugHud.render(frame, bands, theme, beat, stage.getInfo());
+      settingsSidebar.updateState({
+        overlayEnabled,
+        overlayLocked,
+        nsfwEnabled: stageInfo.nsfwEnabled,
+        zoomEnabled: stageInfo.zoomEnabled,
+        pageWipeEnabled: stageInfo.pageWipeEnabled,
+        inkEnabled,
+        iconsEnabled,
+        presetMode,
+        fontLabel,
+        telemetryEnabled: telemetryVisible,
+      });
+      if (telemetryVisible) {
+        debugHud.render(frame, bands, theme, beat, stageInfo);
       }
     } catch (err) {
       console.error("[render] frame error:", err);

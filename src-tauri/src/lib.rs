@@ -4,6 +4,7 @@ mod clock;
 mod lrclib;
 mod lyrics;
 mod models;
+mod overlay_luma;
 mod palette;
 
 use std::path::PathBuf;
@@ -240,6 +241,7 @@ async fn set_overlay_enabled(
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.show();
         let _ = win.set_ignore_cursor_events(true);
+        overlay_luma::exclude_window_from_capture(&win);
         let _ = app.emit("overlay-move-mode", false);
         eprintln!("[overlay] showed existing overlay window");
         return Ok(true);
@@ -287,6 +289,7 @@ async fn set_overlay_enabled(
         eprintln!("[overlay] failed to enable click-through: {e}");
         format!("failed to enable click-through on overlay window: {e}")
     })?;
+    overlay_luma::exclude_window_from_capture(&win);
     let _ = app.emit("overlay-move-mode", false);
     eprintln!("[overlay] created transparent click-through overlay window");
     Ok(true)
@@ -714,6 +717,38 @@ pub fn run() {
 
                     let _ = handle.emit("sync-frame", &frame);
                     let _ = handle.emit("audio-bands", &current_bands);
+                }
+            });
+
+            // ~1.5 Hz overlay backdrop luminance sampler (skips capture when overlay is closed)
+            let handle_luma = app.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_millis(650));
+                let mut hysteresis = overlay_luma::LumaHysteresis::new();
+                loop {
+                    ticker.tick().await;
+                    let Some(win) = handle_luma.get_webview_window("overlay") else {
+                        hysteresis.reset();
+                        continue;
+                    };
+                    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+                        continue;
+                    };
+                    let (x, y, w, h) = (pos.x, pos.y, size.width as i32, size.height as i32);
+                    let luma_opt = tokio::task::spawn_blocking(move || {
+                        overlay_luma::sample_region_luminance(x, y, w, h)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if let Some(luma) = luma_opt {
+                        if let Some(is_bright) = hysteresis.update(luma) {
+                            let payload =
+                                overlay_luma::OverlayBackdropLuminance { is_bright, luma };
+                            let _ = handle_luma.emit("overlay-backdrop-luminance", payload);
+                        }
+                    }
                 }
             });
 

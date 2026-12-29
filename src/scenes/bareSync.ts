@@ -6,8 +6,6 @@ export interface DebugHud {
   isVisible(): boolean;
   toggle(): boolean;
   setStatusNote(note: string): void;
-  setOverlayEnabled(enabled: boolean): void;
-  setOverlayLocked(locked: boolean): void;
   render(
     frame: SyncFrame,
     bands: AudioBands,
@@ -17,20 +15,11 @@ export interface DebugHud {
   ): void;
 }
 
-export interface DebugHudCallbacks {
-  onTogglePageWipe?: () => void;
-  onToggleNsfw?: () => void;
-  onToggleZoom?: () => void;
-  onToggleOverlay?: () => void;
-  onToggleOverlayLock?: () => void;
-  onSnapOverlay?: (preset: "top" | "mid" | "bot") => void;
-}
-
 /**
- * Compact, translucent debug HUD overlay (hidden by default, toggled with `D`).
- * Preserves all Phase 0/1/2 metrics, FFT bars, beat indicator, and palette swatches.
+ * Compact, translucent live telemetry HUD overlay (hidden by default, toggled with `D` or Settings sidebar).
+ * User controls live in `src/ui/settingsSidebar.ts`.
  */
-export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks): DebugHud {
+export function createDebugHud(root: HTMLElement): DebugHud {
   const overlay = document.createElement("div");
   overlay.style.position = "fixed";
   overlay.style.inset = "0";
@@ -68,140 +57,7 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
   const headerOffsetEl = document.createElement("span");
   headerOffsetEl.style.color = "#cfcfcf";
 
-  const wipeBtn = document.createElement("button");
-  wipeBtn.type = "button";
-  wipeBtn.textContent = "wipe: OFF";
-  wipeBtn.style.pointerEvents = "auto";
-  wipeBtn.style.cursor = "pointer";
-  wipeBtn.style.fontFamily = "inherit";
-  wipeBtn.style.fontSize = "11px";
-  wipeBtn.style.padding = "2px 8px";
-  wipeBtn.style.borderRadius = "3px";
-  wipeBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
-  wipeBtn.style.background = "rgba(255, 255, 255, 0.06)";
-  wipeBtn.style.color = "#b8b8b8";
-  wipeBtn.title = "Toggle full-screen side-wipe transition vs smooth fade-in";
-  wipeBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    wipeBtn.blur();
-    callbacks?.onTogglePageWipe?.();
-  });
-
-  const nsfwBtn = document.createElement("button");
-  nsfwBtn.type = "button";
-  nsfwBtn.textContent = "nsfw: OFF";
-  nsfwBtn.style.pointerEvents = "auto";
-  nsfwBtn.style.cursor = "pointer";
-  nsfwBtn.style.fontFamily = "inherit";
-  nsfwBtn.style.fontSize = "11px";
-  nsfwBtn.style.padding = "2px 8px";
-  nsfwBtn.style.borderRadius = "3px";
-  nsfwBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
-  nsfwBtn.style.background = "rgba(255, 255, 255, 0.06)";
-  nsfwBtn.style.color = "#b8b8b8";
-  nsfwBtn.title = "Toggle redacted paper bar (OFF) vs aggressive crimson styling (ON)";
-  nsfwBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    nsfwBtn.blur();
-    callbacks?.onToggleNsfw?.();
-  });
-
-  const zoomBtn = document.createElement("button");
-  zoomBtn.type = "button";
-  zoomBtn.textContent = "zoom: ON";
-  zoomBtn.style.pointerEvents = "auto";
-  zoomBtn.style.cursor = "pointer";
-  zoomBtn.style.fontFamily = "inherit";
-  zoomBtn.style.fontSize = "11px";
-  zoomBtn.style.padding = "2px 8px";
-  zoomBtn.style.borderRadius = "3px";
-  zoomBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
-  zoomBtn.style.background = "rgba(255, 255, 255, 0.06)";
-  zoomBtn.style.color = "#b8b8b8";
-  zoomBtn.title = "Toggle word-focus camera zoom";
-  zoomBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    zoomBtn.blur();
-    callbacks?.onToggleZoom?.();
-  });
-
-  const overlayBtn = document.createElement("button");
-  overlayBtn.type = "button";
-  overlayBtn.textContent = "overlay: OFF";
-  overlayBtn.style.pointerEvents = "auto";
-  overlayBtn.style.cursor = "pointer";
-  overlayBtn.style.fontFamily = "inherit";
-  overlayBtn.style.fontSize = "11px";
-  overlayBtn.style.padding = "2px 8px";
-  overlayBtn.style.borderRadius = "3px";
-  overlayBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
-  overlayBtn.style.background = "rgba(255, 255, 255, 0.06)";
-  overlayBtn.style.color = "#b8b8b8";
-  overlayBtn.title = "Toggle transparent click-through desktop overlay window";
-  overlayBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    overlayBtn.blur();
-    callbacks?.onToggleOverlay?.();
-  });
-
-  const dragBtn = document.createElement("button");
-  dragBtn.type = "button";
-  dragBtn.textContent = "overlay drag: LOCKED";
-  dragBtn.style.pointerEvents = "auto";
-  dragBtn.style.cursor = "pointer";
-  dragBtn.style.fontFamily = "inherit";
-  dragBtn.style.fontSize = "11px";
-  dragBtn.style.padding = "2px 8px";
-  dragBtn.style.borderRadius = "3px";
-  dragBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
-  dragBtn.style.background = "rgba(255, 255, 255, 0.06)";
-  dragBtn.style.color = "#b8b8b8";
-  dragBtn.style.opacity = "0.45";
-  dragBtn.title = "Unlock overlay to drag it into position, then lock for click-through";
-  dragBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    dragBtn.blur();
-    callbacks?.onToggleOverlayLock?.();
-  });
-
-  const makeSnapBtn = (label: string, preset: "top" | "mid" | "bot") => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.style.pointerEvents = "auto";
-    b.style.cursor = "pointer";
-    b.style.fontFamily = "inherit";
-    b.style.fontSize = "10px";
-    b.style.padding = "2px 6px";
-    b.style.borderRadius = "3px";
-    b.style.border = "1px solid rgba(255, 255, 255, 0.2)";
-    b.style.background = "rgba(255, 255, 255, 0.05)";
-    b.style.color = "#b8b8b8";
-    b.style.opacity = "0.45";
-    b.title = `Snap overlay to ${preset}`;
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      b.blur();
-      callbacks?.onSnapOverlay?.(preset);
-    });
-    return b;
-  };
-  const snapTopBtn = makeSnapBtn("Top", "top");
-  const snapMidBtn = makeSnapBtn("Mid", "mid");
-  const snapBotBtn = makeSnapBtn("Bot", "bot");
-
-  headerRight.append(
-    statusNoteEl,
-    overlayBtn,
-    dragBtn,
-    snapTopBtn,
-    snapMidBtn,
-    snapBotBtn,
-    zoomBtn,
-    wipeBtn,
-    nsfwBtn,
-    headerOffsetEl
-  );
+  headerRight.append(statusNoteEl, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -359,7 +215,7 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
   const swAccent2 = makeSwatch("accent2");
 
   const legend = document.createElement("span");
-  legend.textContent = "1/2/3/Tab preset   D hud   [ / ] track ±50ms   Shift+[ / ] global ±50ms   R sample.lrc";
+  legend.textContent = "S settings   D telemetry   1/2/3/Tab preset   F font   [ / ] track ±50ms   Shift+[ / ] global ±50ms   R sample.lrc";
   legend.style.color = "#888";
   legend.style.fontSize = "11px";
   legend.style.whiteSpace = "nowrap";
@@ -371,7 +227,6 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
   root.appendChild(overlay);
 
   let visible = false;
-  let overlayEnabled = false;
   let pendingNote = "";
   let beatFlash = 0;
   let lastTime = performance.now();
@@ -396,24 +251,6 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     setStatusNote(note: string): void {
       pendingNote = note;
     },
-    setOverlayEnabled(enabled: boolean): void {
-      overlayEnabled = enabled;
-      overlayBtn.textContent = `overlay: ${enabled ? "ON" : "OFF"}`;
-      overlayBtn.style.color = enabled ? "#0b0b0b" : "#b8b8b8";
-      overlayBtn.style.background = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.06)";
-      overlayBtn.style.borderColor = enabled ? "#e5e5e5" : "rgba(255, 255, 255, 0.22)";
-      const op = enabled ? "1" : "0.45";
-      dragBtn.style.opacity = op;
-      snapTopBtn.style.opacity = op;
-      snapMidBtn.style.opacity = op;
-      snapBotBtn.style.opacity = op;
-    },
-    setOverlayLocked(locked: boolean): void {
-      dragBtn.textContent = `overlay drag: ${locked ? "LOCKED" : "MOVE"}`;
-      dragBtn.style.color = locked ? "#b8b8b8" : "#0b0b0b";
-      dragBtn.style.background = locked ? "rgba(255, 255, 255, 0.06)" : "#f9c74f";
-      dragBtn.style.borderColor = locked ? "rgba(255, 255, 255, 0.22)" : "#f9c74f";
-    },
     render(frame, bands, theme, beatTriggered, stageInfo): void {
       const now = performance.now();
       const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
@@ -434,47 +271,6 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
       const offsetFormatted = `${frame.offsetMs >= 0 ? "+" : ""}${Math.round(frame.offsetMs)}ms`;
       const headerOffsetText = `offset ${offsetFormatted}`;
       if (headerOffsetEl.textContent !== headerOffsetText) headerOffsetEl.textContent = headerOffsetText;
-
-      const wipeText = `wipe: ${stageInfo.pageWipeEnabled ? "ON" : "OFF"}`;
-      if (wipeBtn.textContent !== wipeText) {
-        wipeBtn.textContent = wipeText;
-        wipeBtn.style.color = stageInfo.pageWipeEnabled ? "#0b0b0b" : "#b8b8b8";
-        wipeBtn.style.background = stageInfo.pageWipeEnabled
-          ? theme.accent
-          : "rgba(255, 255, 255, 0.06)";
-        wipeBtn.style.borderColor = stageInfo.pageWipeEnabled
-          ? theme.accent
-          : "rgba(255, 255, 255, 0.22)";
-      }
-
-      const nsfwText = `nsfw: ${stageInfo.nsfwEnabled ? "ON" : "OFF"}`;
-      if (nsfwBtn.textContent !== nsfwText) {
-        nsfwBtn.textContent = nsfwText;
-        nsfwBtn.style.color = stageInfo.nsfwEnabled ? "#f4f1ea" : "#b8b8b8";
-        nsfwBtn.style.background = stageInfo.nsfwEnabled
-          ? "#8c2828"
-          : "rgba(255, 255, 255, 0.06)";
-        nsfwBtn.style.borderColor = stageInfo.nsfwEnabled
-          ? "#c95d5d"
-          : "rgba(255, 255, 255, 0.22)";
-      }
-
-      const zoomBtnText = `zoom: ${stageInfo.zoomEnabled ? "ON" : "OFF"}`;
-      if (zoomBtn.textContent !== zoomBtnText) {
-        zoomBtn.textContent = zoomBtnText;
-        zoomBtn.style.color = stageInfo.zoomEnabled ? "#0b0b0b" : "#b8b8b8";
-        zoomBtn.style.background = stageInfo.zoomEnabled
-          ? theme.accent
-          : "rgba(255, 255, 255, 0.06)";
-        zoomBtn.style.borderColor = stageInfo.zoomEnabled
-          ? theme.accent
-          : "rgba(255, 255, 255, 0.22)";
-      }
-
-      if (overlayEnabled) {
-        overlayBtn.style.background = theme.accent;
-        overlayBtn.style.borderColor = theme.accent;
-      }
 
       const playingText = String(frame.isPlaying);
       if (mPlaying.textContent !== playingText) mPlaying.textContent = playingText;

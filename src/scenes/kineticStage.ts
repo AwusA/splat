@@ -105,6 +105,7 @@ export interface KineticStage {
   isNsfwEnabled(): boolean;
   toggleZoom(): boolean;
   isZoomEnabled(): boolean;
+  setOverlayBackdropBright(isBright: boolean): void;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
@@ -755,6 +756,7 @@ export function createKineticStage(
   let pageWipeEnabled = loadPageWipeEnabled();
   let nsfwEnabled = loadNsfwEnabled();
   let zoomEnabled = loadZoomEnabled();
+  let overlayBackdropBright = false;
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
@@ -941,7 +943,8 @@ export function createKineticStage(
     exitT = 0,
     applyCamera = false
   ) => {
-    const { layout, bgHex, fgHex, accentHex, progress } = s;
+    const { layout, bgHex, accentHex, progress } = s;
+    const fgHex = isOverlay ? (overlayBackdropBright ? "#14161a" : "#f4f2ee") : s.fgHex;
 
     // Crisp full-bleed solid surface (or transparent clear in desktop overlay mode)
     if (isOverlay) {
@@ -972,11 +975,19 @@ export function createKineticStage(
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
     if (isOverlay) {
-      // Restrained dark drop shadow so cream lyrics stay readable over bright desktop windows
-      c.shadowColor = "rgba(0, 0, 0, 0.72)";
-      c.shadowBlur = 10;
-      c.shadowOffsetX = 0;
-      c.shadowOffsetY = 2;
+      if (overlayBackdropBright) {
+        // Subtle light halo so dark charcoal lyrics stay crisp over bright desktop windows
+        c.shadowColor = "rgba(255, 255, 255, 0.55)";
+        c.shadowBlur = 8;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 1;
+      } else {
+        // Restrained dark drop shadow so cream lyrics stay readable over dark/mixed windows
+        c.shadowColor = "rgba(0, 0, 0, 0.72)";
+        c.shadowBlur = 10;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 2;
+      }
     }
     if (
       applyCamera &&
@@ -1466,7 +1477,7 @@ export function createKineticStage(
     frame: SyncFrame,
     cardAlpha = 1
   ) => {
-    const fgHex = "#f4f2ee";
+    const fgHex = isOverlay && overlayBackdropBright ? "#14161a" : "#f4f2ee";
     const accentHex = scaleHexSaturation(
       presetId === "high-contrast" ? "#ffe600" : theme.accent,
       moodSnapshot.saturationScale
@@ -1520,7 +1531,12 @@ export function createKineticStage(
 
     // Crisp inverted artist bar anchored in negative space
     if (artist) {
-      const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
+      const artistInk =
+        isOverlay && overlayBackdropBright
+          ? "#f4f2ee"
+          : presetId === "editorial-stack"
+            ? "#111519"
+            : "#0e0e0e";
       const artistSize = Math.max(12, Math.min(22, width * 0.016));
       c.font = `800 ${artistSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
       setLetterSpacing(c, "0.18em");
@@ -1530,7 +1546,7 @@ export function createKineticStage(
       const ay = cy + titleSize * 0.52 + 28;
       c.fillStyle = fgHex;
       c.fillRect(width * 0.5 - aw * 0.5 - padX, ay - artistSize * 0.5 - padY, aw + padX * 2, artistSize + padY * 2);
-      c.fillStyle = bgHex;
+      c.fillStyle = artistInk;
       c.fillText(artist, width * 0.5, ay);
     }
 
@@ -1644,6 +1660,11 @@ export function createKineticStage(
     },
     isZoomEnabled(): boolean {
       return zoomEnabled;
+    },
+    setOverlayBackdropBright(isBright: boolean): void {
+      if (isOverlay) {
+        overlayBackdropBright = Boolean(isBright);
+      }
     },
     cycleFont(step: 1 | -1 = 1): DisplayFont {
       const next = nextDisplayFont(activeFont.id, step);

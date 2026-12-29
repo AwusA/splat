@@ -1,0 +1,548 @@
+import type { PresetMode } from "../styles/presets";
+
+export type OverlaySnapPreset = "top" | "mid" | "bot";
+
+export interface SettingsSidebarCallbacks {
+  onToggleOverlay(): void;
+  onToggleOverlayLock(): void;
+  onSnapOverlay(preset: OverlaySnapPreset): void;
+  onToggleNsfw(): void;
+  onToggleZoom(): void;
+  onTogglePageWipe(): void;
+  onToggleInk(): void;
+  onToggleIcons(): void;
+  onSelectPresetMode(mode: PresetMode): void;
+  onCycleFont(step: 1 | -1): void;
+  onToggleTelemetry(): void;
+  onReloadSample(): void;
+}
+
+export interface SettingsSidebarState {
+  overlayEnabled: boolean;
+  overlayLocked: boolean;
+  nsfwEnabled: boolean;
+  zoomEnabled: boolean;
+  pageWipeEnabled: boolean;
+  inkEnabled: boolean;
+  iconsEnabled: boolean;
+  presetMode: PresetMode;
+  fontLabel: string;
+  telemetryEnabled: boolean;
+}
+
+export interface SettingsSidebar {
+  isOpen(): boolean;
+  setOpen(open: boolean): void;
+  toggle(): boolean;
+  setStatusNote(note: string): void;
+  updateState(state: SettingsSidebarState): void;
+}
+
+const SIDEBAR_PRESET_OPTIONS: readonly { id: PresetMode; label: string }[] = [
+  { id: "auto", label: "Auto" },
+  { id: "poster-block", label: "Poster" },
+  { id: "editorial-stack", label: "Editorial" },
+  { id: "high-contrast", label: "Contrast" },
+];
+
+const CREAM = "#efe9dc";
+const CHARCOAL_PANEL = "rgba(14, 14, 16, 0.94)";
+const BORDER_SUBTLE = "rgba(239, 233, 220, 0.14)";
+const BORDER_STRONG = "rgba(239, 233, 220, 0.28)";
+const TEXT_MUTED = "rgba(239, 233, 220, 0.56)";
+const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+/**
+ * Collapsible right-edge editorial Settings sidebar for the main window.
+ * Never mounted inside the transparent overlay window.
+ */
+export function createSettingsSidebar(
+  root: HTMLElement,
+  cb: SettingsSidebarCallbacks
+): SettingsSidebar {
+  let open = false;
+  let lastNote = "";
+  let cachedKey = "";
+
+  // Minimal unobtrusive top-right corner trigger
+  const triggerBtn = document.createElement("button");
+  triggerBtn.type = "button";
+  triggerBtn.setAttribute("aria-label", "Toggle settings sidebar");
+  triggerBtn.setAttribute("aria-expanded", "false");
+  triggerBtn.textContent = "Settings";
+  triggerBtn.title = "Open settings sidebar (S)";
+  Object.assign(triggerBtn.style, {
+    position: "fixed",
+    top: "18px",
+    right: "20px",
+    zIndex: "75",
+    padding: "6px 12px",
+    borderRadius: "6px",
+    border: `1px solid ${BORDER_SUBTLE}`,
+    background: "rgba(14, 14, 16, 0.78)",
+    backdropFilter: "blur(10px)",
+    color: CREAM,
+    fontFamily: MONO_FONT,
+    fontSize: "11px",
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    cursor: "pointer",
+    opacity: "0.55",
+    transition: "opacity 180ms ease, background 180ms ease, border-color 180ms ease",
+  });
+  triggerBtn.addEventListener("pointerenter", () => {
+    triggerBtn.style.opacity = "1";
+    triggerBtn.style.borderColor = BORDER_STRONG;
+  });
+  triggerBtn.addEventListener("pointerleave", () => {
+    if (!open) {
+      triggerBtn.style.opacity = "0.55";
+      triggerBtn.style.borderColor = BORDER_SUBTLE;
+    }
+  });
+  triggerBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    triggerBtn.blur();
+    setOpen(!open);
+  });
+
+  // Right-edge collapsible panel
+  const panel = document.createElement("aside");
+  panel.setAttribute("aria-label", "Settings");
+  Object.assign(panel.style, {
+    position: "fixed",
+    top: "0",
+    right: "0",
+    bottom: "0",
+    width: "292px",
+    maxWidth: "88vw",
+    zIndex: "70",
+    display: "flex",
+    flexDirection: "column",
+    boxSizing: "border-box",
+    padding: "18px 18px 14px",
+    gap: "16px",
+    background: CHARCOAL_PANEL,
+    backdropFilter: "blur(14px)",
+    borderLeft: `1px solid ${BORDER_SUBTLE}`,
+    color: CREAM,
+    fontFamily: MONO_FONT,
+    fontSize: "11px",
+    boxShadow: "-12px 0 36px rgba(0, 0, 0, 0.45)",
+    transform: "translate3d(100%, 0, 0)",
+    opacity: "0",
+    pointerEvents: "none",
+    transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease",
+    overflowY: "auto",
+  });
+
+  // Prevent mouse clicks inside panel from leaking
+  panel.addEventListener("click", (e) => e.stopPropagation());
+
+  // Header
+  const header = document.createElement("div");
+  Object.assign(header.style, {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: "10px",
+    borderBottom: `1px solid ${BORDER_SUBTLE}`,
+  });
+
+  const title = document.createElement("span");
+  title.textContent = "SETTINGS";
+  Object.assign(title.style, {
+    fontSize: "12px",
+    fontWeight: "600",
+    letterSpacing: "0.14em",
+    color: CREAM,
+  });
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.textContent = "×";
+  closeBtn.title = "Close (S or Esc)";
+  closeBtn.setAttribute("aria-label", "Close settings");
+  Object.assign(closeBtn.style, {
+    width: "26px",
+    height: "26px",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: "5px",
+    border: `1px solid ${BORDER_SUBTLE}`,
+    background: "transparent",
+    color: CREAM,
+    fontFamily: MONO_FONT,
+    fontSize: "16px",
+    lineHeight: "1",
+    cursor: "pointer",
+  });
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeBtn.blur();
+    setOpen(false);
+  });
+
+  header.append(title, closeBtn);
+
+  const makeSection = (heading: string): HTMLElement => {
+    const sec = document.createElement("section");
+    Object.assign(sec.style, {
+      display: "flex",
+      flexDirection: "column",
+      gap: "8px",
+      paddingBottom: "14px",
+      borderBottom: `1px solid ${BORDER_SUBTLE}`,
+    });
+    const h = document.createElement("div");
+    h.textContent = heading;
+    Object.assign(h.style, {
+      fontSize: "10px",
+      letterSpacing: "0.14em",
+      textTransform: "uppercase",
+      color: TEXT_MUTED,
+      marginBottom: "2px",
+    });
+    sec.appendChild(h);
+    return sec;
+  };
+
+  const makeActionBtn = (label: string, onClick: () => void): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    Object.assign(btn.style, {
+      padding: "5px 10px",
+      borderRadius: "4px",
+      border: `1px solid ${BORDER_SUBTLE}`,
+      background: "rgba(239, 233, 220, 0.05)",
+      color: CREAM,
+      fontFamily: MONO_FONT,
+      fontSize: "11px",
+      letterSpacing: "0.04em",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      transition: "background 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease",
+    });
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      btn.blur();
+      onClick();
+    });
+    return btn;
+  };
+
+  const makeToggleRow = (
+    label: string,
+    onClick: () => void,
+    tooltip?: string
+  ): { row: HTMLDivElement; btn: HTMLButtonElement } => {
+    const row = document.createElement("div");
+    Object.assign(row.style, {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "10px",
+      minHeight: "28px",
+    });
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    lbl.style.color = "rgba(239, 233, 220, 0.88)";
+    const btn = makeActionBtn("OFF", onClick);
+    btn.style.minWidth = "72px";
+    btn.style.textAlign = "center";
+    if (tooltip) btn.title = tooltip;
+    row.append(lbl, btn);
+    return { row, btn };
+  };
+
+  const styleToggleBtn = (
+    btn: HTMLButtonElement,
+    active: boolean,
+    label: string,
+    activeBg = CREAM,
+    activeFg = "#121214",
+    activeBorder = CREAM
+  ) => {
+    btn.textContent = label;
+    btn.style.background = active ? activeBg : "rgba(239, 233, 220, 0.05)";
+    btn.style.color = active ? activeFg : "rgba(239, 233, 220, 0.72)";
+    btn.style.borderColor = active ? activeBorder : BORDER_SUBTLE;
+  };
+
+  // --- Section 1: Overlay Mode ---
+  const overlaySec = makeSection("Overlay Mode");
+  const overlayRow = makeToggleRow(
+    "Overlay",
+    cb.onToggleOverlay,
+    "Open or close the transparent click-through desktop overlay window"
+  );
+  const dragRow = makeToggleRow(
+    "Overlay Drag",
+    cb.onToggleOverlayLock,
+    "Unlock to drag the overlay into position, then lock for click-through"
+  );
+  dragRow.btn.style.minWidth = "78px";
+
+  const snapRow = document.createElement("div");
+  Object.assign(snapRow.style, {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "10px",
+    minHeight: "28px",
+  });
+  const snapLbl = document.createElement("span");
+  snapLbl.textContent = "Snap";
+  snapLbl.style.color = "rgba(239, 233, 220, 0.88)";
+
+  const snapGroup = document.createElement("div");
+  Object.assign(snapGroup.style, {
+    display: "flex",
+    gap: "4px",
+  });
+  const snapTopBtn = makeActionBtn("Top", () => cb.onSnapOverlay("top"));
+  const snapMidBtn = makeActionBtn("Mid", () => cb.onSnapOverlay("mid"));
+  const snapBotBtn = makeActionBtn("Bot", () => cb.onSnapOverlay("bot"));
+  for (const b of [snapTopBtn, snapMidBtn, snapBotBtn]) {
+    b.style.padding = "4px 9px";
+    b.style.fontSize = "10px";
+  }
+  snapGroup.append(snapTopBtn, snapMidBtn, snapBotBtn);
+  snapRow.append(snapLbl, snapGroup);
+  overlaySec.append(overlayRow.row, dragRow.row, snapRow);
+
+  // --- Section 2: Content & Display ---
+  const displaySec = makeSection("Content & Display");
+  const nsfwRow = makeToggleRow(
+    "NSFW Mode",
+    cb.onToggleNsfw,
+    "OFF: blurred with cardstock redaction strip. ON: desaturated crimson styling."
+  );
+  const zoomRow = makeToggleRow("Word Zoom", cb.onToggleZoom, "Subtle focal-word camera push-in");
+  const wipeRow = makeToggleRow(
+    "Page Wipe",
+    cb.onTogglePageWipe,
+    "Full-screen shutter wipe vs calm fade-in on line changes"
+  );
+  const inkRow = makeToggleRow("Ink Blob", cb.onToggleInk, "Audio-reactive liquid ink background");
+  const iconsRow = makeToggleRow("Paper Icons", cb.onToggleIcons, "Falling cardstock lyric icons");
+
+  // Preset selector
+  const presetWrap = document.createElement("div");
+  Object.assign(presetWrap.style, {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    marginTop: "2px",
+  });
+  const presetLbl = document.createElement("span");
+  presetLbl.textContent = "Preset";
+  presetLbl.style.color = "rgba(239, 233, 220, 0.88)";
+
+  const presetGrid = document.createElement("div");
+  Object.assign(presetGrid.style, {
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr",
+    gap: "4px",
+  });
+  const presetBtns = new Map<PresetMode, HTMLButtonElement>();
+  for (const opt of SIDEBAR_PRESET_OPTIONS) {
+    const b = makeActionBtn(opt.label, () => cb.onSelectPresetMode(opt.id));
+    b.style.padding = "5px 6px";
+    b.style.fontSize = "10px";
+    presetBtns.set(opt.id, b);
+    presetGrid.appendChild(b);
+  }
+  presetWrap.append(presetLbl, presetGrid);
+
+  // Display font cycle row
+  const fontWrap = document.createElement("div");
+  Object.assign(fontWrap.style, {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    marginTop: "2px",
+  });
+  const fontLbl = document.createElement("span");
+  fontLbl.textContent = "Display Font";
+  fontLbl.style.color = "rgba(239, 233, 220, 0.88)";
+
+  const fontCycle = document.createElement("div");
+  Object.assign(fontCycle.style, {
+    display: "grid",
+    gridTemplateColumns: "28px 1fr 28px",
+    gap: "4px",
+    alignItems: "center",
+  });
+  const fontPrevBtn = makeActionBtn("<", () => cb.onCycleFont(-1));
+  fontPrevBtn.style.padding = "4px 0";
+  fontPrevBtn.title = "Previous font";
+
+  const fontNameEl = document.createElement("span");
+  fontNameEl.textContent = "Default";
+  Object.assign(fontNameEl.style, {
+    textAlign: "center",
+    fontSize: "10px",
+    color: CREAM,
+    padding: "5px 6px",
+    borderRadius: "4px",
+    border: `1px solid ${BORDER_SUBTLE}`,
+    background: "rgba(239, 233, 220, 0.03)",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  });
+
+  const fontNextBtn = makeActionBtn(">", () => cb.onCycleFont(1));
+  fontNextBtn.style.padding = "4px 0";
+  fontNextBtn.title = "Next font (F)";
+
+  fontCycle.append(fontPrevBtn, fontNameEl, fontNextBtn);
+  fontWrap.append(fontLbl, fontCycle);
+
+  displaySec.append(
+    nsfwRow.row,
+    zoomRow.row,
+    wipeRow.row,
+    inkRow.row,
+    iconsRow.row,
+    presetWrap,
+    fontWrap
+  );
+
+  // --- Section 3: Developer / Telemetry ---
+  const devSec = makeSection("Developer / Telemetry");
+  devSec.style.borderBottom = "none";
+  const telemetryRow = makeToggleRow(
+    "Telemetry HUD",
+    cb.onToggleTelemetry,
+    "Show or hide live telemetry readout (D)"
+  );
+  const reloadBtn = makeActionBtn("Reload sample.lrc", cb.onReloadSample);
+  reloadBtn.title = "Reload test-assets/sample.lrc (R)";
+  reloadBtn.style.width = "100%";
+  reloadBtn.style.textAlign = "center";
+  reloadBtn.style.marginTop = "2px";
+
+  devSec.append(telemetryRow.row, reloadBtn);
+
+  // Subtle footer status readout & hotkey hint
+  const footer = document.createElement("div");
+  Object.assign(footer.style, {
+    marginTop: "auto",
+    paddingTop: "10px",
+    borderTop: `1px solid ${BORDER_SUBTLE}`,
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  });
+
+  const statusEl = document.createElement("div");
+  statusEl.textContent = "Ready";
+  Object.assign(statusEl.style, {
+    fontSize: "10px",
+    color: "rgba(239, 233, 220, 0.72)",
+    minHeight: "14px",
+    wordBreak: "break-word",
+  });
+
+  const hintEl = document.createElement("div");
+  hintEl.textContent = "S sidebar · D telemetry · Esc close";
+  Object.assign(hintEl.style, {
+    fontSize: "10px",
+    color: TEXT_MUTED,
+    letterSpacing: "0.02em",
+  });
+
+  footer.append(statusEl, hintEl);
+
+  panel.append(header, overlaySec, displaySec, devSec, footer);
+  root.append(panel, triggerBtn);
+
+  const setOpen = (next: boolean) => {
+    open = next;
+    triggerBtn.setAttribute("aria-expanded", String(open));
+    triggerBtn.style.display = open ? "none" : "inline-flex";
+    triggerBtn.style.opacity = open ? "1" : "0.55";
+    panel.style.transform = open ? "translate3d(0, 0, 0)" : "translate3d(100%, 0, 0)";
+    panel.style.opacity = open ? "1" : "0";
+    panel.style.pointerEvents = open ? "auto" : "none";
+  };
+
+  return {
+    isOpen(): boolean {
+      return open;
+    },
+    setOpen,
+    toggle(): boolean {
+      setOpen(!open);
+      return open;
+    },
+    setStatusNote(note: string): void {
+      if (note !== lastNote) {
+        lastNote = note;
+        statusEl.textContent = note || "Ready";
+      }
+    },
+    updateState(s: SettingsSidebarState): void {
+      const nextKey = [
+        s.overlayEnabled ? 1 : 0,
+        s.overlayLocked ? 1 : 0,
+        s.nsfwEnabled ? 1 : 0,
+        s.zoomEnabled ? 1 : 0,
+        s.pageWipeEnabled ? 1 : 0,
+        s.inkEnabled ? 1 : 0,
+        s.iconsEnabled ? 1 : 0,
+        s.presetMode,
+        s.fontLabel,
+        s.telemetryEnabled ? 1 : 0,
+      ].join("|");
+      if (nextKey === cachedKey) return;
+      cachedKey = nextKey;
+
+      styleToggleBtn(overlayRow.btn, s.overlayEnabled, s.overlayEnabled ? "ON" : "OFF");
+
+      const moveMode = s.overlayEnabled && !s.overlayLocked;
+      styleToggleBtn(
+        dragRow.btn,
+        moveMode,
+        moveMode ? "MOVE" : "LOCKED",
+        "#e0b861",
+        "#121214",
+        "#e0b861"
+      );
+      dragRow.btn.disabled = !s.overlayEnabled;
+      dragRow.btn.style.opacity = s.overlayEnabled ? "1" : "0.4";
+      dragRow.btn.style.cursor = s.overlayEnabled ? "pointer" : "not-allowed";
+
+      for (const b of [snapTopBtn, snapMidBtn, snapBotBtn]) {
+        b.disabled = !s.overlayEnabled;
+        b.style.opacity = s.overlayEnabled ? "1" : "0.4";
+        b.style.cursor = s.overlayEnabled ? "pointer" : "not-allowed";
+      }
+
+      styleToggleBtn(
+        nsfwRow.btn,
+        s.nsfwEnabled,
+        s.nsfwEnabled ? "ON" : "OFF",
+        "#8c3b3b",
+        "#f4f1ea",
+        "#b66b6b"
+      );
+      styleToggleBtn(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
+      styleToggleBtn(wipeRow.btn, s.pageWipeEnabled, s.pageWipeEnabled ? "ON" : "OFF");
+      styleToggleBtn(inkRow.btn, s.inkEnabled, s.inkEnabled ? "ON" : "OFF");
+      styleToggleBtn(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
+      styleToggleBtn(telemetryRow.btn, s.telemetryEnabled, s.telemetryEnabled ? "ON" : "OFF");
+
+      presetBtns.forEach((btn, id) => {
+        styleToggleBtn(btn, id === s.presetMode, btn.textContent || id);
+      });
+
+      fontNameEl.textContent = s.fontLabel;
+      fontNameEl.title = s.fontLabel;
+    },
+  };
+}

@@ -1,3 +1,8 @@
+import {
+  matchColorWord,
+  resolveColorWordTint,
+  type ColorWordSpec,
+} from "../engine/colorWords";
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import { PaperIconSystem } from "../engine/paperIcons";
@@ -85,6 +90,7 @@ interface WordMetric {
   text: string;
   xOffset: number;
   width: number;
+  colorSpec: ColorWordSpec | null;
 }
 
 interface RowMetric {
@@ -93,6 +99,7 @@ interface RowMetric {
   charStart: number;
   charEnd: number;
   words: WordMetric[];
+  hasColorWord: boolean;
 }
 
 interface FullFrameLayout {
@@ -333,7 +340,6 @@ function buildFullFrameLayout(
   const fontCss = `${font.weight} ${fontSize.toFixed(1)}px ${font.fontStack}`;
   ctx.font = fontCss;
   setLetterSpacing(ctx, font.letterSpacing);
-  const spaceW = ctx.measureText(" ").width;
 
   const rows: RowMetric[] = [];
   let charCursor = 0;
@@ -342,11 +348,17 @@ function buildFullFrameLayout(
     const rw = ctx.measureText(r).width;
     const wList = r.split(/\s+/);
     const wordMetrics: WordMetric[] = [];
-    let wx = 0;
+    let searchIdx = 0;
+    let hasColorWord = false;
     for (const wt of wList) {
+      const idxInRow = r.indexOf(wt, searchIdx);
+      const prefix = idxInRow > 0 ? r.slice(0, idxInRow) : "";
+      const xOffset = prefix ? ctx.measureText(prefix).width : 0;
       const ww = ctx.measureText(wt).width;
-      wordMetrics.push({ text: wt, xOffset: wx, width: ww });
-      wx += ww + spaceW;
+      const colorSpec = matchColorWord(wt);
+      if (colorSpec) hasColorWord = true;
+      wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec });
+      searchIdx = (idxInRow >= 0 ? idxInRow : searchIdx) + wt.length;
     }
     const rLen = Math.max(1, r.length);
     rows.push({
@@ -355,6 +367,7 @@ function buildFullFrameLayout(
       charStart: charCursor,
       charEnd: charCursor + rLen,
       words: wordMetrics,
+      hasColorWord,
     });
     charCursor += rLen;
   }
@@ -652,12 +665,59 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         ? hexToRgba(fgHex, 0.72)
         : moodAccent;
 
+    const drawSweptRow = (
+      row: RowMetric,
+      rowLeft: number,
+      drawY: number,
+      localP: number
+    ) => {
+      const baseStyle = makeRowSweepGradient(
+        c,
+        rowLeft,
+        row.width,
+        localP,
+        fgHex,
+        leadingTint,
+        dimHex
+      );
+      if (!row.hasColorWord) {
+        c.textAlign = "left";
+        c.fillStyle = baseStyle;
+        c.fillText(row.text, rowLeft, drawY);
+        return;
+      }
+
+      // Render word-by-word sharing the exact row sweep bounds so colour words
+      // stay dimmed when unlit and softly light up into their tint as swept.
+      c.textAlign = "left";
+      for (const wm of row.words) {
+        if (wm.colorSpec) {
+          const tintedFg = resolveColorWordTint(
+            wm.colorSpec,
+            fgHex,
+            moodSnapshot.saturationScale
+          );
+          c.fillStyle = makeRowSweepGradient(
+            c,
+            rowLeft,
+            row.width,
+            localP,
+            tintedFg,
+            leadingTint,
+            dimHex
+          );
+        } else {
+          c.fillStyle = baseStyle;
+        }
+        c.fillText(wm.text, rowLeft + wm.xOffset, drawY);
+      }
+    };
+
     if (s.move === "staggered-cascade") {
       // Clean Staggered Cascade: zero margin bars, zero progress bars.
       // Feathered sweep is the sole progress indicator.
       const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
       const rowCount = layout.rows.length;
-      c.textAlign = "left";
 
       layout.rows.forEach((row, idx) => {
         const rowLeft = computeCascadeRowLeft(idx, rowCount, row.width, width);
@@ -679,8 +739,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
         c.clip();
 
-        c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
-        c.fillText(row.text, rowLeft, rowCenterY + riseY + sinkY);
+        drawSweptRow(row, rowLeft, rowCenterY + riseY + sinkY, localP);
         c.restore();
       });
 
@@ -691,7 +750,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     // Centered massive stacked poster (Layout A: poster-knockout, Layout C: inverted-impact)
     const centerX = width * 0.5;
     const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
-    c.textAlign = "center";
 
     layout.rows.forEach((row, idx) => {
       const rowTop = topY + idx * layout.lineHeightPx;
@@ -715,8 +773,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.clip();
 
       const rowLeft = centerX - row.width * 0.5;
-      c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
-      c.fillText(row.text, centerX, drawY);
+      drawSweptRow(row, rowLeft, drawY, localP);
       c.restore();
     });
     c.restore();

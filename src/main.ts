@@ -28,6 +28,10 @@ const debugHud = createDebugHud(root, {
     const enabled = stage.togglePageWipe();
     debugHud.setStatusNote(`wipe: ${enabled ? "on" : "off"}`);
   },
+  onToggleNsfw: () => {
+    const enabled = stage.toggleNsfw();
+    debugHud.setStatusNote(`nsfw: ${enabled ? "on" : "off"}`);
+  },
 });
 
 let lastKnownGlobalOffset = 0;

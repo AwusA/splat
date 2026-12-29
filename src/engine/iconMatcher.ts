@@ -1,4 +1,5 @@
 import iconIndexUrl from "../generated/icon-index.json?url";
+import { isNsfwWord } from "./nsfwWords";
 
 /**
  * High-coverage filled-only vector icon matcher backed by:
@@ -459,6 +460,7 @@ function categoryForId(id: IconId): string {
 function scoreWord(
   rawWord: string
 ): { icon: IconId; stem: string; category: string; score: number } | null {
+  if (isNsfwWord(rawWord)) return null;
   const w = cleanWord(rawWord);
   if (w.length < 3) return null;
   if (STOP_WORDS.has(w)) return null;

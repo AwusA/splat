@@ -9,7 +9,13 @@ import {
 } from "../engine/directionWords";
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
-import { PaperIconSystem } from "../engine/paperIcons";
+import {
+  buildTornBarPolygon,
+  isNsfwWord,
+  nsfwSeed,
+  nsfwTiltRad,
+} from "../engine/nsfwWords";
+import { getCardstockPattern, isDarkHex, PaperIconSystem } from "../engine/paperIcons";
 import { scoreWordSentiment } from "../engine/sentiment";
 import {
   advanceWordEffect,
@@ -73,6 +79,7 @@ export interface KineticStageInfo {
   zoomWord: string;
   zoomScale: number;
   pageWipeEnabled: boolean;
+  nsfwEnabled: boolean;
   driftDirection: DriftDirection;
   driftPhrase: string;
   driftStatus: "none" | "armed" | "active";
@@ -92,6 +99,8 @@ export interface KineticStage {
   isIconsEnabled(): boolean;
   togglePageWipe(): boolean;
   isPageWipeEnabled(): boolean;
+  toggleNsfw(): boolean;
+  isNsfwEnabled(): boolean;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
@@ -106,6 +115,7 @@ interface WordMetric {
   xOffset: number;
   width: number;
   colorSpec: ColorWordSpec | null;
+  isNsfw: boolean;
 }
 
 type TrailingPunctKind = "question" | "exclamation" | "ellipsis";
@@ -130,6 +140,7 @@ interface RowMetric {
   charEnd: number;
   words: WordMetric[];
   hasColorWord: boolean;
+  hasNsfwWord: boolean;
   trailingPunct: TrailingPunctMetric | null;
 }
 
@@ -154,6 +165,7 @@ interface SceneSnapshot {
   barInk: string;
   progress: number;
   enteredAtSec: number;
+  playAgeSec: number;
   rowParity: number;
   driftDir: DriftDirection;
   driftPhrase: string;
@@ -178,6 +190,7 @@ const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
 const LINE_FADE_IN_SEC = 0.28;
 const PAGE_WIPE_STORAGE_KEY = "lyrics.pageWipeEnabled";
+const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
 const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
@@ -272,6 +285,22 @@ function loadPageWipeEnabled(): boolean {
 function savePageWipeEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(PAGE_WIPE_STORAGE_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadNsfwEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(NSFW_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveNsfwEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(NSFW_STORAGE_KEY, String(enabled));
   } catch {
     // ignore storage errors
   }
@@ -409,6 +438,7 @@ function buildFullFrameLayout(
     const wordMetrics: WordMetric[] = [];
     let searchIdx = 0;
     let hasColorWord = false;
+    let hasNsfwWord = false;
     let trailingPunct: TrailingPunctMetric | null = null;
     for (let wi = 0; wi < wList.length; wi++) {
       const wt = wList[wi];
@@ -418,7 +448,9 @@ function buildFullFrameLayout(
       const ww = ctx.measureText(wt).width;
       const colorSpec = matchColorWord(wt);
       if (colorSpec) hasColorWord = true;
-      wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec });
+      const nsfw = isNsfwWord(wt);
+      if (nsfw) hasNsfwWord = true;
+      wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec, isNsfw: nsfw });
 
       // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row
       if (isLastRow && wi === wList.length - 1) {
@@ -485,6 +517,7 @@ function buildFullFrameLayout(
       charEnd: charCursor + rLen,
       words: wordMetrics,
       hasColorWord,
+      hasNsfwWord,
       trailingPunct,
     });
     charCursor += rLen;
@@ -622,6 +655,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let inkEnabled = true;
   let iconsEnabled = true;
   let pageWipeEnabled = loadPageWipeEnabled();
+  let nsfwEnabled = loadNsfwEnabled();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
@@ -763,6 +797,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       barInk,
       progress: initialProgress,
       enteredAtSec: nowSec,
+      playAgeSec: 0,
       rowParity: lineCounter,
       driftDir: driftMatch ? driftMatch.direction : "none",
       driftPhrase: driftMatch ? driftMatch.phrase : "",
@@ -991,6 +1026,110 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.restore();
     };
 
+    const drawNsfwWord = (
+      wm: WordMetric,
+      rowLeft: number,
+      rowWidth: number,
+      drawY: number,
+      localP: number,
+      wi: number
+    ) => {
+      const baseDrawX = rowLeft + wm.xOffset;
+      const sweepHeadX = rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+      const wordSweepP = Math.max(0, Math.min(1, (sweepHeadX - baseDrawX) / Math.max(1, wm.width)));
+      const useDarkStrip = isDarkHex(fgHex);
+      const seed = nsfwSeed(s.rowParity, wi);
+
+      if (!nsfwEnabled) {
+        // Default OFF: instant 7px blur + sweep-synced torn cardstock redacted bar
+        c.save();
+        if ("filter" in c) c.filter = "blur(7px)";
+        c.fillStyle = makeRowSweepGradient(c, rowLeft, rowWidth, localP, fgHex, leadingTint, dimHex);
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+
+        if (wordSweepP > 0.005) {
+          const poly = buildTornBarPolygon(wm.width, layout.fontSize * 0.88, seed);
+          const clipW = (wm.width + 20) * wordSweepP;
+          c.save();
+          c.beginPath();
+          c.rect(baseDrawX - 10, drawY - layout.fontSize * 0.72, clipW, layout.fontSize * 1.44);
+          c.clip();
+
+          c.translate(baseDrawX, drawY);
+          c.beginPath();
+          poly.forEach(([px, py], idx) => {
+            if (idx === 0) c.moveTo(px, py);
+            else c.lineTo(px, py);
+          });
+          c.closePath();
+
+          // Hard offset shadow so torn strip feels physically layered on top
+          c.shadowColor = useDarkStrip ? "rgba(0, 0, 0, 0.28)" : "rgba(0, 0, 0, 0.45)";
+          c.shadowOffsetX = 3;
+          c.shadowOffsetY = 4;
+          c.shadowBlur = 2;
+
+          const pat = getCardstockPattern(c, useDarkStrip);
+          if (pat) {
+            if (typeof pat.setTransform === "function" && typeof DOMMatrix !== "undefined") {
+              pat.setTransform(new DOMMatrix().translate((seed & 127), ((seed >>> 8) & 127)));
+            }
+            c.fillStyle = pat;
+          } else {
+            c.fillStyle = useDarkStrip ? "#161618" : "#efe9dc";
+          }
+          c.fill();
+
+          // Soft contrast reinforcement so cream stays crisp on dark & charcoal stays dark on light
+          c.shadowColor = "transparent";
+          c.shadowBlur = 0;
+          c.shadowOffsetX = 0;
+          c.shadowOffsetY = 0;
+          c.fillStyle = useDarkStrip ? "rgba(22, 22, 24, 0.32)" : "rgba(239, 233, 220, 0.22)";
+          c.fill();
+          c.restore();
+        }
+        return;
+      }
+
+      // ON: muted crimson red + seeded tilt + fast throb & micro-shake when swept
+      const crimsonHex = useDarkStrip ? "#8c2828" : "#c95d5d";
+      const crimsonStyle = makeRowSweepGradient(
+        c,
+        rowLeft,
+        rowWidth,
+        localP,
+        crimsonHex,
+        crimsonHex,
+        dimHex
+      );
+      const tilt = nsfwTiltRad(s.rowParity, wi);
+      const cx = baseDrawX + wm.width * 0.5;
+      let scale = 1.0;
+      let jx = 0;
+      let jy = 0;
+      let jRot = 0;
+      if (wordSweepP > 0.02) {
+        const t = s.playAgeSec;
+        // Fast ~3.0 Hz aggressive throb (faster than calm heartbeat effect)
+        scale = 1.0 + Math.abs(Math.sin(t * Math.PI * 3.0)) * 0.055;
+        // Slight contained micro-shake
+        jx = Math.sin(t * 47.3 + seed) * 1.4;
+        jy = Math.cos(t * 53.7 + seed * 0.5) * 1.1;
+        jRot = Math.sin(t * 39.1 + seed) * 0.012;
+      }
+
+      c.save();
+      c.translate(cx + jx, drawY + jy);
+      c.rotate(tilt + jRot);
+      c.scale(scale, scale);
+      c.translate(-cx, -drawY);
+      c.fillStyle = crimsonStyle;
+      c.fillText(wm.text, baseDrawX, drawY);
+      c.restore();
+    };
+
     const drawSweptRow = (
       row: RowMetric,
       rowIdx: number,
@@ -1008,7 +1147,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         dimHex
       );
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
-      if (!row.hasColorWord && !row.trailingPunct && !rowHasFx) {
+      if (!row.hasColorWord && !row.hasNsfwWord && !row.trailingPunct && !rowHasFx) {
         c.textAlign = "left";
         c.fillStyle = baseStyle;
         c.fillText(row.text, rowLeft, drawY);
@@ -1016,7 +1155,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       // Render word-by-word sharing the exact row sweep bounds so colour words,
-      // word effects, and trailing punctuation stay seamlessly aligned with the sweep.
+      // NSFW bars/crimson, word effects, and trailing punctuation stay aligned.
       c.textAlign = "left";
       const tp = row.trailingPunct;
       for (let wi = 0; wi < row.words.length; wi++) {
@@ -1036,7 +1175,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         if (tp && wi === tp.wordIdx) {
           if (tp.stem) {
             const stemMetric: WordMetric = { ...wm, text: tp.stem, width: tp.punctOffset - wm.xOffset };
-            drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle);
+            if (stemMetric.isNsfw) {
+              drawNsfwWord(stemMetric, rowLeft, row.width, drawY, localP, wi);
+            } else {
+              drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle);
+            }
           }
 
           if (tp.kind === "ellipsis") {
@@ -1096,6 +1239,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             c.fillStyle = baseStyle;
             c.fillText(tp.suffix, rowLeft + tp.suffixOffset, drawY);
           }
+        } else if (wm.isNsfw) {
+          drawNsfwWord(wm, rowLeft, row.width, drawY, localP, wi);
         } else {
           drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle);
         }
@@ -1124,7 +1269,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-        const clipPad = row.trailingPunct || rowHasFx ? 26 : 8;
+        const clipPad = row.trailingPunct || rowHasFx || row.hasNsfwWord ? 28 : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -1160,7 +1305,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const drawY = rowCenterY + riseY + sinkY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-      const clipPad = row.trailingPunct || rowHasFx ? 26 : 8;
+      const clipPad = row.trailingPunct || rowHasFx || row.hasNsfwWord ? 28 : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -1340,6 +1485,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     isPageWipeEnabled(): boolean {
       return pageWipeEnabled;
     },
+    toggleNsfw(): boolean {
+      nsfwEnabled = !nsfwEnabled;
+      saveNsfwEnabled(nsfwEnabled);
+      return nsfwEnabled;
+    },
+    isNsfwEnabled(): boolean {
+      return nsfwEnabled;
+    },
     cycleFont(step: 1 | -1 = 1): DisplayFont {
       const next = nextDisplayFont(activeFont.id, step);
       activeFont = next;
@@ -1398,6 +1551,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         zoomWord: camScale > 1.002 ? (focalTarget ? focalTarget.word : lastZoomWord) : "",
         zoomScale: camScale,
         pageWipeEnabled,
+        nsfwEnabled,
         driftDirection: activeScene ? activeScene.driftDir : "none",
         driftPhrase: activeScene ? activeScene.driftPhrase : "",
         driftStatus:
@@ -1647,6 +1801,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
           currentGapStage = "hold";
+          if (frame.isPlaying) activeScene.playAgeSec += dt;
           advanceSceneDrift(activeScene);
           advanceTrailingPunct(activeScene);
           stepSceneWordFx(activeScene);
@@ -1843,6 +1998,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           activeScene.progress = smoothedProgress;
         }
 
+        if (frame.isPlaying) activeScene.playAgeSec += dt;
         advanceSceneDrift(activeScene);
         advanceTrailingPunct(activeScene);
         stepSceneWordFx(activeScene);

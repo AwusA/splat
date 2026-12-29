@@ -17,6 +17,7 @@ export interface DebugHud {
 
 export interface DebugHudCallbacks {
   onTogglePageWipe?: () => void;
+  onToggleNsfw?: () => void;
 }
 
 /**
@@ -78,7 +79,26 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
     callbacks?.onTogglePageWipe?.();
   });
 
-  headerRight.append(statusNoteEl, wipeBtn, headerOffsetEl);
+  const nsfwBtn = document.createElement("button");
+  nsfwBtn.type = "button";
+  nsfwBtn.textContent = "nsfw: OFF";
+  nsfwBtn.style.pointerEvents = "auto";
+  nsfwBtn.style.cursor = "pointer";
+  nsfwBtn.style.fontFamily = "inherit";
+  nsfwBtn.style.fontSize = "11px";
+  nsfwBtn.style.padding = "2px 8px";
+  nsfwBtn.style.borderRadius = "3px";
+  nsfwBtn.style.border = "1px solid rgba(255, 255, 255, 0.22)";
+  nsfwBtn.style.background = "rgba(255, 255, 255, 0.06)";
+  nsfwBtn.style.color = "#b8b8b8";
+  nsfwBtn.title = "Toggle redacted paper bar (OFF) vs aggressive crimson styling (ON)";
+  nsfwBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    nsfwBtn.blur();
+    callbacks?.onToggleNsfw?.();
+  });
+
+  headerRight.append(statusNoteEl, wipeBtn, nsfwBtn, headerOffsetEl);
   header.append(trackTitleEl, headerRight);
 
   const footer = document.createElement("div");
@@ -302,6 +322,18 @@ export function createDebugHud(root: HTMLElement, callbacks?: DebugHudCallbacks)
           : "rgba(255, 255, 255, 0.06)";
         wipeBtn.style.borderColor = stageInfo.pageWipeEnabled
           ? theme.accent
+          : "rgba(255, 255, 255, 0.22)";
+      }
+
+      const nsfwText = `nsfw: ${stageInfo.nsfwEnabled ? "ON" : "OFF"}`;
+      if (nsfwBtn.textContent !== nsfwText) {
+        nsfwBtn.textContent = nsfwText;
+        nsfwBtn.style.color = stageInfo.nsfwEnabled ? "#f4f1ea" : "#b8b8b8";
+        nsfwBtn.style.background = stageInfo.nsfwEnabled
+          ? "#8c2828"
+          : "rgba(255, 255, 255, 0.06)";
+        nsfwBtn.style.borderColor = stageInfo.nsfwEnabled
+          ? "#c95d5d"
           : "rgba(255, 255, 255, 0.22)";
       }
 

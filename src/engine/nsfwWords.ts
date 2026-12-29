@@ -107,11 +107,11 @@ export function nsfwTiltRad(lineIdx: number, wordIdx: number): number {
 
 /**
  * Generates a deterministic torn-paper cutout bar polygon centered vertically at y=0,
- * spanning approximately [-7 .. width + 7] x [-height/2 .. +height/2].
+ * generously padded around the blurred word so it covers cleanly with room to spare.
  */
 export function buildTornBarPolygon(
   width: number,
-  height: number,
+  fontSize: number,
   seed: number
 ): [number, number][] {
   let s = seed >>> 0;
@@ -120,38 +120,70 @@ export function buildTornBarPolygon(
     return s / 0xffffffff;
   };
 
-  const padX = 7;
-  const halfH = height * 0.46;
+  const padX = Math.max(16, fontSize * 0.2);
+  const halfH = fontSize * 0.6;
   const xL = -padX;
   const xR = width + padX;
-  const segsX = Math.max(5, Math.min(12, Math.round(width / 24)));
+  const segsX = Math.max(6, Math.min(14, Math.round((xR - xL) / 22)));
   const pts: [number, number][] = [];
 
   // Top torn edge (left -> right)
   for (let i = 0; i <= segsX; i++) {
     const t = i / segsX;
     const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 6.5;
+    const jag = (rand() - 0.5) * 7.5;
     pts.push([x, -halfH + jag]);
   }
 
   // Right jagged torn end (top -> bottom)
-  pts.push([xR + 2 + rand() * 3.5, -halfH * 0.35]);
-  pts.push([xR - 2.5 + rand() * 3, halfH * 0.08]);
-  pts.push([xR + 1.5 + rand() * 4, halfH * 0.45]);
+  pts.push([xR + 2.5 + rand() * 4, -halfH * 0.35]);
+  pts.push([xR - 3 + rand() * 3.5, halfH * 0.08]);
+  pts.push([xR + 2 + rand() * 4.5, halfH * 0.45]);
 
   // Bottom torn edge (right -> left)
   for (let i = segsX; i >= 0; i--) {
     const t = i / segsX;
     const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 6.5;
+    const jag = (rand() - 0.5) * 7.5;
     pts.push([x, halfH + jag]);
   }
 
   // Left jagged torn end (bottom -> top)
-  pts.push([xL - 1.5 - rand() * 4, halfH * 0.4]);
-  pts.push([xL + 2 - rand() * 3, -halfH * 0.05]);
-  pts.push([xL - 2 - rand() * 3.5, -halfH * 0.42]);
+  pts.push([xL - 2 - rand() * 4.5, halfH * 0.4]);
+  pts.push([xL + 2.5 - rand() * 3.5, -halfH * 0.05]);
+  pts.push([xL - 2.5 - rand() * 4, -halfH * 0.42]);
 
   return pts;
+}
+
+/**
+ * Deforms a torn paper strip polygon so the unpressed right edge curls upward
+ * and foreshortens slightly while being smoothed onto the page (`0 <= peelP < 1`).
+ * Once `peelP >= 0.999`, returns the original flat polygon untouched.
+ */
+export function deformTornBarForPeel(
+  poly: readonly [number, number][],
+  width: number,
+  fontSize: number,
+  peelP: number
+): [number, number][] {
+  if (peelP >= 0.999) {
+    return poly as [number, number][];
+  }
+  const p = Math.max(0, Math.min(1, peelP));
+  const padX = Math.max(16, fontSize * 0.2);
+  const xL = -padX;
+  const xR = width + padX;
+  const span = Math.max(1, xR - xL);
+  const pressX = xL + span * p;
+  const liftFactor = 1 - p;
+
+  return poly.map(([px, py]) => {
+    if (px <= pressX) return [px, py];
+    const excess = (px - pressX) / span; // 0 .. ~1
+    // Gentle outward flare + upward curl like a sticker still peeling off
+    const flareX = pressX + (px - pressX) * (0.72 + 0.28 * p) + Math.pow(excess, 1.1) * liftFactor * fontSize * 0.14;
+    const curlY = py - Math.pow(excess, 1.45) * liftFactor * fontSize * 0.42;
+    return [flareX, curlY];
+  });
 }

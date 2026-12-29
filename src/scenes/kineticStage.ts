@@ -11,6 +11,7 @@ import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import {
   buildTornBarPolygon,
+  deformTornBarForPeel,
   isNsfwWord,
   nsfwSeed,
   nsfwTiltRad,
@@ -119,6 +120,7 @@ interface WordMetric {
   width: number;
   colorSpec: ColorWordSpec | null;
   isNsfw: boolean;
+  isParen: boolean;
 }
 
 type TrailingPunctKind = "question" | "exclamation" | "ellipsis";
@@ -144,6 +146,7 @@ interface RowMetric {
   words: WordMetric[];
   hasColorWord: boolean;
   hasNsfwWord: boolean;
+  hasParenWord: boolean;
   trailingPunct: TrailingPunctMetric | null;
 }
 
@@ -154,6 +157,7 @@ interface FullFrameLayout {
   totalHeight: number;
   totalChars: number;
   fontCss: string;
+  parenFontCss: string;
   letterSpacingCss: string;
   punctTriggerProgress: number | null;
 }
@@ -215,6 +219,16 @@ const ELLIPSIS_DOT_STEP_SEC = 0.14;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
+
+const NSFW_PEEL_SEC = 0.78;
+const PAREN_SCALE = 0.5;
+const PAREN_ALPHA = 0.33;
+
+function easeInOutCubic(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
+}
 
 function easeInOutExpo(t: number): number {
   if (t <= 0) return 0;
@@ -421,6 +435,7 @@ function buildFullFrameLayout(
       totalHeight: 0,
       totalChars: 1,
       fontCss: `${font.weight} 64px ${font.fontStack}`,
+      parenFontCss: `${font.weight} 32px ${font.fontStack}`,
       letterSpacingCss: font.letterSpacing,
       punctTriggerProgress: null,
     };
@@ -428,14 +443,30 @@ function buildFullFrameLayout(
 
   const rowStrings = splitIntoRhythmicRows(words);
 
-  // Measure at reference size 100px then scale up/down to fill ~82% width.
+  // Measure at reference size 100px (accounting for 50% size parenthetical ad-libs)
   const refSize = 100;
-  ctx.font = `${font.weight} ${refSize}px ${font.fontStack}`;
+  const refMainCss = `${font.weight} ${refSize}px ${font.fontStack}`;
+  const refParenCss = `${font.weight} ${(refSize * PAREN_SCALE).toFixed(1)}px ${font.fontStack}`;
+  ctx.font = refMainCss;
   setLetterSpacing(ctx, font.letterSpacing);
+  const refSpaceW = ctx.measureText(" ").width;
 
+  let refParenDepth = 0;
   let maxRefW = 1;
   for (const r of rowStrings) {
-    maxRefW = Math.max(maxRefW, ctx.measureText(r).width);
+    const tokens = r.split(/\s+/).filter(Boolean);
+    let rw = 0;
+    for (let ti = 0; ti < tokens.length; ti++) {
+      const tok = tokens[ti];
+      const opens = (tok.match(/\(/g) || []).length;
+      const closes = (tok.match(/\)/g) || []).length;
+      const isP = refParenDepth > 0 || opens > 0 || closes > 0;
+      refParenDepth = Math.max(0, refParenDepth + opens - closes);
+      ctx.font = isP ? refParenCss : refMainCss;
+      rw += ctx.measureText(tok).width;
+      if (ti < tokens.length - 1) rw += refSpaceW * (isP ? 0.78 : 1.0);
+    }
+    maxRefW = Math.max(maxRefW, rw);
   }
 
   const widthScale = targetWidth / maxRefW;
@@ -443,37 +474,63 @@ function buildFullFrameLayout(
   const fontSize = Math.max(36, Math.min(260, Math.min(refSize * widthScale, heightCapSize)));
 
   const fontCss = `${font.weight} ${fontSize.toFixed(1)}px ${font.fontStack}`;
+  const parenFontCss = `${font.weight} ${(fontSize * PAREN_SCALE).toFixed(1)}px ${font.fontStack}`;
   ctx.font = fontCss;
   setLetterSpacing(ctx, font.letterSpacing);
   ctx.textBaseline = "middle";
+  const mainSpaceW = ctx.measureText(" ").width;
 
   const rows: RowMetric[] = [];
   let charCursor = 0;
+  let parenDepth = 0;
 
   for (let rIdx = 0; rIdx < rowStrings.length; rIdx++) {
     const r = rowStrings[rIdx];
     const isLastRow = rIdx === rowStrings.length - 1;
-    const rw = ctx.measureText(r).width;
-    const wList = r.split(/\s+/);
+    const wList = r.split(/\s+/).filter(Boolean);
+    const wordFlags: boolean[] = [];
+    let hasParenWord = false;
+    for (const wt of wList) {
+      const opens = (wt.match(/\(/g) || []).length;
+      const closes = (wt.match(/\)/g) || []).length;
+      const isP = parenDepth > 0 || opens > 0 || closes > 0;
+      if (isP) hasParenWord = true;
+      wordFlags.push(isP);
+      parenDepth = Math.max(0, parenDepth + opens - closes);
+    }
+
+    const wholeRowW = hasParenWord ? 0 : ctx.measureText(r).width;
     const wordMetrics: WordMetric[] = [];
     let searchIdx = 0;
+    let mixedCursorX = 0;
     let hasColorWord = false;
     let hasNsfwWord = false;
     let trailingPunct: TrailingPunctMetric | null = null;
     for (let wi = 0; wi < wList.length; wi++) {
       const wt = wList[wi];
+      const isParen = wordFlags[wi];
       const idxInRow = r.indexOf(wt, searchIdx);
       const prefix = idxInRow > 0 ? r.slice(0, idxInRow) : "";
-      const xOffset = prefix ? ctx.measureText(prefix).width : 0;
-      const ww = ctx.measureText(wt).width;
-      const colorSpec = matchColorWord(wt);
-      if (colorSpec) hasColorWord = true;
-      const nsfw = isNsfwWord(wt);
-      if (nsfw) hasNsfwWord = true;
-      wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec, isNsfw: nsfw });
 
-      // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row
-      if (isLastRow && wi === wList.length - 1) {
+      ctx.font = isParen ? parenFontCss : fontCss;
+      const ww = ctx.measureText(wt).width;
+      const xOffset = hasParenWord
+        ? mixedCursorX
+        : prefix
+          ? ctx.measureText(prefix).width
+          : 0;
+      if (hasParenWord) {
+        mixedCursorX += ww + (wi < wList.length - 1 ? mainSpaceW * (isParen ? 0.78 : 1.0) : 0);
+      }
+
+      const colorSpec = isParen ? null : matchColorWord(wt);
+      if (colorSpec) hasColorWord = true;
+      const nsfw = isParen ? false : isNsfwWord(wt);
+      if (nsfw) hasNsfwWord = true;
+      wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec, isNsfw: nsfw, isParen });
+
+      // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row (skip inside ad-libs)
+      if (!isParen && isLastRow && wi === wList.length - 1) {
         let kind: TrailingPunctKind | null = null;
         let stem = "";
         let punctText = "";
@@ -494,22 +551,21 @@ function buildFullFrameLayout(
         }
 
         if (kind) {
-          const pPrefix = idxInRow >= 0 ? r.slice(0, idxInRow) + stem : prefix + stem;
-          const punctOffset = pPrefix ? ctx.measureText(pPrefix).width : 0;
+          ctx.font = fontCss;
+          const punctOffset = xOffset + (stem ? ctx.measureText(stem).width : 0);
           const pMetrics = ctx.measureText(punctText);
           const punctWidth = pMetrics.width;
           const bottomOffset =
             pMetrics.actualBoundingBoxDescent > 0
               ? pMetrics.actualBoundingBoxDescent
               : fontSize * 0.34;
-          const suffixPrefix = pPrefix + punctText;
-          const suffixOffset = suffix ? ctx.measureText(suffixPrefix).width : punctOffset + punctWidth;
+          const suffixOffset = punctOffset + punctWidth;
           const dotOffsets: number[] = [];
           if (kind === "ellipsis") {
             const count = punctText === "…" ? 1 : punctText.length;
             for (let di = 0; di < count; di++) {
-              const dPre = pPrefix + punctText.slice(0, di);
-              dotOffsets.push(dPre ? ctx.measureText(dPre).width : 0);
+              const dPre = punctText.slice(0, di);
+              dotOffsets.push(punctOffset + (dPre ? ctx.measureText(dPre).width : 0));
             }
           }
           trailingPunct = {
@@ -529,6 +585,8 @@ function buildFullFrameLayout(
 
       searchIdx = (idxInRow >= 0 ? idxInRow : searchIdx) + wt.length;
     }
+    ctx.font = fontCss;
+    const rw = hasParenWord ? Math.max(1, mixedCursorX) : wholeRowW;
     const rLen = Math.max(1, r.length);
     rows.push({
       text: r,
@@ -538,6 +596,7 @@ function buildFullFrameLayout(
       words: wordMetrics,
       hasColorWord,
       hasNsfwWord,
+      hasParenWord,
       trailingPunct,
     });
     charCursor += rLen;
@@ -598,6 +657,7 @@ function buildFullFrameLayout(
     totalHeight: rows.length * lineHeightPx,
     totalChars,
     fontCss,
+    parenFontCss,
     letterSpacingCss: font.letterSpacing,
     punctTriggerProgress,
   };
@@ -1062,22 +1122,29 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const seed = nsfwSeed(s.rowParity, wi);
 
       if (!nsfwEnabled) {
-        // Default OFF: instant 7px blur + sweep-synced torn cardstock redacted bar
+        // Default OFF: instant 7px blur + verse-start slower sticker peel-down cardstock bar
         c.save();
         if ("filter" in c) c.filter = "blur(7px)";
         c.fillStyle = makeRowSweepGradient(c, rowLeft, rowWidth, localP, fgHex, leadingTint, dimHex);
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
 
-        if (wordSweepP > 0.005) {
-          const poly = buildTornBarPolygon(wm.width, layout.fontSize * 0.88, seed);
-          const clipW = (wm.width + 20) * wordSweepP;
+        const peelP = easeInOutCubic(Math.min(1, s.playAgeSec / NSFW_PEEL_SEC));
+        if (peelP > 0.005) {
+          const basePoly = buildTornBarPolygon(wm.width, layout.fontSize, seed);
+          const poly = deformTornBarForPeel(basePoly, wm.width, layout.fontSize, peelP);
+          const padX = Math.max(16, layout.fontSize * 0.2);
+          const xL = -padX - 8;
+          const xR = wm.width + padX + 10;
+          const liftAmt = 1 - peelP;
+          const clipEndX = xL + (xR - xL) * Math.min(1, peelP + 0.14 * liftAmt);
+
           c.save();
+          c.translate(baseDrawX, drawY);
           c.beginPath();
-          c.rect(baseDrawX - 10, drawY - layout.fontSize * 0.72, clipW, layout.fontSize * 1.44);
+          c.rect(xL, -layout.fontSize * 1.15, Math.max(0, clipEndX - xL), layout.fontSize * 2.1);
           c.clip();
 
-          c.translate(baseDrawX, drawY);
           c.beginPath();
           poly.forEach(([px, py], idx) => {
             if (idx === 0) c.moveTo(px, py);
@@ -1085,11 +1152,12 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           });
           c.closePath();
 
-          // Hard offset shadow so torn strip feels physically layered on top
-          c.shadowColor = useDarkStrip ? "rgba(0, 0, 0, 0.28)" : "rgba(0, 0, 0, 0.45)";
-          c.shadowOffsetX = 3;
-          c.shadowOffsetY = 4;
-          c.shadowBlur = 2;
+          // Softer wider lifted shadow while curling that tightens into a crisp hard offset shadow
+          const shBase = useDarkStrip ? 0.26 : 0.44;
+          c.shadowColor = `rgba(0, 0, 0, ${(shBase - liftAmt * 0.08).toFixed(3)})`;
+          c.shadowOffsetX = 3 + liftAmt * 6;
+          c.shadowOffsetY = 4 + liftAmt * 10;
+          c.shadowBlur = 2 + liftAmt * 12;
 
           const pat = getCardstockPattern(c, useDarkStrip);
           if (pat) {
@@ -1102,20 +1170,35 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           }
           c.fill();
 
-          // Soft contrast reinforcement so cream stays crisp on dark & charcoal stays dark on light
+          // Contrast reinforcement so cream stays crisp on dark & charcoal stays dark on light
           c.shadowColor = "transparent";
           c.shadowBlur = 0;
           c.shadowOffsetX = 0;
           c.shadowOffsetY = 0;
-          c.fillStyle = useDarkStrip ? "rgba(22, 22, 24, 0.32)" : "rgba(239, 233, 220, 0.22)";
+          c.fillStyle = useDarkStrip ? "rgba(22, 22, 24, 0.34)" : "rgba(239, 233, 220, 0.24)";
           c.fill();
+
+          // Subtle crease sheen right along the smoothing line while sticker curls down
+          if (peelP > 0.05 && peelP < 0.96) {
+            const pressX = -padX + (wm.width + padX * 2) * peelP;
+            c.save();
+            c.clip();
+            const sheenGrad = c.createLinearGradient(pressX - 10, 0, pressX + 26, 0);
+            sheenGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+            sheenGrad.addColorStop(0.35, useDarkStrip ? "rgba(200, 206, 220, 0.22)" : "rgba(255, 253, 246, 0.42)");
+            sheenGrad.addColorStop(1, "rgba(0, 0, 0, 0.14)");
+            c.fillStyle = sheenGrad;
+            c.fillRect(pressX - 10, -layout.fontSize, 36, layout.fontSize * 2);
+            c.restore();
+          }
+
           c.restore();
         }
         return;
       }
 
-      // ON: muted crimson red + seeded tilt + fast throb & micro-shake when swept
-      const crimsonHex = useDarkStrip ? "#8c2828" : "#c95d5d";
+      // ON: calmer desaturated crimson red + seeded tilt + smooth throb (no shake)
+      const crimsonHex = useDarkStrip ? "#7a3c3c" : "#b67272";
       const crimsonStyle = makeRowSweepGradient(
         c,
         rowLeft,
@@ -1127,23 +1210,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       );
       const tilt = nsfwTiltRad(s.rowParity, wi);
       const cx = baseDrawX + wm.width * 0.5;
-      let scale = 1.0;
-      let jx = 0;
-      let jy = 0;
-      let jRot = 0;
-      if (wordSweepP > 0.02) {
-        const t = s.playAgeSec;
-        // Fast ~3.0 Hz aggressive throb (faster than calm heartbeat effect)
-        scale = 1.0 + Math.abs(Math.sin(t * Math.PI * 3.0)) * 0.055;
-        // Slight contained micro-shake
-        jx = Math.sin(t * 47.3 + seed) * 1.4;
-        jy = Math.cos(t * 53.7 + seed * 0.5) * 1.1;
-        jRot = Math.sin(t * 39.1 + seed) * 0.012;
-      }
+      const scale =
+        wordSweepP > 0.02
+          ? 1.0 + Math.abs(Math.sin(s.playAgeSec * Math.PI * 3.0)) * 0.055
+          : 1.0;
 
       c.save();
-      c.translate(cx + jx, drawY + jy);
-      c.rotate(tilt + jRot);
+      c.translate(cx, drawY);
+      c.rotate(tilt);
       c.scale(scale, scale);
       c.translate(-cx, -drawY);
       c.fillStyle = crimsonStyle;
@@ -1168,7 +1242,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         dimHex
       );
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
-      if (!row.hasColorWord && !row.hasNsfwWord && !row.trailingPunct && !rowHasFx) {
+      if (!row.hasColorWord && !row.hasNsfwWord && !row.hasParenWord && !row.trailingPunct && !rowHasFx) {
         c.textAlign = "left";
         c.fillStyle = baseStyle;
         c.fillText(row.text, rowLeft, drawY);
@@ -1176,11 +1250,20 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       // Render word-by-word sharing the exact row sweep bounds so colour words,
-      // NSFW bars/crimson, word effects, and trailing punctuation stay aligned.
+      // parenthetical ad-libs (50% dim, un-swept), NSFW bars/crimson, word effects,
+      // and trailing punctuation stay aligned.
       c.textAlign = "left";
       const tp = row.trailingPunct;
       for (let wi = 0; wi < row.words.length; wi++) {
         const wm = row.words[wi];
+        if (wm.isParen) {
+          c.save();
+          c.font = layout.parenFontCss;
+          c.fillStyle = hexToRgba(fgHex, PAREN_ALPHA);
+          c.fillText(wm.text, rowLeft + wm.xOffset, drawY);
+          c.restore();
+          continue;
+        }
         const wordStyle = wm.colorSpec
           ? makeRowSweepGradient(
               c,
@@ -1290,7 +1373,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-        const clipPad = row.trailingPunct || rowHasFx || row.hasNsfwWord ? 28 : 8;
+        const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -1326,7 +1409,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const drawY = rowCenterY + riseY + sinkY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-      const clipPad = row.trailingPunct || rowHasFx || row.hasNsfwWord ? 28 : 8;
+      const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);

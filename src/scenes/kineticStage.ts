@@ -12,6 +12,12 @@ import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import { PaperIconSystem } from "../engine/paperIcons";
 import { scoreWordSentiment } from "../engine/sentiment";
 import {
+  advanceWordEffect,
+  drawWordEffectCrumbs,
+  matchLineWordEffect,
+  type WordEffectState,
+} from "../engine/wordEffects";
+import {
   getSavedDisplayFont,
   loadDisplayFont,
   nextDisplayFont,
@@ -70,6 +76,8 @@ export interface KineticStageInfo {
   driftDirection: DriftDirection;
   driftPhrase: string;
   driftStatus: "none" | "armed" | "active";
+  fxName: string;
+  fxWord: string;
 }
 
 export interface KineticStage {
@@ -100,15 +108,19 @@ interface WordMetric {
   colorSpec: ColorWordSpec | null;
 }
 
-interface TrailingQuestionMetric {
+type TrailingPunctKind = "question" | "exclamation" | "ellipsis";
+
+interface TrailingPunctMetric {
+  kind: TrailingPunctKind;
   wordIdx: number;
   stem: string;
-  qText: string;
-  qOffset: number;
-  qWidth: number;
-  qBottomOffset: number;
+  punctText: string;
+  punctOffset: number;
+  punctWidth: number;
+  bottomOffset: number;
   suffix: string;
   suffixOffset: number;
+  dotOffsets: number[];
 }
 
 interface RowMetric {
@@ -118,7 +130,7 @@ interface RowMetric {
   charEnd: number;
   words: WordMetric[];
   hasColorWord: boolean;
-  trailingQ: TrailingQuestionMetric | null;
+  trailingPunct: TrailingPunctMetric | null;
 }
 
 interface FullFrameLayout {
@@ -129,7 +141,7 @@ interface FullFrameLayout {
   totalChars: number;
   fontCss: string;
   letterSpacingCss: string;
-  qTriggerProgress: number | null;
+  punctTriggerProgress: number | null;
 }
 
 interface SceneSnapshot {
@@ -149,11 +161,14 @@ interface SceneSnapshot {
   driftTriggered: boolean;
   driftAgeSec: number;
   driftDist: number;
-  qTriggerProgress: number | null;
-  qPhase: "idle" | "windup" | "snap" | "done";
-  qWindupSec: number;
-  qAngleRad: number;
-  qAngVel: number;
+  punctTriggerProgress: number | null;
+  punctPhase: "idle" | "windup" | "snap" | "done";
+  punctWindupSec: number;
+  punctVal: number;
+  punctVel: number;
+  ellipsisAgeSec: number;
+  ellipsisTriggered: boolean;
+  wordFx: WordEffectState | null;
 }
 
 const DISPLAY_FONT_STACK =
@@ -179,6 +194,7 @@ const Q_MAX_ANGLE_RAD = 0.35; // ~20 deg clockwise stretch
 const Q_WINDUP_SEC = 0.42;
 const Q_SPRING_OMEGA = 26.0;
 const Q_SPRING_ZETA = 0.26;
+const ELLIPSIS_DOT_STEP_SEC = 0.14;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -357,7 +373,7 @@ function buildFullFrameLayout(
       totalChars: 1,
       fontCss: `${font.weight} 64px ${font.fontStack}`,
       letterSpacingCss: font.letterSpacing,
-      qTriggerProgress: null,
+      punctTriggerProgress: null,
     };
   }
 
@@ -393,7 +409,7 @@ function buildFullFrameLayout(
     const wordMetrics: WordMetric[] = [];
     let searchIdx = 0;
     let hasColorWord = false;
-    let trailingQ: TrailingQuestionMetric | null = null;
+    let trailingPunct: TrailingPunctMetric | null = null;
     for (let wi = 0; wi < wList.length; wi++) {
       const wt = wList[wi];
       const idxInRow = r.indexOf(wt, searchIdx);
@@ -404,30 +420,57 @@ function buildFullFrameLayout(
       if (colorSpec) hasColorWord = true;
       wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec });
 
-      // Detect trailing question mark(s) on the final word of the final row
+      // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row
       if (isLastRow && wi === wList.length - 1) {
+        let kind: TrailingPunctKind | null = null;
+        let stem = "";
+        let punctText = "";
+        let suffix = "";
+
+        const em = /^(.*?)(\.{3}|…)(["”'’)\]]*)$/.exec(wt);
         const qm = /^(.*?)(\?+)(["”'’)\]]*)$/.exec(wt);
-        if (qm) {
-          const [, stem, qText, suffix] = qm;
-          const qPrefix = idxInRow >= 0 ? r.slice(0, idxInRow) + stem : prefix + stem;
-          const qOffset = qPrefix ? ctx.measureText(qPrefix).width : 0;
-          const qMetrics = ctx.measureText(qText);
-          const qWidth = qMetrics.width;
-          const qBottomOffset =
-            qMetrics.actualBoundingBoxDescent > 0
-              ? qMetrics.actualBoundingBoxDescent
+        const xm = /^(.*?)(!+)(["”'’)\]]*)$/.exec(wt);
+        if (em) {
+          kind = "ellipsis";
+          [, stem, punctText, suffix] = em;
+        } else if (qm) {
+          kind = "question";
+          [, stem, punctText, suffix] = qm;
+        } else if (xm) {
+          kind = "exclamation";
+          [, stem, punctText, suffix] = xm;
+        }
+
+        if (kind) {
+          const pPrefix = idxInRow >= 0 ? r.slice(0, idxInRow) + stem : prefix + stem;
+          const punctOffset = pPrefix ? ctx.measureText(pPrefix).width : 0;
+          const pMetrics = ctx.measureText(punctText);
+          const punctWidth = pMetrics.width;
+          const bottomOffset =
+            pMetrics.actualBoundingBoxDescent > 0
+              ? pMetrics.actualBoundingBoxDescent
               : fontSize * 0.34;
-          const suffixPrefix = qPrefix + qText;
-          const suffixOffset = suffix ? ctx.measureText(suffixPrefix).width : qOffset + qWidth;
-          trailingQ = {
+          const suffixPrefix = pPrefix + punctText;
+          const suffixOffset = suffix ? ctx.measureText(suffixPrefix).width : punctOffset + punctWidth;
+          const dotOffsets: number[] = [];
+          if (kind === "ellipsis") {
+            const count = punctText === "…" ? 1 : punctText.length;
+            for (let di = 0; di < count; di++) {
+              const dPre = pPrefix + punctText.slice(0, di);
+              dotOffsets.push(dPre ? ctx.measureText(dPre).width : 0);
+            }
+          }
+          trailingPunct = {
+            kind,
             wordIdx: wi,
             stem,
-            qText,
-            qOffset,
-            qWidth,
-            qBottomOffset,
+            punctText,
+            punctOffset,
+            punctWidth,
+            bottomOffset,
             suffix,
             suffixOffset,
+            dotOffsets,
           };
         }
       }
@@ -442,46 +485,54 @@ function buildFullFrameLayout(
       charEnd: charCursor + rLen,
       words: wordMetrics,
       hasColorWord,
-      trailingQ,
+      trailingPunct,
     });
     charCursor += rLen;
   }
 
   const totalChars = Math.max(1, charCursor);
-  let qTriggerProgress: number | null = null;
+  let punctTriggerProgress: number | null = null;
   if (rows.length > 0) {
     const lastRow = rows[rows.length - 1];
-    if (lastRow.trailingQ) {
-      const tq = lastRow.trailingQ;
+    if (lastRow.trailingPunct) {
+      const tp = lastRow.trailingPunct;
       const rStart = lastRow.charStart / totalChars;
       const rEnd = lastRow.charEnd / totalChars;
       const rSpan = Math.max(1e-4, rEnd - rStart);
       const safeRowW = Math.max(1, lastRow.width);
 
-      // Fire when sweep reaches the start of the word immediately preceding `?`.
-      let triggerRow = lastRow;
-      let triggerX = lastRow.words[tq.wordIdx]?.xOffset ?? 0;
-      if (!tq.stem) {
-        if (tq.wordIdx > 0) {
-          triggerX = lastRow.words[tq.wordIdx - 1].xOffset;
-        } else if (rows.length > 1) {
-          triggerRow = rows[rows.length - 2];
-          triggerX = triggerRow.words[triggerRow.words.length - 1]?.xOffset ?? 0;
-        }
-      }
-      if (triggerRow !== lastRow) {
-        const prStart = triggerRow.charStart / totalChars;
-        const prEnd = triggerRow.charEnd / totalChars;
-        const prSpan = Math.max(1e-4, prEnd - prStart);
-        qTriggerProgress = Math.max(
+      if (tp.kind === "ellipsis") {
+        // Reveal dots sequentially after the last word finishes sweeping.
+        punctTriggerProgress = Math.max(
           0,
-          Math.min(0.96, prStart + prSpan * Math.max(0, Math.min(1, triggerX / Math.max(1, triggerRow.width))))
+          Math.min(0.84, rStart + rSpan * Math.max(0, Math.min(1, tp.punctOffset / safeRowW)))
         );
       } else {
-        qTriggerProgress = Math.max(
-          0,
-          Math.min(0.96, rStart + rSpan * Math.max(0, Math.min(1, triggerX / safeRowW)))
-        );
+        // Question / Exclamation fire when sweep reaches the start of the word before the mark.
+        let triggerRow = lastRow;
+        let triggerX = lastRow.words[tp.wordIdx]?.xOffset ?? 0;
+        if (!tp.stem) {
+          if (tp.wordIdx > 0) {
+            triggerX = lastRow.words[tp.wordIdx - 1].xOffset;
+          } else if (rows.length > 1) {
+            triggerRow = rows[rows.length - 2];
+            triggerX = triggerRow.words[triggerRow.words.length - 1]?.xOffset ?? 0;
+          }
+        }
+        if (triggerRow !== lastRow) {
+          const prStart = triggerRow.charStart / totalChars;
+          const prEnd = triggerRow.charEnd / totalChars;
+          const prSpan = Math.max(1e-4, prEnd - prStart);
+          punctTriggerProgress = Math.max(
+            0,
+            Math.min(0.96, prStart + prSpan * Math.max(0, Math.min(1, triggerX / Math.max(1, triggerRow.width))))
+          );
+        } else {
+          punctTriggerProgress = Math.max(
+            0,
+            Math.min(0.96, rStart + rSpan * Math.max(0, Math.min(1, triggerX / safeRowW)))
+          );
+        }
       }
     }
   }
@@ -495,7 +546,7 @@ function buildFullFrameLayout(
     totalChars,
     fontCss,
     letterSpacingCss: font.letterSpacing,
-    qTriggerProgress,
+    punctTriggerProgress,
   };
 }
 
@@ -719,11 +770,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       driftTriggered: false,
       driftAgeSec: 0,
       driftDist: 0,
-      qTriggerProgress: layout.qTriggerProgress,
-      qPhase: "idle",
-      qWindupSec: 0,
-      qAngleRad: 0,
-      qAngVel: 0,
+      punctTriggerProgress: layout.punctTriggerProgress,
+      punctPhase: "idle",
+      punctWindupSec: 0,
+      punctVal: 0,
+      punctVel: 0,
+      ellipsisAgeSec: 0,
+      ellipsisTriggered: false,
+      wordFx: matchLineWordEffect(layout.rows, layout.totalChars),
     };
   };
 
@@ -782,6 +836,12 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.scale(holdScale, holdScale);
       c.translate(-width * 0.5, -height * 0.5);
     }
+    if (s.wordFx && Math.abs(s.wordFx.verseLift) > 0.0004) {
+      const vs = 1 + s.wordFx.verseLift;
+      c.translate(width * 0.5, height * 0.5);
+      c.scale(vs, vs);
+      c.translate(-width * 0.5, -height * 0.5);
+    }
     if (s.driftDir !== "none" && s.driftDist > 0.05) {
       const swayT = Math.min(1, s.driftAgeSec / DRIFT_EASE_IN_SEC);
       const sway = Math.sin(s.driftAgeSec * DRIFT_SWAY_FREQ_RAD) * DRIFT_SWAY_AMP_PX * swayT;
@@ -813,8 +873,127 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         ? hexToRgba(fgHex, 0.72)
         : moodAccent;
 
+    const drawWordWithFx = (
+      row: RowMetric,
+      rowIdx: number,
+      wi: number,
+      wm: WordMetric,
+      rowLeft: number,
+      drawY: number,
+      wordStyle: string | CanvasGradient
+    ) => {
+      const fx = s.wordFx;
+      const isFxWord = fx !== null && fx.rowIdx === rowIdx && fx.wordIdx === wi;
+      const baseDrawX = rowLeft + wm.xOffset;
+
+      if (!isFxWord || !fx || !fx.triggered) {
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        return;
+      }
+
+      // Position-aware double-exposure echo peel
+      if (fx.kind === "echo" && fx.echoAlpha > 0.005) {
+        let ex = 0;
+        let ey = 0;
+        if (fx.echoDir === "left") ex = -fx.echoOffsetPx;
+        else if (fx.echoDir === "right") ex = fx.echoOffsetPx;
+        else if (fx.echoDir === "up") ey = -fx.echoOffsetPx;
+        else ey = fx.echoOffsetPx;
+        c.save();
+        c.globalAlpha *= fx.echoAlpha;
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX + ex, drawY + ey);
+        c.restore();
+      }
+
+      // Snap-split with opposing tilt & seam gap
+      if (fx.kind === "snap-split") {
+        const midX = baseDrawX + wm.width * 0.5;
+        const padY = layout.fontSize * 0.85;
+        // Left half
+        c.save();
+        c.translate(midX - fx.splitOffsetPx, drawY);
+        c.rotate(-fx.splitAngleRad);
+        c.translate(-midX, -drawY);
+        c.beginPath();
+        c.rect(baseDrawX - 18, drawY - padY, wm.width * 0.5 + 18, padY * 2);
+        c.clip();
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        // Right half
+        c.save();
+        c.translate(midX + fx.splitOffsetPx, drawY);
+        c.rotate(fx.splitAngleRad);
+        c.translate(-midX, -drawY);
+        c.beginPath();
+        c.rect(midX, drawY - padY, wm.width * 0.5 + 18, padY * 2);
+        c.clip();
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      // Springy per-character letter-spacing breathe (clamped to neighbors & viewport)
+      if (
+        (fx.kind === "spacing-expand" || fx.kind === "spacing-tighten") &&
+        Math.abs(fx.spacingOffsetPx) > 0.04 &&
+        wm.text.length > 1
+      ) {
+        const chars = Array.from(wm.text);
+        const charCount = chars.length;
+        let maxExpand = 5;
+        const prevWm = wi > 0 ? row.words[wi - 1] : null;
+        const nextWm = wi < row.words.length - 1 ? row.words[wi + 1] : null;
+        const leftGap = prevWm
+          ? (wm.xOffset - (prevWm.xOffset + prevWm.width)) * 0.42
+          : Math.max(0, baseDrawX - 18);
+        const rightGap = nextWm
+          ? (nextWm.xOffset - (wm.xOffset + wm.width)) * 0.42
+          : Math.max(0, width - (baseDrawX + wm.width) - 18);
+        const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
+        maxExpand = Math.min(5, (safeHalfExtra * 2) / Math.max(1, charCount - 1));
+        const track = Math.max(-2.6, Math.min(maxExpand, fx.spacingOffsetPx));
+        const extraTotal = track * (charCount - 1);
+        let cx = baseDrawX - extraTotal * 0.5;
+        c.fillStyle = wordStyle;
+        for (let ci = 0; ci < charCount; ci++) {
+          const ch = chars[ci];
+          c.fillText(ch, cx, drawY);
+          cx += c.measureText(ch).width + track;
+        }
+        return;
+      }
+
+      c.save();
+      if ((fx.kind === "fade-ghost" || fx.kind === "soft-whisper") && fx.wordAlpha < 0.999) {
+        c.globalAlpha *= Math.max(0.15, fx.wordAlpha);
+      }
+      if (fx.kind === "heartbeat" && Math.abs(fx.heartScale - 1) > 0.001) {
+        const cx = baseDrawX + wm.width * 0.5;
+        c.translate(cx, drawY);
+        c.scale(fx.heartScale, fx.heartScale);
+        c.translate(-cx, -drawY);
+      }
+      if (fx.kind === "soft-blur" && fx.blurPx > 0.08 && "filter" in c) {
+        c.filter = `blur(${fx.blurPx.toFixed(2)}px)`;
+      }
+      if (fx.kind === "warm-glow" && fx.glowAlpha > 0.008) {
+        c.shadowColor = `rgba(239, 233, 220, ${fx.glowAlpha.toFixed(3)})`;
+        c.shadowBlur = 12 * (fx.glowAlpha / 0.38);
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 0;
+      }
+      c.fillStyle = wordStyle;
+      c.fillText(wm.text, baseDrawX, drawY);
+      c.restore();
+    };
+
     const drawSweptRow = (
       row: RowMetric,
+      rowIdx: number,
       rowLeft: number,
       drawY: number,
       localP: number
@@ -828,17 +1007,18 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         leadingTint,
         dimHex
       );
-      if (!row.hasColorWord && !row.trailingQ) {
+      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
+      if (!row.hasColorWord && !row.trailingPunct && !rowHasFx) {
         c.textAlign = "left";
         c.fillStyle = baseStyle;
         c.fillText(row.text, rowLeft, drawY);
         return;
       }
 
-      // Render word-by-word sharing the exact row sweep bounds so colour words
-      // and pivoted trailing `?` light up seamlessly with the feathered sweep.
+      // Render word-by-word sharing the exact row sweep bounds so colour words,
+      // word effects, and trailing punctuation stay seamlessly aligned with the sweep.
       c.textAlign = "left";
-      const tq = row.trailingQ;
+      const tp = row.trailingPunct;
       for (let wi = 0; wi < row.words.length; wi++) {
         const wm = row.words[wi];
         const wordStyle = wm.colorSpec
@@ -853,35 +1033,71 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             )
           : baseStyle;
 
-        if (tq && wi === tq.wordIdx) {
-          c.fillStyle = wordStyle;
-          if (tq.stem) {
-            c.fillText(tq.stem, rowLeft + wm.xOffset, drawY);
+        if (tp && wi === tp.wordIdx) {
+          if (tp.stem) {
+            const stemMetric: WordMetric = { ...wm, text: tp.stem, width: tp.punctOffset - wm.xOffset };
+            drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle);
           }
 
-          // Pivot `?` from its bottom dot in line-space gradient coordinates
-          c.fillStyle = baseStyle;
-          if (Math.abs(s.qAngleRad) > 0.0008) {
-            const pivotX = rowLeft + tq.qOffset + tq.qWidth * 0.5;
-            const pivotY = drawY + tq.qBottomOffset;
-            const liftY = -Math.min(2, Math.abs(s.qAngleRad) * 4.5);
-            c.save();
-            c.translate(pivotX, pivotY + liftY);
-            c.rotate(s.qAngleRad);
-            c.translate(-pivotX, -pivotY);
-            c.fillText(tq.qText, rowLeft + tq.qOffset, drawY);
-            c.restore();
-          } else {
-            c.fillText(tq.qText, rowLeft + tq.qOffset, drawY);
-          }
-
-          if (tq.suffix) {
+          if (tp.kind === "ellipsis") {
+            // Reveal ellipsis dots one by one after the last word finishes sweeping
+            const revealed = s.ellipsisTriggered
+              ? Math.floor(s.ellipsisAgeSec / ELLIPSIS_DOT_STEP_SEC) + 1
+              : 0;
+            c.fillStyle = fgHex;
+            if (tp.punctText === "…") {
+              if (revealed >= 1) c.fillText("…", rowLeft + tp.punctOffset, drawY);
+            } else {
+              for (let di = 0; di < tp.dotOffsets.length; di++) {
+                if (di < revealed) {
+                  c.fillText(".", rowLeft + tp.dotOffsets[di], drawY);
+                } else {
+                  c.fillStyle = dimHex;
+                  c.fillText(".", rowLeft + tp.dotOffsets[di], drawY);
+                  c.fillStyle = fgHex;
+                }
+              }
+            }
+          } else if (tp.kind === "question") {
             c.fillStyle = baseStyle;
-            c.fillText(tq.suffix, rowLeft + tq.suffixOffset, drawY);
+            if (Math.abs(s.punctVal) > 0.0008) {
+              const pivotX = rowLeft + tp.punctOffset + tp.punctWidth * 0.5;
+              const pivotY = drawY + tp.bottomOffset;
+              const liftY = -Math.min(2, Math.abs(s.punctVal) * 4.5);
+              c.save();
+              c.translate(pivotX, pivotY + liftY);
+              c.rotate(s.punctVal);
+              c.translate(-pivotX, -pivotY);
+              c.fillText(tp.punctText, rowLeft + tp.punctOffset, drawY);
+              c.restore();
+            } else {
+              c.fillText(tp.punctText, rowLeft + tp.punctOffset, drawY);
+            }
+          } else {
+            // Exclamation mark: vertical stamp-pop anchored at bottom dot
+            c.fillStyle = baseStyle;
+            if (Math.abs(s.punctVal) > 0.0008) {
+              const pivotX = rowLeft + tp.punctOffset + tp.punctWidth * 0.5;
+              const pivotY = drawY + tp.bottomOffset;
+              const sy = Math.max(0.68, Math.min(1.24, 1 - s.punctVal * 0.62));
+              const sx = Math.max(0.84, Math.min(1.2, 1 + s.punctVal * 0.34));
+              c.save();
+              c.translate(pivotX, pivotY);
+              c.scale(sx, sy);
+              c.translate(-pivotX, -pivotY);
+              c.fillText(tp.punctText, rowLeft + tp.punctOffset, drawY);
+              c.restore();
+            } else {
+              c.fillText(tp.punctText, rowLeft + tp.punctOffset, drawY);
+            }
+          }
+
+          if (tp.suffix) {
+            c.fillStyle = baseStyle;
+            c.fillText(tp.suffix, rowLeft + tp.suffixOffset, drawY);
           }
         } else {
-          c.fillStyle = wordStyle;
-          c.fillText(wm.text, rowLeft + wm.xOffset, drawY);
+          drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle);
         }
       }
     };
@@ -907,16 +1123,18 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           : fadeSettleY;
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
-        const clipPad = row.trailingQ ? 20 : 8;
+        const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
+        const clipPad = row.trailingPunct || rowHasFx ? 26 : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
         c.clip();
 
-        drawSweptRow(row, rowLeft, rowCenterY + riseY + sinkY, localP);
+        drawSweptRow(row, idx, rowLeft, rowCenterY + riseY + sinkY, localP);
         c.restore();
       });
 
+      drawWordEffectCrumbs(c, s.wordFx, fgHex);
       c.restore();
       return;
     }
@@ -941,16 +1159,18 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const sinkY = exitEase * layout.lineHeightPx * 0.92;
       const drawY = rowCenterY + riseY + sinkY;
 
-      const clipPad = row.trailingQ ? 20 : 8;
+      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
+      const clipPad = row.trailingPunct || rowHasFx ? 26 : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
       c.clip();
 
       const rowLeft = centerX - row.width * 0.5;
-      drawSweptRow(row, rowLeft, drawY, localP);
+      drawSweptRow(row, idx, rowLeft, drawY, localP);
       c.restore();
     });
+    drawWordEffectCrumbs(c, s.wordFx, fgHex);
     c.restore();
   };
 
@@ -1186,6 +1406,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             : activeScene.driftTriggered
               ? "active"
               : "armed",
+        fxName: activeScene?.wordFx ? activeScene.wordFx.kind : "",
+        fxWord: activeScene?.wordFx ? activeScene.wordFx.word : "",
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -1326,41 +1548,79 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         s.driftDist = Math.min(maxDist, s.driftDist + DRIFT_SPEED_PX_PER_SEC * easeIn * remainFrac * dt);
       };
 
-      const advanceQuestionSpring = (s: SceneSnapshot | null) => {
-        if (!s || s.qTriggerProgress === null || s.qPhase === "done" || !frame.isPlaying) return;
-        if (s.qPhase === "idle") {
-          if (s.progress >= s.qTriggerProgress) {
-            s.qPhase = "windup";
-            s.qWindupSec = 0;
+      const advanceTrailingPunct = (s: SceneSnapshot | null) => {
+        if (!s || s.punctTriggerProgress === null || !frame.isPlaying) return;
+        const lastRow = s.layout.rows[s.layout.rows.length - 1];
+        const tp = lastRow?.trailingPunct;
+        if (!tp) return;
+
+        if (tp.kind === "ellipsis") {
+          if (!s.ellipsisTriggered) {
+            if (s.progress >= s.punctTriggerProgress) {
+              s.ellipsisTriggered = true;
+              s.ellipsisAgeSec = 0;
+            } else {
+              return;
+            }
+          }
+          s.ellipsisAgeSec += dt;
+          return;
+        }
+
+        if (s.punctPhase === "done") return;
+        if (s.punctPhase === "idle") {
+          if (s.progress >= s.punctTriggerProgress) {
+            s.punctPhase = "windup";
+            s.punctWindupSec = 0;
           } else {
             return;
           }
         }
-        if (s.qPhase === "windup") {
-          s.qWindupSec += dt;
-          const u = Math.min(1, s.qWindupSec / Q_WINDUP_SEC);
+        if (s.punctPhase === "windup") {
+          s.punctWindupSec += dt;
+          const u = Math.min(1, s.punctWindupSec / Q_WINDUP_SEC);
           const ease = 0.5 - 0.5 * Math.cos(Math.PI * u); // easeInOutSine
-          s.qAngleRad = Q_MAX_ANGLE_RAD * ease;
-          s.qAngVel = 0;
+          s.punctVal = Q_MAX_ANGLE_RAD * ease;
+          s.punctVel = 0;
           if (u >= 1) {
-            s.qPhase = "snap";
-            s.qAngleRad = Q_MAX_ANGLE_RAD;
+            s.punctPhase = "snap";
+            s.punctVal = Q_MAX_ANGLE_RAD;
           }
           return;
         }
-        // "snap" phase: underdamped elastic return back to 0 deg
+        // "snap" phase: underdamped elastic return back to 0
         const steps = dt > 0.02 ? 2 : 1;
         const h = dt / steps;
         for (let i = 0; i < steps; i++) {
-          const acc = -Q_SPRING_OMEGA * Q_SPRING_OMEGA * s.qAngleRad - 2 * Q_SPRING_ZETA * Q_SPRING_OMEGA * s.qAngVel;
-          s.qAngVel += acc * h;
-          s.qAngleRad += s.qAngVel * h;
+          const acc = -Q_SPRING_OMEGA * Q_SPRING_OMEGA * s.punctVal - 2 * Q_SPRING_ZETA * Q_SPRING_OMEGA * s.punctVel;
+          s.punctVel += acc * h;
+          s.punctVal += s.punctVel * h;
         }
-        if (Math.abs(s.qAngleRad) < 0.0008 && Math.abs(s.qAngVel) < 0.01) {
-          s.qAngleRad = 0;
-          s.qAngVel = 0;
-          s.qPhase = "done";
+        if (Math.abs(s.punctVal) < 0.0008 && Math.abs(s.punctVel) < 0.01) {
+          s.punctVal = 0;
+          s.punctVel = 0;
+          s.punctPhase = "done";
         }
+      };
+
+      const stepSceneWordFx = (s: SceneSnapshot | null) => {
+        if (!s || !s.wordFx) return;
+        let seamX = width * 0.5;
+        let seamY = height * 0.5;
+        if (s.wordFx.kind === "snap-split") {
+          const row = s.layout.rows[s.wordFx.rowIdx];
+          const wm = row?.words[s.wordFx.wordIdx];
+          if (row && wm) {
+            const isCascade = s.move === "staggered-cascade";
+            const rowLeft = isCascade
+              ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows.length, row.width, width)
+              : width * 0.5 - row.width * 0.5;
+            const topY = height * 0.5 - s.layout.totalHeight * 0.5;
+            seamX = rowLeft + wm.xOffset + wm.width * 0.5;
+            seamY = topY + s.wordFx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
+          }
+        }
+        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY);
       };
 
       if (!hasLine) {
@@ -1388,7 +1648,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
           currentGapStage = "hold";
           advanceSceneDrift(activeScene);
-          advanceQuestionSpring(activeScene);
+          advanceTrailingPunct(activeScene);
+          stepSceneWordFx(activeScene);
           activeScene.progress = 1.0;
           const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
           const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
@@ -1435,7 +1696,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
             maxH,
             activeFont
           );
-          activeScene.qTriggerProgress = activeScene.layout.qTriggerProgress;
+          activeScene.punctTriggerProgress = activeScene.layout.punctTriggerProgress;
+          activeScene.wordFx = matchLineWordEffect(activeScene.layout.rows, activeScene.layout.totalChars);
           startCameraRelease();
           layoutDirty = false;
         } else if (lineChanged || layoutDirty || !activeScene) {
@@ -1582,7 +1844,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         }
 
         advanceSceneDrift(activeScene);
-        advanceQuestionSpring(activeScene);
+        advanceTrailingPunct(activeScene);
+        stepSceneWordFx(activeScene);
 
         // Spawn winning icon the moment the feathered sweep crosses the word
         if (

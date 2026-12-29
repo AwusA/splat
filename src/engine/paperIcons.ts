@@ -27,7 +27,7 @@ interface PaperIcon {
   yLast: number;
 }
 
-function isDarkHex(hex: string): boolean {
+export function isDarkHex(hex: string): boolean {
   const clean = hex.trim().replace(/^#/, "");
   if (clean.length !== 6) return false;
   const r = Number.parseInt(clean.slice(0, 2), 16);
@@ -179,6 +179,23 @@ function createPaperPattern(ctx: CanvasRenderingContext2D, dark: boolean): Canva
   return ctx.createPattern(tile, "repeat");
 }
 
+let cachedLightPattern: CanvasPattern | null = null;
+let cachedDarkPattern: CanvasPattern | null = null;
+let cachedPatternAttempted = false;
+
+/** Shared procedural 128x128 cardstock pattern cached once across icons and crumbs. */
+export function getCardstockPattern(
+  ctx: CanvasRenderingContext2D,
+  dark: boolean
+): CanvasPattern | null {
+  if (!cachedPatternAttempted) {
+    cachedPatternAttempted = true;
+    cachedLightPattern = createPaperPattern(ctx, false);
+    cachedDarkPattern = createPaperPattern(ctx, true);
+  }
+  return dark ? cachedDarkPattern : cachedLightPattern;
+}
+
 function samplePose(item: PaperIcon, t: number) {
   const dir = item.dir;
 
@@ -282,9 +299,6 @@ export class PaperIconSystem {
   private items: PaperIcon[] = [];
   private lastSpawnSec = -SPAWN_COOLDOWN_SEC * 2;
   private counter = 0;
-  private lightPaperPattern: CanvasPattern | null = null;
-  private darkPaperPattern: CanvasPattern | null = null;
-  private patternInitAttempted = false;
 
   trySpawn(icon: IconId, x: number, y: number, nowSec: number, sizePx: number): boolean {
     if (nowSec - this.lastSpawnSec < SPAWN_COOLDOWN_SEC) {
@@ -353,14 +367,8 @@ export class PaperIconSystem {
   draw(ctx: CanvasRenderingContext2D, fillHex: string): void {
     if (this.items.length === 0) return;
 
-    if (!this.patternInitAttempted) {
-      this.patternInitAttempted = true;
-      this.lightPaperPattern = createPaperPattern(ctx, false);
-      this.darkPaperPattern = createPaperPattern(ctx, true);
-    }
-
     const useDark = isDarkHex(fillHex);
-    const activePattern = useDark ? this.darkPaperPattern : this.lightPaperPattern;
+    const activePattern = getCardstockPattern(ctx, useDark);
 
     ctx.save();
 

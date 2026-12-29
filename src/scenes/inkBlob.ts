@@ -328,7 +328,7 @@ export function createInkBlob(): InkBlobRenderer {
       }
 
       const react = Math.max(0.3, Math.min(1.6, reactivityScale));
-      const sat = Math.max(0.35, Math.min(1.3, saturationScale));
+      const sat = Math.max(0.1, Math.min(1.3, saturationScale));
       const rBass = Math.min(1.0, bands.bass * react);
       const rMid = Math.min(1.0, bands.mid * react);
       const rHigh = Math.min(1.0, bands.high * (0.75 + 0.25 * react));

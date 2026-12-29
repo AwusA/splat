@@ -221,13 +221,13 @@ export class MoodEngine {
     this.moodValence += (this.moodTarget - this.moodValence) * (1 - Math.exp(-dt / MOOD_TIME_CONSTANT_SEC));
     this.moodValence = clampMood(this.moodValence);
 
-    // Exact piecewise linear mappings:
-    // saturationScale: -1.0 -> 0.55x, 0.0 -> 1.00x, +1.0 -> 1.20x
+    // Steeper curved saturation response on negative moods, restrained on positive:
+    // saturationScale: -1.0 -> 0.18x, -0.60 -> ~0.43x, -0.39 -> ~0.58x, 0.0 -> 1.00x, +1.0 -> 1.25x
     // reactivityScale: -1.0 -> 0.45x, 0.0 -> 1.00x, +1.0 -> 1.45x
     const saturationScale =
       this.moodValence < 0
-        ? 1.0 + this.moodValence * 0.45
-        : 1.0 + this.moodValence * 0.2;
+        ? 1.0 - Math.pow(Math.min(1, -this.moodValence), 0.7) * 0.82
+        : 1.0 + this.moodValence * 0.25;
     const reactivityScale =
       this.moodValence < 0
         ? 1.0 + this.moodValence * 0.55

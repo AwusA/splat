@@ -1,4 +1,3 @@
-import { CriticallyDampedSpring } from "../engine/springs";
 import {
   mapEnergyPresetToId,
   nextPreset,
@@ -29,40 +28,64 @@ export interface KineticStage {
   destroy(): void;
 }
 
-interface WrappedRow {
+type WipeDir = "ltr" | "rtl" | "ttb" | "btt";
+
+interface WordMetric {
+  text: string;
+  xOffset: number;
+  width: number;
+}
+
+interface RowMetric {
   text: string;
   width: number;
   charStart: number;
   charEnd: number;
-  words: { text: string; xOffset: number; width: number }[];
+  words: WordMetric[];
 }
 
-interface LineLayout {
-  raw: string;
-  rows: WrappedRow[];
+interface FullFrameLayout {
+  rows: RowMetric[];
   fontSize: number;
   lineHeightPx: number;
   totalHeight: number;
   totalChars: number;
   fontCss: string;
-  align: "center" | "left";
 }
 
-const EDITORIAL_LIGHT_BG = "#ebe5dc";
-const EDITORIAL_LIGHT_FG = "#121518";
-const EDITORIAL_DARK_BG = "#121518";
-const EDITORIAL_DARK_FG = "#ebe5dc";
+interface SceneSnapshot {
+  move: Exclude<LayoutMove, "instrumental-poster">;
+  layout: FullFrameLayout;
+  bgHex: string;
+  fgHex: string;
+  accentHex: string;
+  barColor: string;
+  barInk: string;
+  progress: number;
+  enteredAtSec: number;
+  rowParity: number;
+}
 
-const TRANSITION_DURATION_SEC = 0.4;
-const INSTRUMENTAL_DELAY_SEC = 1.5;
-const EDITORIAL_FLIP_COOLDOWN_MS = 9_500;
-const ATTACK_PER_FRAME = 0.25;
+const DISPLAY_FONT_STACK =
+  '"Bahnschrift Condensed", "Impact", "Arial Black", "Helvetica Neue", sans-serif';
+const TRACKING_CSS = "-0.04em";
+const LINE_HEIGHT_RATIO = 0.92;
+const SHUTTER_WIPE_SEC = 0.26;
+const CHUNK_RISE_SEC = 0.22;
+const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
+const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
 
 function easeOutExpo(t: number): number {
   if (t >= 1) return 1;
   if (t <= 0) return 0;
   return 1 - Math.pow(2, -10 * t);
+}
+
+function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
+  if ("letterSpacing" in ctx) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = value;
+  }
 }
 
 function createStaticGrainPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
@@ -75,7 +98,7 @@ function createStaticGrainPattern(ctx: CanvasRenderingContext2D): CanvasPattern 
 
   const img = tctx.createImageData(size, size);
   const data = img.data;
-  let seed = 0x5f3759df;
+  let seed = 0x4b7f2d19;
   for (let i = 0; i < data.length; i += 4) {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     const v = (seed >>> 24) & 0xff;
@@ -88,124 +111,133 @@ function createStaticGrainPattern(ctx: CanvasRenderingContext2D): CanvasPattern 
   return ctx.createPattern(tile, "repeat");
 }
 
-function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
-  if ("letterSpacing" in ctx) {
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = value;
+/**
+ * Splits 100% of `rawText` into 1–3 balanced rhythmic phrase rows (zero truncation).
+ */
+function splitIntoRhythmicRows(words: string[]): string[] {
+  const n = words.length;
+  if (n <= 2) {
+    return [words.join(" ")];
   }
+  if (n <= 6) {
+    // Balanced 2-row poster split
+    let bestSplit = Math.ceil(n / 2);
+    let bestDiff = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < n; i++) {
+      const a = words.slice(0, i).join(" ").length;
+      const b = words.slice(i).join(" ").length;
+      const diff = Math.abs(a - b);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestSplit = i;
+      }
+    }
+    return [words.slice(0, bestSplit).join(" "), words.slice(bestSplit).join(" ")];
+  }
+  // Balanced 3-row poster split
+  const totalLen = words.join(" ").length;
+  const target = totalLen / 3;
+  const rows: string[] = [];
+  let cursor = 0;
+  for (let r = 0; r < 2; r++) {
+    let acc = words[cursor];
+    cursor += 1;
+    while (cursor < n - (2 - r)) {
+      const candidate = `${acc} ${words[cursor]}`;
+      if (acc.length >= target * 0.72 && Math.abs(candidate.length - target) > Math.abs(acc.length - target)) {
+        break;
+      }
+      acc = candidate;
+      cursor += 1;
+    }
+    rows.push(acc);
+  }
+  rows.push(words.slice(cursor).join(" "));
+  return rows;
 }
 
-function buildLineLayout(
+/**
+ * Dynamically scales condensed display typography so the widest row fills
+ * 78–85% of canvas width across 1–3 tight stacked rows (lineHeight: 0.92).
+ */
+function buildFullFrameLayout(
   ctx: CanvasRenderingContext2D,
   rawText: string,
-  maxWidth: number,
-  baseFontSize: number,
-  fontStack: string,
-  uppercase: boolean,
-  letterSpacingCss: string,
-  lineHeightRatio: number,
-  align: "center" | "left"
-): LineLayout {
-  const display = (uppercase ? rawText.toUpperCase() : rawText).trim();
-  if (!display) {
+  targetWidth: number,
+  maxHeight: number
+): FullFrameLayout {
+  const clean = rawText.trim().toUpperCase();
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
     return {
-      raw: rawText,
       rows: [],
-      fontSize: baseFontSize,
-      lineHeightPx: baseFontSize * lineHeightRatio,
+      fontSize: 64,
+      lineHeightPx: 64 * LINE_HEIGHT_RATIO,
       totalHeight: 0,
       totalChars: 1,
-      fontCss: `800 ${baseFontSize.toFixed(1)}px ${fontStack}`,
-      align,
+      fontCss: `900 64px ${DISPLAY_FONT_STACK}`,
     };
   }
 
-  // Adaptive font sizing so long lyrics always stay legible & never truncate.
-  const len = display.length;
-  let fontSize = baseFontSize;
-  if (len > 54) fontSize = Math.max(24, baseFontSize * 0.62);
-  else if (len > 38) fontSize = Math.max(26, baseFontSize * 0.74);
-  else if (len > 26) fontSize = Math.max(28, baseFontSize * 0.86);
+  const rowStrings = splitIntoRhythmicRows(words);
 
-  const fontCss = `800 ${fontSize.toFixed(1)}px ${fontStack}`;
-  ctx.font = fontCss;
-  setLetterSpacing(ctx, letterSpacingCss);
+  // Measure at reference size 100px then scale up/down to fill ~82% width.
+  const refSize = 100;
+  ctx.font = `900 ${refSize}px ${DISPLAY_FONT_STACK}`;
+  setLetterSpacing(ctx, TRACKING_CSS);
 
-  const words = display.split(/\s+/);
-  const fullW = ctx.measureText(display).width;
-  const rowStrings: string[] = [];
-
-  if (words.length <= 1 || fullW <= maxWidth) {
-    rowStrings.push(display);
-  } else {
-    const estRows = Math.min(4, Math.max(2, Math.ceil(fullW / maxWidth)));
-    const targetW = Math.min(maxWidth, (fullW / estRows) * 1.12);
-    let current = words[0];
-    for (let i = 1; i < words.length; i++) {
-      const candidate = `${current} ${words[i]}`;
-      const w = ctx.measureText(candidate).width;
-      const canWrap = rowStrings.length < 3;
-      if (canWrap && (w > maxWidth || w > targetW)) {
-        rowStrings.push(current);
-        current = words[i];
-      } else {
-        current = candidate;
-      }
-    }
-    rowStrings.push(current);
-  }
-
-  // If any single row still overflows maxWidth slightly, scale down once cleanly.
-  let maxRowW = 0;
+  let maxRefW = 1;
   for (const r of rowStrings) {
-    maxRowW = Math.max(maxRowW, ctx.measureText(r).width);
-  }
-  if (maxRowW > maxWidth && maxRowW > 0) {
-    fontSize = Math.max(20, fontSize * (maxWidth / maxRowW) * 0.98);
-    ctx.font = `800 ${fontSize.toFixed(1)}px ${fontStack}`;
+    maxRefW = Math.max(maxRefW, ctx.measureText(r).width);
   }
 
-  const finalFontCss = `800 ${fontSize.toFixed(1)}px ${fontStack}`;
+  const widthScale = targetWidth / maxRefW;
+  const heightCapSize = maxHeight / (rowStrings.length * LINE_HEIGHT_RATIO);
+  const fontSize = Math.max(36, Math.min(260, Math.min(refSize * widthScale, heightCapSize)));
+
+  const fontCss = `900 ${fontSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+  ctx.font = fontCss;
+  setLetterSpacing(ctx, TRACKING_CSS);
   const spaceW = ctx.measureText(" ").width;
-  const rows: WrappedRow[] = [];
+
+  const rows: RowMetric[] = [];
   let charCursor = 0;
 
   for (const r of rowStrings) {
-    const rowWidth = ctx.measureText(r).width;
-    const rowWords = r.split(/\s+/);
-    const wordInfos: { text: string; xOffset: number; width: number }[] = [];
+    const rw = ctx.measureText(r).width;
+    const wList = r.split(/\s+/);
+    const wordMetrics: WordMetric[] = [];
     let wx = 0;
-    for (const wt of rowWords) {
+    for (const wt of wList) {
       const ww = ctx.measureText(wt).width;
-      wordInfos.push({ text: wt, xOffset: wx, width: ww });
+      wordMetrics.push({ text: wt, xOffset: wx, width: ww });
       wx += ww + spaceW;
     }
     const rLen = Math.max(1, r.length);
     rows.push({
       text: r,
-      width: rowWidth,
+      width: rw,
       charStart: charCursor,
       charEnd: charCursor + rLen,
-      words: wordInfos,
+      words: wordMetrics,
     });
     charCursor += rLen;
   }
 
-  const lineHeightPx = fontSize * lineHeightRatio;
+  const lineHeightPx = fontSize * LINE_HEIGHT_RATIO;
   return {
-    raw: rawText,
     rows,
     fontSize,
     lineHeightPx,
     totalHeight: rows.length * lineHeightPx,
     totalChars: Math.max(1, charCursor),
-    fontCss: finalFontCss,
-    align,
+    fontCss,
   };
 }
 
 /**
- * Single, razor-sharp, 60fps-locked High-DPI Canvas 2D renderer.
- * Zero DOM text churn, zero subpixel shivering, zero raw FFT camera shaking.
+ * Single High-DPI Canvas 2D renderer — full-frame kinetic poster typography.
+ * Zero karaoke stack, zero lingering prev/next lines, zero DOM text jitter.
  */
 export function createKineticStage(root: HTMLElement): KineticStage {
   const canvas = document.createElement("canvas");
@@ -222,7 +254,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let width = 1;
   let height = 1;
   let dpr = 1;
-  let layoutDirty = true;
 
   const resize = () => {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -239,39 +270,27 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   resize();
   window.addEventListener("resize", resize);
 
-  // Smoothed audio envelopes (attack ~0.25, release ~0.06 per 60Hz frame)
+  // Smoothed audio envelopes (attack ~0.22, release ~0.06 per frame)
   let sBass = 0;
   let sMid = 0;
-  let sHigh = 0;
   let sRms = 0;
 
-  // State
   let presetMode: PresetMode = "auto";
   let presetId: PresetId = "poster-block";
   let lastTrackKey = "";
   let lastLineText = "";
-  let lastNextText = "";
-  let lastRenderTime = performance.now();
+  let lastRenderMs = performance.now();
+  let layoutDirty = true;
   let smoothedProgress = 0;
-  let transitionElapsed = TRANSITION_DURATION_SEC;
+  let lineCounter = 0;
+  let lastMove: LayoutMove = "poster-knockout";
   let instrumentalGapSec = 0;
-  let highEnergyActive = false;
 
-  // Editorial curtain wipe state (strict >= 9.5s cooldown)
-  let editorialInverted = false;
-  let prevEditorialInverted = false;
-  let lastFlipAt = -EDITORIAL_FLIP_COOLDOWN_MS;
-  const curtainSpring = new CriticallyDampedSpring(1, 11);
-
-  // Smooth springs
-  const interludeSpring = new CriticallyDampedSpring(0, 7);
-
-  // Cached text layouts (only recomputed on line change / preset change / resize)
-  let currentLayout: LineLayout | null = null;
-  let outgoingLayout: LineLayout | null = null;
-  let nextLayout: LineLayout | null = null;
-  let lastMove: LayoutMove = "poster-clean";
-  let lastPresetRendered: PresetId = presetId;
+  let activeScene: SceneSnapshot | null = null;
+  let outgoingScene: SceneSnapshot | null = null;
+  let wipeStartSec = -SHUTTER_WIPE_SEC * 2;
+  let wipeDir: WipeDir = "ltr";
+  let wipeColor = "#f4f2ee";
 
   const smoothBand = (curr: number, target: number, dtScale: number): number => {
     const k = target > curr ? ATTACK_PER_FRAME : RELEASE_PER_FRAME;
@@ -279,350 +298,292 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     return Math.max(0, Math.min(1, curr + (target - curr) * alpha));
   };
 
-  const drawPosterScene = (
-    c: CanvasRenderingContext2D,
-    theme: ResolvedTheme,
-    frame: SyncFrame,
-    nowMs: number,
-    isHighContrast: boolean
-  ) => {
-    // Deep matte surface derived from album palette
-    const bgHex = isHighContrast
-      ? "#0f0f10"
-      : theme.isLightBg
-        ? "#101114"
-        : theme.bg;
-    const fgHex = "#f4f1ea";
-    const accentHex = isHighContrast ? "#ffe600" : theme.accent;
-    const accent2Hex = isHighContrast ? "#f4f1ea" : theme.accent2;
+  const pickNextMove = (
+    currentPreset: PresetId,
+    prevMove: LayoutMove,
+    highEnergy: boolean
+  ): Exclude<LayoutMove, "instrumental-poster"> => {
+    const allowed: readonly LayoutMove[] = PRESETS[currentPreset].moves;
+    const candidates = allowed.filter(
+      (m): m is Exclude<LayoutMove, "instrumental-poster"> =>
+        m !== "instrumental-poster" && m !== prevMove
+    );
+    if (highEnergy && candidates.includes("inverted-impact")) {
+      return "inverted-impact";
+    }
+    return (
+      candidates[lineCounter % candidates.length] ??
+      (currentPreset === "editorial-stack" ? "swiss-editorial" : "poster-knockout")
+    );
+  };
 
+  const makeScene = (
+    c: CanvasRenderingContext2D,
+    move: Exclude<LayoutMove, "instrumental-poster">,
+    rawLine: string,
+    theme: ResolvedTheme,
+    nowSec: number,
+    initialProgress: number
+  ): SceneSnapshot => {
+    const isSwiss = move === "swiss-editorial";
+    const targetW = width * (isSwiss ? 0.78 : 0.84);
+    const maxH = height * 0.74;
+    const layout = buildFullFrameLayout(c, rawLine, targetW, maxH);
+
+    const accent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+    const useAltBar = lineCounter % 2 === 1;
+
+    let bgHex = "#0e0e0e";
+    let fgHex = "#f4f2ee";
+    let barColor = useAltBar ? accent : "#f4f2ee";
+    let barInk: string = pickInkForBg(barColor);
+
+    if (move === "swiss-editorial") {
+      const lightSurface = lineCounter % 2 === 0;
+      bgHex = lightSurface ? "#ebe5dc" : "#111519";
+      fgHex = lightSurface ? "#111519" : "#ebe5dc";
+      barColor = theme.mutedAccent;
+      barInk = pickInkForBg(barColor);
+    } else if (move === "inverted-impact") {
+      bgHex = useAltBar ? accent : "#f4f2ee";
+      fgHex = "#0e0e0e";
+      barColor = "#0e0e0e";
+      barInk = bgHex;
+    } else if (!theme.isLightBg && presetId !== "high-contrast") {
+      bgHex = theme.bg;
+    }
+
+    return {
+      move,
+      layout,
+      bgHex,
+      fgHex,
+      accentHex: move === "swiss-editorial" ? theme.mutedAccent : accent,
+      barColor,
+      barInk,
+      progress: initialProgress,
+      enteredAtSec: nowSec,
+      rowParity: lineCounter,
+    };
+  };
+
+  const drawScene = (c: CanvasRenderingContext2D, s: SceneSnapshot, nowSec: number) => {
+    const { layout, bgHex, fgHex, accentHex, barColor, barInk, progress } = s;
+
+    // Crisp full-bleed solid surface
     c.fillStyle = bgHex;
     c.fillRect(0, 0, width, height);
 
-    // Ultra-soft slow breathing radial wash (zero strobing, zero shaking)
-    const t = nowMs * 0.00028;
-    const washX = width * (0.5 + Math.sin(t) * 0.14);
-    const washY = height * (0.48 + Math.cos(t * 0.7) * 0.1);
-    const washR = Math.max(width, height) * (0.46 + sBass * 0.12 + sRms * 0.08);
-    const rad = c.createRadialGradient(washX, washY, 0, washX, washY, washR);
-    rad.addColorStop(0, hexToRgba(accentHex, 0.13 + sBass * 0.08));
-    rad.addColorStop(0.5, hexToRgba(accent2Hex, 0.05 + sRms * 0.04));
-    rad.addColorStop(1, "rgba(0, 0, 0, 0)");
-    c.fillStyle = rad;
-    c.fillRect(0, 0, width, height);
+    if (layout.rows.length === 0) return;
 
-    // Lyrics fade/glide smoothly off-stage during instrumental interlude
-    const lyricAlpha = Math.max(0, 1 - interludeSpring.value * 1.25);
-    if (lyricAlpha <= 0.01) return;
-
-    const e = easeOutExpo(Math.min(1, transitionElapsed / TRANSITION_DURATION_SEC));
-    const centerX = width * 0.5;
-    const centerY = height * 0.48;
-    const interludeShiftY = -interludeSpring.value * 44;
-
-    c.save();
-    c.globalAlpha = lyricAlpha;
+    const ageSec = Math.max(0, nowSec - s.enteredAtSec);
+    c.font = layout.fontCss;
+    setLetterSpacing(c, TRACKING_CSS);
     c.textBaseline = "middle";
-    c.textAlign = "center";
 
-    // Outgoing line glides smoothly upward into a dimmed "previous line" slot
-    if (outgoingLayout && outgoingLayout.rows.length > 0 && currentLayout) {
-      const outLayout = outgoingLayout;
-      const targetPrevY =
-        centerY - currentLayout.totalHeight * 0.5 - outLayout.lineHeightPx * 0.9 - 14;
-      const startY = centerY - outLayout.totalHeight * 0.5;
-      const outY = startY + (targetPrevY - startY) * e + interludeShiftY;
-      const outScale = 1 - e * 0.42;
-      const outAlpha = (1 - e * 0.78) * 0.85;
+    if (s.move === "swiss-editorial") {
+      const marginX = Math.max(36, width * 0.085);
+      const topY = height * 0.5 - layout.totalHeight * 0.5;
+      c.textAlign = "left";
 
-      c.save();
-      c.globalAlpha = lyricAlpha * outAlpha;
-      c.font = outLayout.fontCss;
-      setLetterSpacing(c, PRESETS[presetId].letterSpacing);
-      c.translate(centerX, outY + outLayout.totalHeight * 0.5);
-      c.scale(outScale, outScale);
-      c.fillStyle = fgHex;
-      outLayout.rows.forEach((row, i) => {
-        const ry = (i - (outLayout.rows.length - 1) * 0.5) * outLayout.lineHeightPx;
-        c.fillText(row.text, 0, ry);
-      });
-      c.restore();
-    }
+      // Bold 8px solid accent vertical rule on left margin
+      c.fillStyle = accentHex;
+      c.fillRect(marginX - 24, topY + 6, 8, Math.max(40, layout.totalHeight - 12));
 
-    // Incoming/active line rises cleanly out of per-row baseline clip masks
-    if (currentLayout && currentLayout.rows.length > 0) {
-      const curLayout = currentLayout;
-      const useKnockout = highEnergyActive || isHighContrast;
-      lastMove = useKnockout ? "poster-knockout" : "poster-clean";
-
-      c.font = curLayout.fontCss;
-      setLetterSpacing(c, PRESETS[presetId].letterSpacing);
-      const startTopY = centerY - curLayout.totalHeight * 0.5 + interludeShiftY;
-
-      curLayout.rows.forEach((row, idx) => {
-        const rowCenterY = startTopY + idx * curLayout.lineHeightPx + curLayout.lineHeightPx * 0.5;
-        const rowTop = rowCenterY - curLayout.lineHeightPx * 0.56;
-        const rowH = curLayout.lineHeightPx * 1.12;
-
-        // Per-row progress (sequential across wrapped rows)
-        const rStart = row.charStart / curLayout.totalChars;
-        const rEnd = row.charEnd / curLayout.totalChars;
-        const localP = Math.max(0, Math.min(1, (smoothedProgress - rStart) / Math.max(1e-4, rEnd - rStart)));
-
-        // Smooth rise out of horizontal baseline mask (~380ms easeOutExpo)
-        const riseOffset = (1 - e) * (rowH * 0.92);
-
-        c.save();
-        c.beginPath();
-        c.rect(0, rowTop, width, rowH);
-        c.clip();
-
-        const drawY = rowCenterY + riseOffset;
-        const rowLeft = centerX - row.width * 0.5;
-        const rowRight = centerX + row.width * 0.5;
-
-        if (useKnockout) {
-          // Tight solid inverted knockout bar behind active row
-          const padX = curLayout.fontSize * 0.22;
-          const padY = curLayout.fontSize * 0.14;
-          const barLeft = rowLeft - padX;
-          const barTotalW = row.width + padX * 2;
-          const barW = barTotalW * Math.max(0, Math.min(1, localP));
-          const barTop = drawY - curLayout.fontSize * 0.52 - padY * 0.4;
-          const barH = curLayout.fontSize * 1.04 + padY * 0.8;
-
-          // Base crisp white/cream text outside bar
-          c.fillStyle = hexToRgba(fgHex, 0.34);
-          c.fillText(row.text, centerX, drawY);
-
-          if (barW > 1) {
-            const barColor = idx % 2 === 0 ? accentHex : accent2Hex;
-            c.fillStyle = barColor;
-            c.fillRect(barLeft, barTop, barW, barH);
-
-            // Clipped inverted text strictly inside the solid bar
-            c.save();
-            c.beginPath();
-            c.rect(barLeft, barTop, barW, barH);
-            c.clip();
-            c.fillStyle = pickInkForBg(barColor);
-            c.fillText(row.text, centerX, drawY);
-            c.restore();
-          }
-        } else {
-          // Crisp Canvas 2D sequential feathered gradient (zero DOM churn)
-          if (localP <= 0) {
-            c.fillStyle = hexToRgba(fgHex, 0.26);
-          } else if (localP >= 1) {
-            c.fillStyle = fgHex;
-          } else {
-            const feather = Math.max(48, row.width * 0.36);
-            const sweepX = rowLeft - feather * 0.5 + (row.width + feather) * localP;
-            const grad = c.createLinearGradient(sweepX - feather * 0.5, 0, sweepX + feather * 0.5, 0);
-            grad.addColorStop(0, fgHex);
-            grad.addColorStop(1, hexToRgba(fgHex, 0.26));
-            c.fillStyle = grad;
-          }
-          // Avoid degenerate gradient when row width is tiny
-          void rowRight;
-          c.fillText(row.text, centerX, drawY);
-        }
-
-        c.restore();
-      });
-    }
-
-    // Dimmed next-line preview gently below
-    if (nextLayout && nextLayout.rows.length > 0 && frame.nextLine.trim()) {
-      const baseTopY = currentLayout
-        ? centerY + currentLayout.totalHeight * 0.5 + 34 + interludeShiftY
-        : centerY + interludeShiftY;
-      c.save();
-      c.globalAlpha = lyricAlpha * 0.34;
-      c.font = nextLayout.fontCss;
-      setLetterSpacing(c, "-0.015em");
-      c.fillStyle = fgHex;
-      nextLayout.rows.forEach((row, i) => {
-        c.fillText(row.text, centerX, baseTopY + i * nextLayout!.lineHeightPx);
-      });
-      c.restore();
-    }
-
-    c.restore();
-  };
-
-  const drawEditorialLayer = (
-    c: CanvasRenderingContext2D,
-    theme: ResolvedTheme,
-    frame: SyncFrame,
-    inverted: boolean
-  ) => {
-    const bg = inverted ? EDITORIAL_LIGHT_BG : EDITORIAL_DARK_BG;
-    const fg = inverted ? EDITORIAL_LIGHT_FG : EDITORIAL_DARK_FG;
-    const accent = theme.mutedAccent;
-
-    c.fillStyle = bg;
-    c.fillRect(0, 0, width, height);
-
-    const lyricAlpha = Math.max(0, 1 - interludeSpring.value * 1.25);
-    if (lyricAlpha <= 0.01) return;
-
-    const marginX = Math.max(40, width * 0.085);
-    const ruleX = Math.max(20, width * 0.052);
-    const e = easeOutExpo(Math.min(1, transitionElapsed / TRANSITION_DURATION_SEC));
-    const interludeShiftY = -interludeSpring.value * 36;
-
-    // Subtle structural left vertical hairline
-    c.fillStyle = hexToRgba(fg, 0.22 * lyricAlpha);
-    c.fillRect(ruleX, height * 0.16, 2, height * 0.68);
-
-    c.save();
-    c.globalAlpha = lyricAlpha;
-    c.textBaseline = "middle";
-    c.textAlign = "left";
-
-    if (currentLayout && currentLayout.rows.length > 0) {
-      const topY = height * 0.44 - currentLayout.totalHeight * 0.5 + interludeShiftY;
-      c.font = currentLayout.fontCss;
-      setLetterSpacing(c, PRESETS["editorial-stack"].letterSpacing);
-
-      currentLayout.rows.forEach((row, idx) => {
-        const rowCenterY = topY + idx * currentLayout!.lineHeightPx + currentLayout!.lineHeightPx * 0.5;
-        const rowTop = rowCenterY - currentLayout!.lineHeightPx * 0.56;
-        const rowH = currentLayout!.lineHeightPx * 1.12;
-        const riseOffset = (1 - e) * (rowH * 0.85);
-
-        const rStart = row.charStart / currentLayout!.totalChars;
-        const rEnd = row.charEnd / currentLayout!.totalChars;
-        const localP = Math.max(0, Math.min(1, (smoothedProgress - rStart) / Math.max(1e-4, rEnd - rStart)));
+      layout.rows.forEach((row, idx) => {
+        const rowTop = topY + idx * layout.lineHeightPx;
+        const rowCenterY = rowTop + layout.lineHeightPx * 0.5;
+        const rStart = row.charStart / layout.totalChars;
+        const rEnd = row.charEnd / layout.totalChars;
+        const localP = Math.max(0, Math.min(1, (progress - rStart) / Math.max(1e-4, rEnd - rStart)));
         const activeWordIdx =
           localP > 0 && localP < 1
             ? Math.min(row.words.length - 1, Math.floor(localP * row.words.length))
             : -1;
 
+        // Crisp baseline slit-rise (220ms easeOutExpo)
+        const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
+        const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05;
+
         c.save();
         c.beginPath();
-        c.rect(marginX - 8, rowTop, width - marginX, rowH);
+        c.rect(marginX - 8, rowTop - 4, width - marginX, layout.lineHeightPx + 8);
         c.clip();
 
-        const drawY = rowCenterY + riseOffset;
         row.words.forEach((w, wi) => {
-          if (localP >= 1 || wi < activeWordIdx) {
-            c.fillStyle = fg;
-          } else if (wi === activeWordIdx) {
-            c.fillStyle = accent;
+          if (wi === activeWordIdx) {
+            c.fillStyle = accentHex;
+          } else if (localP >= 1 || wi < activeWordIdx) {
+            c.fillStyle = fgHex;
           } else {
-            c.fillStyle = hexToRgba(fg, 0.36);
+            c.fillStyle = hexToRgba(fgHex, 0.34);
           }
-          c.fillText(w.text, marginX + w.xOffset, drawY);
+          c.fillText(w.text, marginX + w.xOffset, rowCenterY + riseY);
         });
         c.restore();
       });
 
-      // Crisp 2px horizontal hairline progress rule synced to lineProgress
-      const ruleY = topY + currentLayout.totalHeight + 22;
-      const ruleW = Math.min(width - marginX * 2, width * 0.72);
-      c.fillStyle = hexToRgba(fg, 0.16);
-      c.fillRect(marginX, ruleY, ruleW, 2);
-      c.fillStyle = accent;
-      c.fillRect(marginX, ruleY, ruleW * Math.max(0, Math.min(1, smoothedProgress)), 2);
-
-      // Clean next-line preview underneath
-      if (nextLayout && nextLayout.rows.length > 0 && frame.nextLine.trim()) {
-        c.save();
-        c.globalAlpha = lyricAlpha * 0.36;
-        c.font = nextLayout.fontCss;
-        setLetterSpacing(c, "-0.015em");
-        c.fillStyle = fg;
-        const nextY = ruleY + 34;
-        nextLayout.rows.slice(0, 2).forEach((row, i) => {
-          c.fillText(row.text, marginX, nextY + i * nextLayout!.lineHeightPx);
-        });
-        c.restore();
-      }
-    }
-
-    c.restore();
-  };
-
-  const drawEditorialScene = (c: CanvasRenderingContext2D, theme: ResolvedTheme, frame: SyncFrame) => {
-    lastMove = "editorial-flip";
-    const wipe = Math.max(0, Math.min(1, curtainSpring.value));
-    if (wipe >= 0.999) {
-      drawEditorialLayer(c, theme, frame, editorialInverted);
+      // Crisp 3px horizontal progress bar anchored underneath stack
+      const barY = topY + layout.totalHeight + 22;
+      const barW = Math.min(width - marginX * 2, width * 0.78);
+      c.fillStyle = hexToRgba(fgHex, 0.16);
+      c.fillRect(marginX, barY, barW, 3);
+      c.fillStyle = accentHex;
+      c.fillRect(marginX, barY, barW * Math.max(0, Math.min(1, progress)), 3);
       return;
     }
 
-    // Draw outgoing surface underneath, then sweep a single crisp solid curtain rectangle
-    drawEditorialLayer(c, theme, frame, prevEditorialInverted);
-    c.save();
-    c.beginPath();
-    c.rect(0, 0, width * wipe, height);
-    c.clip();
-    drawEditorialLayer(c, theme, frame, editorialInverted);
-    c.restore();
+    // Centered massive stacked poster (Layout A: poster-knockout, Layout C: inverted-impact)
+    const centerX = width * 0.5;
+    const topY = height * 0.5 - layout.totalHeight * 0.5;
+    c.textAlign = "center";
+
+    layout.rows.forEach((row, idx) => {
+      const rowTop = topY + idx * layout.lineHeightPx;
+      const rowCenterY = rowTop + layout.lineHeightPx * 0.5;
+      const rStart = row.charStart / layout.totalChars;
+      const rEnd = row.charEnd / layout.totalChars;
+      const span = Math.max(1e-4, rEnd - rStart);
+      const localP = Math.max(0, Math.min(1, (progress - rStart) / span));
+
+      // Crisp baseline slit-rise per chunk (220ms easeOutExpo)
+      const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
+      const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08;
+      const drawY = rowCenterY + riseY;
+
+      const padX = layout.fontSize * 0.14;
+      const padY = layout.fontSize * 0.05;
+      const barLeft = centerX - row.width * 0.5 - padX;
+      const barFullW = row.width + padX * 2;
+      const barTop = drawY - layout.fontSize * 0.46 - padY;
+      const barH = layout.fontSize * 0.92 + padY * 2;
+
+      c.save();
+      c.beginPath();
+      c.rect(0, rowTop - padY - 6, width, layout.lineHeightPx + padY * 2 + 12);
+      c.clip();
+
+      // Base full-contrast typography (sharp, zero muddy fade)
+      c.fillStyle = fgHex;
+      c.fillText(row.text, centerX, drawY);
+
+      // Tight-hugging solid knockout bar snapping across the active chunk
+      if (localP > 0.001) {
+        const wipeW = barFullW * localP;
+        c.fillStyle = barColor;
+        c.fillRect(barLeft, barTop, wipeW, barH);
+
+        c.save();
+        c.beginPath();
+        c.rect(barLeft, barTop, wipeW, barH);
+        c.clip();
+        c.fillStyle = barInk;
+        c.fillText(row.text, centerX, drawY);
+        c.restore();
+      }
+
+      c.restore();
+    });
   };
 
-  const drawInterlude = (
+  const drawInstrumentalPoster = (
     c: CanvasRenderingContext2D,
     theme: ResolvedTheme,
-    frame: SyncFrame,
-    alpha: number
+    frame: SyncFrame
   ) => {
-    if (alpha <= 0.01) return;
+    const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
+    const fgHex = "#f4f2ee";
+    const accentHex = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+    const barInk = pickInkForBg(accentHex);
 
-    const isEditorial = presetId === "editorial-stack";
-    const fg = isEditorial
-      ? editorialInverted
-        ? EDITORIAL_LIGHT_FG
-        : EDITORIAL_DARK_FG
-      : "#f4f1ea";
-    const accent = isEditorial ? theme.mutedAccent : theme.accent;
-    const accent2 = isEditorial ? fg : theme.accent2;
-
-    c.save();
-    c.globalAlpha = alpha;
-
-    const marginX = Math.max(40, width * 0.085);
-    const centerY = height * 0.5;
-
-    // Track title & artist in crisp small-caps/tracked typography
-    c.textAlign = "left";
-    c.textBaseline = "middle";
+    c.fillStyle = bgHex;
+    c.fillRect(0, 0, width, height);
 
     const title = (frame.trackTitle.trim() || "INSTRUMENTAL").toUpperCase();
     const artist = frame.artist.trim().toUpperCase();
-    const titleSize = Math.max(20, Math.min(44, width * 0.034));
 
-    c.font = `700 ${titleSize.toFixed(1)}px ${theme.geometricStack}`;
-    setLetterSpacing(c, "0.06em");
-    c.fillStyle = fg;
-    c.fillText(title, marginX, centerY - 12);
+    // Oversized, tightly cropped track title spanning full canvas width (~96%)
+    const refSize = 100;
+    c.font = `900 ${refSize}px ${DISPLAY_FONT_STACK}`;
+    setLetterSpacing(c, "-0.045em");
+    const refW = Math.max(1, c.measureText(title).width);
+    const titleSize = Math.max(48, Math.min(height * 0.62, refSize * ((width * 0.96) / refW)));
 
-    if (artist) {
-      c.font = `600 ${Math.max(11, titleSize * 0.36).toFixed(1)}px ${theme.swissStack}`;
-      setLetterSpacing(c, "0.2em");
-      c.fillStyle = hexToRgba(fg, 0.52);
-      c.fillText(artist, marginX, centerY + titleSize * 0.72);
-    }
+    c.font = `900 ${titleSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+    setLetterSpacing(c, "-0.045em");
+    c.textAlign = "center";
+    c.textBaseline = "middle";
 
-    // 4 slow, smoothly interpolated architectural bars driven by sBass/sMid/sHigh/sRms
-    const barValues = [sBass, sMid, sHigh, sRms];
-    const barColors = [accent, accent2, accent, fg];
-    const barW = Math.max(10, Math.min(24, width * 0.018));
-    const barGap = Math.max(10, barW * 0.75);
-    const maxBarH = Math.min(180, height * 0.28);
-    const startX = width - marginX - (barValues.length * barW + (barValues.length - 1) * barGap);
+    const cy = height * 0.5;
+    c.fillStyle = hexToRgba(fgHex, 0.9);
+    c.fillText(title, width * 0.5, cy);
 
-    barValues.forEach((v, i) => {
-      const h = Math.max(12, v * maxBarH);
-      const bx = startX + i * (barW + barGap);
-      const by = centerY + maxBarH * 0.5 - h;
-      c.fillStyle = hexToRgba(barColors[i], i === 3 ? 0.35 : 0.85);
-      c.fillRect(bx, by, barW, h);
-    });
+    // Smooth full-height geometric bar wipe reacting to smoothed bass/mid
+    const sweepRatio = Math.max(0.14, Math.min(0.88, 0.16 + sBass * 0.52 + sMid * 0.24));
+    const wipeW = width * sweepRatio;
+    const wipeLeft = (width - wipeW) * 0.5;
 
+    c.save();
+    c.fillStyle = accentHex;
+    c.fillRect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
+    c.beginPath();
+    c.rect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
+    c.clip();
+    c.fillStyle = barInk;
+    c.fillText(title, width * 0.5, cy);
     c.restore();
+
+    // Crisp inverted artist bar anchored in negative space
+    if (artist) {
+      const artistSize = Math.max(12, Math.min(22, width * 0.016));
+      c.font = `800 ${artistSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+      setLetterSpacing(c, "0.18em");
+      const aw = c.measureText(artist).width;
+      const padX = 16;
+      const padY = 8;
+      const ay = cy + titleSize * 0.52 + 28;
+      c.fillStyle = fgHex;
+      c.fillRect(width * 0.5 - aw * 0.5 - padX, ay - artistSize * 0.5 - padY, aw + padX * 2, artistSize + padY * 2);
+      c.fillStyle = bgHex;
+      c.fillText(artist, width * 0.5, ay);
+    }
+  };
+
+  const applyClipForWipe = (c: CanvasRenderingContext2D, dir: WipeDir, edge: number) => {
+    c.beginPath();
+    if (dir === "ltr") {
+      c.rect(0, 0, width * edge, height);
+    } else if (dir === "rtl") {
+      c.rect(width * (1 - edge), 0, width * edge, height);
+    } else if (dir === "ttb") {
+      c.rect(0, 0, width, height * edge);
+    } else {
+      c.rect(0, height * (1 - edge), width, height * edge);
+    }
+    c.clip();
+  };
+
+  const drawShutterBar = (
+    c: CanvasRenderingContext2D,
+    dir: WipeDir,
+    t: number,
+    color: string
+  ) => {
+    // Leading solid panel sweeping across viewport in 260ms
+    const bandFrac = 0.24;
+    const pos = t * (1 + bandFrac) - bandFrac * 0.5;
+    c.fillStyle = color;
+    if (dir === "ltr") {
+      c.fillRect(width * (pos - bandFrac * 0.5), 0, width * bandFrac, height);
+    } else if (dir === "rtl") {
+      const rx = 1 - pos;
+      c.fillRect(width * (rx - bandFrac * 0.5), 0, width * bandFrac, height);
+    } else if (dir === "ttb") {
+      c.fillRect(0, height * (pos - bandFrac * 0.5), width, height * bandFrac);
+    } else {
+      const ry = 1 - pos;
+      c.fillRect(0, height * (ry - bandFrac * 0.5), width, height * bandFrac);
+    }
   };
 
   return {
@@ -656,29 +617,24 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         presetId,
         presetMode,
         presetLabel: PRESETS[presetId].label,
-        move: instrumentalGapSec > INSTRUMENTAL_DELAY_SEC ? "interlude" : lastMove,
+        move: lastMove,
         instrumentalGapSec,
       };
     },
     render(frame, bands, themeProfile): void {
       if (!ctx) return;
 
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastRenderTime) / 1000));
-      lastRenderTime = now;
+      const nowMs = performance.now();
+      const nowSec = nowMs * 0.001;
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastRenderMs) / 1000));
+      lastRenderMs = nowMs;
       const dtScale = dt * 60;
 
-      // Smooth audio envelopes (attack ~0.25, release ~0.06) — zero jitter
+      // Smoothed audio envelopes (never shake text x/y)
       sBass = smoothBand(sBass, bands.bass, dtScale);
       sMid = smoothBand(sMid, bands.mid, dtScale);
-      sHigh = smoothBand(sHigh, bands.high, dtScale);
       sRms = smoothBand(sRms, bands.rms, dtScale);
 
-      // Hysteresis for Poster knockout bars on high-energy sections
-      if (sRms > 0.36) highEnergyActive = true;
-      else if (sRms < 0.25) highEnergyActive = false;
-
-      // Auto-select preset on track change when mode is "auto"
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
       if (trackKey !== lastTrackKey && frame.trackTitle) {
         lastTrackKey = trackKey;
@@ -689,113 +645,73 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       const theme = resolveTheme(themeProfile);
-      const preset = PRESETS[presetId];
       const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
 
       if (!hasLine) {
+        // Clear all lyric text immediately so nothing lingers alone.
         instrumentalGapSec += dt;
+        lastLineText = "";
+        activeScene = null;
+        outgoingScene = null;
+        lastMove = "instrumental-poster";
+        drawInstrumentalPoster(ctx, theme, frame);
       } else {
         instrumentalGapSec = 0;
-      }
+        const lineChanged = frame.currentLine !== lastLineText;
 
-      // Editorial curtain wipe ONLY on major section/energy shifts (>= 9.5s cooldown)
-      if (
-        presetId === "editorial-stack" &&
-        sRms > 0.38 &&
-        now - lastFlipAt >= EDITORIAL_FLIP_COOLDOWN_MS
-      ) {
-        prevEditorialInverted = editorialInverted;
-        editorialInverted = !editorialInverted;
-        lastFlipAt = now;
-        curtainSpring.snap(0);
-        curtainSpring.setTarget(1);
-      }
-      curtainSpring.step(dt);
+        if (lineChanged || layoutDirty || !activeScene) {
+          if (lineChanged && activeScene && !layoutDirty) {
+            outgoingScene = activeScene;
+            wipeStartSec = nowSec;
+            wipeDir = WIPE_DIRS[lineCounter % WIPE_DIRS.length];
+            wipeColor = lineCounter % 2 === 0 ? theme.accent : "#f4f2ee";
+          } else {
+            outgoingScene = null;
+          }
 
-      // Recompute cached layouts only when line text, preset, or viewport changes
-      const lineChanged = frame.currentLine !== lastLineText;
-      const nextChanged = frame.nextLine !== lastNextText;
-      const presetChanged = presetId !== lastPresetRendered;
+          lastLineText = frame.currentLine;
+          layoutDirty = false;
+          lineCounter += 1;
+          smoothedProgress = Math.max(0, Math.min(1, frame.lineProgress));
 
-      if (lineChanged || presetChanged || layoutDirty) {
-        if (lineChanged && currentLayout && currentLayout.rows.length > 0 && !presetChanged) {
-          outgoingLayout = currentLayout;
-        } else if (presetChanged || layoutDirty) {
-          outgoingLayout = null;
+          const highEnergy = sRms > 0.32 || sBass > 0.5;
+          const move = pickNextMove(presetId, lastMove, highEnergy);
+          lastMove = move;
+          activeScene = makeScene(ctx, move, frame.currentLine, theme, nowSec, smoothedProgress);
+        } else if (frame.isPlaying) {
+          const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
+          if (rawTarget + 0.15 < smoothedProgress) {
+            smoothedProgress = rawTarget;
+          } else {
+            const alpha = 1 - Math.exp(-16 * dt);
+            smoothedProgress += (rawTarget - smoothedProgress) * alpha;
+          }
+          activeScene.progress = smoothedProgress;
         }
 
-        lastLineText = frame.currentLine;
-        lastPresetRendered = presetId;
-        smoothedProgress = Math.max(0, Math.min(1, frame.lineProgress));
-        transitionElapsed = 0;
+        const wipeT = Math.max(0, Math.min(1, (nowSec - wipeStartSec) / SHUTTER_WIPE_SEC));
 
-        const isEditorial = presetId === "editorial-stack";
-        const maxW = Math.max(260, width * (isEditorial ? 0.8 : 0.82));
-        const baseFontSize = Math.max(28, Math.min(78, width * 0.056));
-        const fontStack = isEditorial ? theme.swissStack : theme.geometricStack;
+        if (outgoingScene && wipeT < 1) {
+          // Fast 260ms geometric shutter wipe cleanly swapping outgoing -> incoming
+          const eased = easeOutExpo(wipeT);
+          drawScene(ctx, outgoingScene, nowSec);
 
-        currentLayout = hasLine
-          ? buildLineLayout(
-              ctx,
-              frame.currentLine,
-              maxW,
-              baseFontSize,
-              fontStack,
-              preset.uppercase,
-              preset.letterSpacing,
-              Number.parseFloat(preset.lineHeight),
-              isEditorial ? "left" : "center"
-            )
-          : null;
-      } else if (frame.isPlaying) {
-        const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
-        if (rawTarget + 0.15 < smoothedProgress) {
-          smoothedProgress = rawTarget;
+          ctx.save();
+          applyClipForWipe(ctx, wipeDir, eased);
+          drawScene(ctx, activeScene, nowSec);
+          ctx.restore();
+
+          drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
         } else {
-          const alpha = 1 - Math.exp(-15 * dt);
-          smoothedProgress += (rawTarget - smoothedProgress) * alpha;
+          outgoingScene = null;
+          drawScene(ctx, activeScene, nowSec);
         }
       }
 
-      if (nextChanged || presetChanged || layoutDirty) {
-        lastNextText = frame.nextLine;
-        const isEditorial = presetId === "editorial-stack";
-        const maxW = Math.max(240, width * 0.78);
-        const nextSize = Math.max(15, Math.min(24, width * 0.02));
-        nextLayout = frame.nextLine.trim()
-          ? buildLineLayout(
-              ctx,
-              frame.nextLine,
-              maxW,
-              nextSize,
-              isEditorial ? theme.swissStack : theme.fontStack,
-              isEditorial,
-              "-0.015em",
-              1.28,
-              isEditorial ? "left" : "center"
-            )
-          : null;
-      }
-
-      layoutDirty = false;
-      transitionElapsed = Math.min(TRANSITION_DURATION_SEC, transitionElapsed + dt);
-
-      interludeSpring.setTarget(instrumentalGapSec > INSTRUMENTAL_DELAY_SEC ? 1 : 0);
-      const iVal = interludeSpring.step(dt);
-
-      // Single crisp Canvas 2D frame draw
-      if (presetId === "editorial-stack") {
-        drawEditorialScene(ctx, theme, frame);
-      } else {
-        drawPosterScene(ctx, theme, frame, now, presetId === "high-contrast");
-      }
-
-      drawInterlude(ctx, theme, frame, iVal);
-
-      // Static subtle noise pattern (zero per-frame redraw cost)
+      // Single static noise composite (zero per-frame redraw cost)
       if (grainPattern) {
         ctx.save();
-        ctx.globalAlpha = 0.03;
+        ctx.globalAlpha = 0.032;
         ctx.fillStyle = grainPattern;
         ctx.fillRect(0, 0, width, height);
         ctx.restore();

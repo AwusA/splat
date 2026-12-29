@@ -2,10 +2,10 @@ export type PresetId = "poster-block" | "editorial-stack" | "high-contrast";
 export type PresetMode = "auto" | PresetId;
 
 export type LayoutMove =
-  | "poster-clean"
   | "poster-knockout"
-  | "editorial-flip"
-  | "interlude";
+  | "swiss-editorial"
+  | "inverted-impact"
+  | "instrumental-poster";
 
 export interface PresetConfig {
   id: PresetId;
@@ -33,33 +33,33 @@ export const PRESET_MODES: readonly { id: PresetMode; label: string }[] = [
 export const PRESETS: Record<PresetId, PresetConfig> = {
   "poster-block": {
     id: "poster-block",
-    label: "Poster Clean",
+    label: "Poster Impact",
     hotkey: "1",
-    uppercase: false,
-    letterSpacing: "-0.03em",
-    lineHeight: "1.12",
-    springOmega: 15,
-    moves: ["poster-clean", "poster-knockout"],
+    uppercase: true,
+    letterSpacing: "-0.04em",
+    lineHeight: "0.92",
+    springOmega: 20,
+    moves: ["poster-knockout", "inverted-impact", "swiss-editorial"],
   },
   "editorial-stack": {
     id: "editorial-stack",
-    label: "Editorial Flip",
+    label: "Swiss Editorial",
     hotkey: "2",
     uppercase: true,
-    letterSpacing: "-0.035em",
-    lineHeight: "1.06",
-    springOmega: 14,
-    moves: ["editorial-flip"],
+    letterSpacing: "-0.04em",
+    lineHeight: "0.92",
+    springOmega: 18,
+    moves: ["swiss-editorial", "poster-knockout"],
   },
   "high-contrast": {
     id: "high-contrast",
-    label: "Poster High-Contrast",
+    label: "High-Contrast",
     hotkey: "3",
     uppercase: true,
-    letterSpacing: "-0.03em",
-    lineHeight: "1.08",
-    springOmega: 15,
-    moves: ["poster-knockout", "poster-clean"],
+    letterSpacing: "-0.04em",
+    lineHeight: "0.92",
+    springOmega: 22,
+    moves: ["inverted-impact", "poster-knockout"],
   },
 };
 

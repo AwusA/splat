@@ -1,5 +1,7 @@
+import { pickInkForBg } from "../styles/theme";
+
 const MAX_VISUAL_ROWS = 3;
-const FEATHER_HALF_PCT = 19; // ~38% feathered transition zone per row
+const FEATHER_HALF_PCT = 19; // ~38% feathered transition zone (ONLY for plain hero-sweep)
 
 const measureCanvas = document.createElement("canvas");
 const measureCtx = measureCanvas.getContext("2d");
@@ -9,16 +11,11 @@ export interface SplitLine {
   adlib: string;
 }
 
-/**
- * Separates parenthetical ad-libs `(yeah, yeah)` from main lyric text.
- * If the entire line is parenthetical, promotes its inner text as main so it stays visible.
- */
 export function splitMainAndAdlib(rawLine: string): SplitLine {
   const trimmed = rawLine.trim();
   if (!trimmed) {
     return { main: "", adlib: "" };
   }
-
   const adlibs: string[] = [];
   const main = trimmed
     .replace(/\(([^)]+)\)/g, (_full, inner: string) => {
@@ -35,10 +32,6 @@ export function splitMainAndAdlib(rawLine: string): SplitLine {
   return { main, adlib: adlibs.join(" · ") };
 }
 
-/**
- * Pre-measures and wraps a line off-screen using Canvas 2D `measureText`
- * so the rAF loop never triggers DOM layout reflow.
- */
 export function wrapLineForWidth(
   text: string,
   fontCss: string,
@@ -46,22 +39,17 @@ export function wrapLineForWidth(
   maxRows = MAX_VISUAL_ROWS
 ): string[] {
   const clean = text.trim();
-  if (!clean) {
-    return [];
-  }
+  if (!clean) return [];
   const words = clean.split(/\s+/);
   if (words.length === 1 || maxWidthPx <= 0 || !measureCtx) {
     return [clean];
   }
-
   measureCtx.font = fontCss;
   const fullWidth = measureCtx.measureText(clean).width;
   if (fullWidth <= maxWidthPx) {
     return [clean];
   }
-
-  // Greedy balanced wrap: target width slightly tighter than maxWidth so 2-line wraps look even.
-  const targetWidth = Math.min(maxWidthPx, fullWidth / Math.ceil(fullWidth / maxWidthPx) * 1.12);
+  const targetWidth = Math.min(maxWidthPx, (fullWidth / Math.ceil(fullWidth / maxWidthPx)) * 1.12);
   const rows: string[] = [];
   let current = words[0];
 
@@ -80,7 +68,11 @@ export function wrapLineForWidth(
   return rows;
 }
 
-export interface RowSweepSpan {
+// ---------------------------------------------------------------------------
+// 0. Plain Minimal Hero Feathered Sweep (ONLY move allowed to use a gradient)
+// ---------------------------------------------------------------------------
+
+interface RowSweepSpan {
   el: HTMLSpanElement;
   charStart: number;
   charEnd: number;
@@ -88,6 +80,7 @@ export interface RowSweepSpan {
 
 export interface FeatheredLineView {
   root: HTMLDivElement;
+  setVisible(visible: boolean): void;
   updateText(
     rows: string[],
     fontSizePx: number,
@@ -96,45 +89,33 @@ export interface FeatheredLineView {
     letterSpacing: string,
     lineHeight: string
   ): void;
-  updateSweep(progress: number, activeColor: string, dimColor: string, glowCss: string): void;
+  updateSweep(progress: number, activeColor: string, dimColor: string): void;
 }
 
-/**
- * Renders each wrapped row as an independent `white-space: nowrap` block span
- * so row 1 sweeps completely left-to-right BEFORE row 2 begins.
- */
 export function createFeatheredLineView(): FeatheredLineView {
   const root = document.createElement("div");
-  root.style.display = "flex";
+  root.style.display = "none";
   root.style.flexDirection = "column";
   root.style.alignItems = "center";
+  root.style.textAlign = "center";
   root.style.position = "relative";
-  root.style.zIndex = "3";
+  root.style.zIndex = "4";
 
   let rowSpans: RowSweepSpan[] = [];
   let totalChars = 1;
 
   return {
     root,
-    updateText(
-      rows: string[],
-      fontSizePx: number,
-      fontStack: string,
-      uppercase: boolean,
-      letterSpacing: string,
-      lineHeight: string
-    ): void {
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "flex" : "none";
+    },
+    updateText(rows, fontSizePx, fontStack, uppercase, letterSpacing, lineHeight): void {
       root.innerHTML = "";
       rowSpans = [];
-
-      const safeRows = rows.length > 0 ? rows : [];
-      totalChars = Math.max(
-        1,
-        safeRows.reduce((sum, r) => sum + Math.max(1, r.length), 0)
-      );
+      totalChars = Math.max(1, rows.reduce((s, r) => s + Math.max(1, r.length), 0));
 
       let cursor = 0;
-      for (const rowText of safeRows) {
+      for (const rowText of rows) {
         const span = document.createElement("span");
         span.textContent = rowText;
         span.style.display = "block";
@@ -158,7 +139,7 @@ export function createFeatheredLineView(): FeatheredLineView {
         cursor += len;
       }
     },
-    updateSweep(progress: number, activeColor: string, dimColor: string, glowCss: string): void {
+    updateSweep(progress, activeColor, dimColor): void {
       const p = Math.max(0, Math.min(1, progress));
       for (const row of rowSpans) {
         const rStart = row.charStart / totalChars;
@@ -166,7 +147,6 @@ export function createFeatheredLineView(): FeatheredLineView {
         const spanLen = Math.max(1e-4, rEnd - rStart);
         const localP = Math.max(0, Math.min(1, (p - rStart) / spanLen));
 
-        // Sweep center across [-15%, 115%] sequentially per visual row.
         const centerPct = -15 + localP * 130;
         const stopA = centerPct - FEATHER_HALF_PCT;
         const stopB = centerPct + FEATHER_HALF_PCT;
@@ -178,219 +158,587 @@ export function createFeatheredLineView(): FeatheredLineView {
         } else {
           row.el.style.backgroundImage = `linear-gradient(90deg, ${activeColor} ${stopA.toFixed(1)}%, ${dimColor} ${stopB.toFixed(1)}%)`;
         }
-        row.el.style.filter = glowCss;
       }
     },
   };
 }
 
-export interface EchoTrailView {
+// ---------------------------------------------------------------------------
+// 1. Poster Block Primitives (solid inverted tight bars, 3x3 masked grid, ±18° scatter)
+// ---------------------------------------------------------------------------
+
+export interface PosterBarsView {
   root: HTMLDivElement;
-  update(
+  setVisible(visible: boolean): void;
+  updateText(
     rows: string[],
     fontSizePx: number,
     fontStack: string,
-    uppercase: boolean,
-    letterSpacing: string,
-    lineHeight: string,
-    color: string
+    accent: string,
+    accent2: string,
+    lineParity: number
   ): void;
-  setVisibility(opacity: number, spreadPx: number): void;
+  updateWipe(progress: number, beatFlash: number): void;
 }
 
-export function createEchoTrailView(): EchoTrailView {
+export function createPosterBarsView(): PosterBarsView {
   const root = document.createElement("div");
-  root.style.position = "absolute";
+  root.style.display = "none";
+  root.style.flexDirection = "column";
+  root.style.alignItems = "center";
+  root.style.gap = "10px";
+  root.style.position = "relative";
+  root.style.zIndex = "4";
+
+  let rowItems: { el: HTMLDivElement; charStart: number; charEnd: number }[] = [];
+  let totalChars = 1;
+
+  return {
+    root,
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "flex" : "none";
+    },
+    updateText(rows, fontSizePx, fontStack, accent, accent2, lineParity): void {
+      root.innerHTML = "";
+      rowItems = [];
+      totalChars = Math.max(1, rows.reduce((s, r) => s + Math.max(1, r.length), 0));
+
+      const barPalette = ["#f2f2f0", accent, accent2];
+      let cursor = 0;
+
+      rows.forEach((rowText, idx) => {
+        const bar = document.createElement("div");
+        bar.textContent = rowText.toUpperCase();
+        bar.style.display = "inline-block";
+        bar.style.whiteSpace = "nowrap";
+        bar.style.fontFamily = fontStack;
+        bar.style.fontSize = `${fontSizePx.toFixed(1)}px`;
+        bar.style.fontWeight = "900";
+        bar.style.lineHeight = "0.98";
+        bar.style.letterSpacing = "-0.03em";
+        bar.style.padding = "0.08em 0.2em 0.04em 0.2em";
+        bar.style.willChange = "clip-path, transform";
+
+        // Alternating tight-hugging solid bars with automatic inverted ink.
+        const usePlainDark = rows.length >= 2 && idx === 0 && lineParity % 3 === 0;
+        if (usePlainDark) {
+          bar.style.background = "transparent";
+          bar.style.color = "#f2f2f0";
+        } else {
+          const barBg = barPalette[(lineParity + idx) % barPalette.length];
+          bar.style.background = barBg;
+          bar.style.color = pickInkForBg(barBg);
+        }
+
+        root.appendChild(bar);
+        const len = Math.max(1, rowText.length);
+        rowItems.push({ el: bar, charStart: cursor, charEnd: cursor + len });
+        cursor += len;
+      });
+    },
+    updateWipe(progress, beatFlash): void {
+      const p = Math.max(0, Math.min(1, progress));
+      // Hard shutter wipe reveal per bar — crisp clip-path, zero gradients.
+      for (let i = 0; i < rowItems.length; i++) {
+        const item = rowItems[i];
+        const rStart = item.charStart / totalChars;
+        const rEnd = item.charEnd / totalChars;
+        const span = Math.max(1e-4, rEnd - rStart);
+        const local = Math.max(0, Math.min(1, (p - rStart) / (span * 0.55)));
+        const rightInset = ((1 - local) * 100).toFixed(1);
+        item.el.style.clipPath = `inset(0 ${rightInset}% 0 0)`;
+        const punchX = i % 2 === 0 ? beatFlash * 6 : -beatFlash * 6;
+        item.el.style.transform = `translate3d(${punchX.toFixed(1)}px, 0, 0)`;
+      }
+    },
+  };
+}
+
+export interface PosterGridView {
+  root: HTMLDivElement;
+  setVisible(visible: boolean): void;
+  update(phrase: string, fontStack: string, accent: string, accent2: string, parity: number): void;
+  updateDrift(nowMs: number, bass: number, isPlaying: boolean): void;
+}
+
+/**
+ * Full-bleed 3x3 tiled chorus grid: alternating solid accent / accent2 cell
+ * backgrounds with thick solid #111111 horizontal bars masking each cell.
+ * Drift runs strictly on continuous `performance.now()` (never resets on line change).
+ */
+export function createPosterGridView(): PosterGridView {
+  const root = document.createElement("div");
+  root.style.position = "fixed";
   root.style.inset = "0";
-  root.style.display = "flex";
+  root.style.display = "none";
+  root.style.gridTemplateColumns = "repeat(3, 1fr)";
+  root.style.gridTemplateRows = "repeat(3, 1fr)";
+  root.style.gap = "4px";
+  root.style.background = "#111111";
+  root.style.zIndex = "3";
+  root.style.overflow = "hidden";
+
+  const cells: { cell: HTMLDivElement; bar: HTMLDivElement; text: HTMLSpanElement }[] = [];
+  for (let i = 0; i < 9; i++) {
+    const cell = document.createElement("div");
+    cell.style.position = "relative";
+    cell.style.display = "flex";
+    cell.style.alignItems = "center";
+    cell.style.justifyContent = "center";
+    cell.style.overflow = "hidden";
+
+    const bar = document.createElement("div");
+    bar.style.position = "absolute";
+    bar.style.left = "-4%";
+    bar.style.right = "-4%";
+    bar.style.height = "46%";
+    bar.style.background = "#111111";
+    bar.style.display = "flex";
+    bar.style.alignItems = "center";
+    bar.style.justifyContent = "center";
+
+    const text = document.createElement("span");
+    text.style.fontWeight = "900";
+    text.style.textTransform = "uppercase";
+    text.style.letterSpacing = "-0.03em";
+    text.style.whiteSpace = "nowrap";
+    text.style.fontSize = "clamp(18px, 2.4vw, 34px)";
+    text.style.color = "#f2f2f0";
+    text.style.willChange = "transform";
+
+    bar.appendChild(text);
+    cell.appendChild(bar);
+    root.appendChild(cell);
+    cells.push({ cell, bar, text });
+  }
+
+  return {
+    root,
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "grid" : "none";
+    },
+    update(phrase, fontStack, accent, accent2, parity): void {
+      const words = phrase.trim().toUpperCase().split(/\s+/).filter(Boolean);
+      const shortPhrase = words.slice(0, 3).join(" ") || " ";
+      cells.forEach(({ cell, text }, i) => {
+        const bg = (i + parity) % 2 === 0 ? accent : accent2;
+        cell.style.background = bg;
+        const label = words.length > 3 && i % 2 === 1 ? words.slice(0, 2).join(" ") : shortPhrase;
+        if (text.textContent !== label) {
+          text.textContent = label;
+        }
+        text.style.fontFamily = fontStack;
+      });
+    },
+    updateDrift(nowMs, bass, isPlaying): void {
+      if (root.style.display === "none") return;
+      const t = nowMs * 0.001;
+      const speed = isPlaying ? 38 : 6;
+      const wave = ((t * speed) % 160) - 80;
+      const scale = 1 + bass * 0.04;
+      cells.forEach(({ bar, text }, i) => {
+        const row = Math.floor(i / 3);
+        const dir = row % 2 === 0 ? 1 : -1;
+        text.style.transform = `translate3d(${(dir * wave * 0.65).toFixed(1)}px, 0, 0)`;
+        bar.style.transform = `scaleY(${scale.toFixed(3)})`;
+      });
+    },
+  };
+}
+
+export interface PosterDiagonalView {
+  root: HTMLDivElement;
+  setVisible(visible: boolean): void;
+  update(phrase: string, fontStack: string, accent: string, accent2: string, angleDeg: number): void;
+  updateDrift(nowMs: number, bass: number, isPlaying: boolean): void;
+}
+
+/**
+ * Full-frame ±18° diagonal repeat scatter with alternating full-opacity
+ * inverted color bars drifting continuously from `performance.now()`.
+ */
+export function createPosterDiagonalView(): PosterDiagonalView {
+  const root = document.createElement("div");
+  root.style.position = "fixed";
+  root.style.inset = "-25%";
+  root.style.display = "none";
   root.style.flexDirection = "column";
   root.style.alignItems = "center";
   root.style.justifyContent = "center";
-  root.style.pointerEvents = "none";
-  root.style.zIndex = "2";
-
-  const makeLayer = () => {
-    const el = document.createElement("div");
-    el.style.position = "absolute";
-    el.style.display = "flex";
-    el.style.flexDirection = "column";
-    el.style.alignItems = "center";
-    el.style.textAlign = "center";
-    el.style.fontWeight = "800";
-    el.style.willChange = "transform, opacity";
-    root.appendChild(el);
-    return el;
-  };
-
-  const layerA = makeLayer();
-  const layerB = makeLayer();
-
-  return {
-    root,
-    update(rows, fontSizePx, fontStack, uppercase, letterSpacing, lineHeight, color): void {
-      for (const layer of [layerA, layerB]) {
-        layer.innerHTML = "";
-        layer.style.fontFamily = fontStack;
-        layer.style.fontSize = `${fontSizePx.toFixed(1)}px`;
-        layer.style.letterSpacing = letterSpacing;
-        layer.style.lineHeight = lineHeight;
-        layer.style.textTransform = uppercase ? "uppercase" : "none";
-        layer.style.color = color;
-        for (const r of rows) {
-          const s = document.createElement("span");
-          s.textContent = r;
-          s.style.display = "block";
-          s.style.whiteSpace = "nowrap";
-          layer.appendChild(s);
-        }
-      }
-    },
-    setVisibility(opacity: number, spreadPx: number): void {
-      const op = Math.max(0, Math.min(1, opacity));
-      layerA.style.opacity = (op * 0.24).toFixed(3);
-      layerB.style.opacity = (op * 0.12).toFixed(3);
-      layerA.style.transform = `translate3d(${(-spreadPx).toFixed(1)}px, ${(spreadPx * 0.18).toFixed(1)}px, 0)`;
-      layerB.style.transform = `translate3d(${(spreadPx * 1.45).toFixed(1)}px, ${(-spreadPx * 0.22).toFixed(1)}px, 0)`;
-    },
-  };
-}
-
-export interface BlockMaskView {
-  el: HTMLDivElement;
-  update(color: string, opacity: number, scaleX: number, tiltDeg: number, widthPx: number, heightPx: number): void;
-}
-
-export function createBlockMaskView(): BlockMaskView {
-  const el = document.createElement("div");
-  el.style.position = "absolute";
-  el.style.left = "50%";
-  el.style.top = "50%";
-  el.style.zIndex = "1";
-  el.style.pointerEvents = "none";
-  el.style.transformOrigin = "left center";
-  el.style.willChange = "transform, opacity";
-
-  return {
-    el,
-    update(color, opacity, scaleX, tiltDeg, widthPx, heightPx): void {
-      el.style.width = `${Math.max(0, widthPx).toFixed(0)}px`;
-      el.style.height = `${Math.max(0, heightPx).toFixed(0)}px`;
-      el.style.marginLeft = `${(-widthPx * 0.5).toFixed(0)}px`;
-      el.style.marginTop = `${(-heightPx * 0.5).toFixed(0)}px`;
-      el.style.background = color;
-      el.style.opacity = Math.max(0, Math.min(1, opacity)).toFixed(3);
-      el.style.transform = `rotate(${tiltDeg.toFixed(2)}deg) scaleX(${Math.max(0, scaleX).toFixed(3)})`;
-    },
-  };
-}
-
-export interface GhostAdlibView {
-  el: HTMLDivElement;
-  updateText(text: string, fontStack: string, color: string): void;
-  setState(opacity: number, shiftX: number): void;
-}
-
-export function createGhostAdlibView(): GhostAdlibView {
-  const el = document.createElement("div");
-  el.style.position = "absolute";
-  el.style.inset = "0";
-  el.style.display = "flex";
-  el.style.alignItems = "center";
-  el.style.justifyContent = "center";
-  el.style.fontSize = "clamp(88px, 16vw, 220px)";
-  el.style.fontWeight = "800";
-  el.style.fontStyle = "italic";
-  el.style.letterSpacing = "-0.04em";
-  el.style.whiteSpace = "nowrap";
-  el.style.textTransform = "uppercase";
-  el.style.pointerEvents = "none";
-  el.style.zIndex = "1";
-  el.style.willChange = "transform, opacity";
-
-  return {
-    el,
-    updateText(text, fontStack, color): void {
-      if (el.textContent !== text) {
-        el.textContent = text;
-      }
-      el.style.fontFamily = fontStack;
-      el.style.color = color;
-    },
-    setState(opacity, shiftX): void {
-      el.style.opacity = Math.max(0, Math.min(1, opacity)).toFixed(3);
-      el.style.transform = `translate3d(${shiftX.toFixed(1)}px, 0, 0)`;
-    },
-  };
-}
-
-export interface TiledGridView {
-  root: HTMLDivElement;
-  update(phrase: string, dense: boolean, fontStack: string, color: string, accent: string): void;
-  setState(opacity: number, scrollPx: number, beatScale: number): void;
-}
-
-export function createTiledGridView(): TiledGridView {
-  const root = document.createElement("div");
-  root.style.position = "absolute";
-  root.style.inset = "-6%";
-  root.style.display = "grid";
-  root.style.gap = "12px";
-  root.style.alignItems = "center";
-  root.style.justifyItems = "center";
+  root.style.gap = "14px";
+  root.style.zIndex = "3";
   root.style.overflow = "hidden";
   root.style.pointerEvents = "none";
-  root.style.zIndex = "1";
-  root.style.willChange = "opacity, transform";
+  root.style.willChange = "transform";
 
-  let cells: HTMLDivElement[] = [];
-  let currentCount = 0;
+  const rows: { wrap: HTMLDivElement; bars: HTMLSpanElement[] }[] = [];
+  for (let r = 0; r < 7; r++) {
+    const wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.gap = "16px";
+    wrap.style.whiteSpace = "nowrap";
+    wrap.style.willChange = "transform";
+    const bars: HTMLSpanElement[] = [];
+    for (let c = 0; c < 4; c++) {
+      const span = document.createElement("span");
+      span.style.display = "inline-block";
+      span.style.fontWeight = "900";
+      span.style.textTransform = "uppercase";
+      span.style.letterSpacing = "-0.03em";
+      span.style.fontSize = "clamp(34px, 5vw, 68px)";
+      span.style.lineHeight = "0.95";
+      span.style.padding = "0.08em 0.24em 0.04em 0.24em";
+      wrap.appendChild(span);
+      bars.push(span);
+    }
+    root.appendChild(wrap);
+    rows.push({ wrap, bars });
+  }
+
+  let currentAngle = -18;
 
   return {
     root,
-    update(phrase, dense, fontStack, color, accent): void {
-      const cols = dense ? 3 : 2;
-      const rows = dense ? 3 : 2;
-      const count = cols * rows;
-      root.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
-      root.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
-
-      if (count !== currentCount) {
-        root.innerHTML = "";
-        cells = [];
-        currentCount = count;
-        for (let i = 0; i < count; i++) {
-          const cell = document.createElement("div");
-          cell.style.fontWeight = "800";
-          cell.style.textTransform = "uppercase";
-          cell.style.whiteSpace = "nowrap";
-          cell.style.letterSpacing = "-0.03em";
-          cell.style.willChange = "transform";
-          root.appendChild(cell);
-          cells.push(cell);
-        }
-      }
-
-      const display = phrase.trim() || " ";
-      const fontSize = dense ? "clamp(18px, 2.5vw, 34px)" : "clamp(24px, 3.4vw, 48px)";
-      cells.forEach((cell, i) => {
-        if (cell.textContent !== display) {
-          cell.textContent = display;
-        }
-        cell.style.fontFamily = fontStack;
-        cell.style.fontSize = fontSize;
-        cell.style.color = i % 2 === 0 ? color : accent;
-        cell.style.opacity = i % 2 === 0 ? "0.18" : "0.14";
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "flex" : "none";
+    },
+    update(phrase, fontStack, accent, accent2, angleDeg): void {
+      currentAngle = angleDeg;
+      const palette = ["#f2f2f0", accent, accent2];
+      const text = (phrase.trim() || " ").toUpperCase();
+      rows.forEach(({ bars }, rIdx) => {
+        bars.forEach((span, cIdx) => {
+          if (span.textContent !== text) {
+            span.textContent = text;
+          }
+          const bg = palette[(rIdx + cIdx) % palette.length];
+          span.style.background = bg;
+          span.style.color = pickInkForBg(bg);
+          span.style.fontFamily = fontStack;
+        });
       });
     },
-    setState(opacity, scrollPx, beatScale): void {
-      const op = Math.max(0, Math.min(1, opacity));
-      root.style.opacity = op.toFixed(3);
-      if (op < 0.01) return;
-      root.style.transform = `scale(${beatScale.toFixed(3)})`;
-      cells.forEach((cell, i) => {
-        const dir = Math.floor(i / 2) % 2 === 0 ? 1 : -1;
-        cell.style.transform = `translate3d(${(dir * scrollPx).toFixed(1)}px, 0, 0)`;
+    updateDrift(nowMs, bass, isPlaying): void {
+      if (root.style.display === "none") return;
+      const t = nowMs * 0.001;
+      const speed = isPlaying ? 52 : 8;
+      const offset = ((t * speed) % 240) - 120;
+      const scale = 1.06 + bass * 0.035;
+      root.style.transform = `rotate(${currentAngle}deg) scale(${scale.toFixed(3)})`;
+      rows.forEach(({ wrap }, rIdx) => {
+        const dir = rIdx % 2 === 0 ? 1 : -1;
+        wrap.style.transform = `translate3d(${(dir * offset).toFixed(1)}px, 0, 0)`;
       });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Editorial Stack (strict left-aligned Swiss neo-grotesque, 2px hairlines, 90° lockup)
+// ---------------------------------------------------------------------------
+
+export type EditorialMode = "stack" | "split" | "perp";
+
+export interface EditorialView {
+  root: HTMLDivElement;
+  setVisible(visible: boolean): void;
+  update(
+    mode: EditorialMode,
+    mainLine: string,
+    nextLine: string,
+    adlib: string,
+    fontStack: string,
+    fg: string,
+    mutedAccent: string
+  ): void;
+  updateProgress(progress: number, fg: string, mutedAccent: string): void;
+}
+
+export function createEditorialView(): EditorialView {
+  const root = document.createElement("div");
+  root.style.position = "fixed";
+  root.style.inset = "0";
+  root.style.display = "none";
+  root.style.flexDirection = "column";
+  root.style.justifyContent = "center";
+  root.style.alignItems = "flex-start";
+  root.style.padding = "8vh 7vw";
+  root.style.boxSizing = "border-box";
+  root.style.zIndex = "4";
+  root.style.pointerEvents = "none";
+
+  // Left vertical 2px hairline anchor
+  const vRule = document.createElement("div");
+  vRule.style.position = "absolute";
+  vRule.style.left = "4.2vw";
+  vRule.style.top = "14vh";
+  vRule.style.bottom = "14vh";
+  vRule.style.width = "2px";
+
+  const body = document.createElement("div");
+  body.style.display = "flex";
+  body.style.flexDirection = "column";
+  body.style.alignItems = "flex-start";
+  body.style.width = "100%";
+  body.style.gap = "14px";
+  body.style.position = "relative";
+
+  // Crisp single echo offset behind main line (NOT blurry)
+  const echoEl = document.createElement("div");
+  echoEl.style.position = "absolute";
+  echoEl.style.left = "0";
+  echoEl.style.top = "0";
+  echoEl.style.fontWeight = "800";
+  echoEl.style.textTransform = "uppercase";
+  echoEl.style.letterSpacing = "-0.04em";
+  echoEl.style.lineHeight = "0.98";
+  echoEl.style.opacity = "0.14";
+  echoEl.style.transform = "translate3d(18px, -10px, 0)";
+  echoEl.style.pointerEvents = "none";
+  echoEl.style.zIndex = "1";
+
+  const wordsRow = document.createElement("div");
+  wordsRow.style.display = "flex";
+  wordsRow.style.flexWrap = "wrap";
+  wordsRow.style.alignItems = "baseline";
+  wordsRow.style.gap = "0 0.24em";
+  wordsRow.style.position = "relative";
+  wordsRow.style.zIndex = "2";
+  wordsRow.style.maxWidth = "82vw";
+
+  // Crisp 2px horizontal rule extending across the frame
+  const hRuleWrap = document.createElement("div");
+  hRuleWrap.style.display = "flex";
+  hRuleWrap.style.alignItems = "center";
+  hRuleWrap.style.width = "100%";
+  hRuleWrap.style.gap = "18px";
+
+  const hRule = document.createElement("div");
+  hRule.style.height = "2px";
+  hRule.style.flex = "1";
+
+  const splitRightEl = document.createElement("span");
+  splitRightEl.style.fontWeight = "800";
+  splitRightEl.style.textTransform = "uppercase";
+  splitRightEl.style.letterSpacing = "-0.04em";
+  splitRightEl.style.whiteSpace = "nowrap";
+
+  hRuleWrap.append(hRule, splitRightEl);
+
+  const nextEl = document.createElement("div");
+  nextEl.style.fontWeight = "700";
+  nextEl.style.textTransform = "uppercase";
+  nextEl.style.letterSpacing = "-0.02em";
+  nextEl.style.fontSize = "clamp(16px, 2vw, 24px)";
+  nextEl.style.opacity = "0.34";
+  nextEl.style.maxWidth = "78vw";
+
+  // Exact 90° perpendicular word lockup
+  const perpEl = document.createElement("div");
+  perpEl.style.position = "fixed";
+  perpEl.style.right = "7vw";
+  perpEl.style.top = "50%";
+  perpEl.style.transformOrigin = "center center";
+  perpEl.style.transform = "translateY(-50%) rotate(90deg)";
+  perpEl.style.fontWeight = "900";
+  perpEl.style.textTransform = "uppercase";
+  perpEl.style.letterSpacing = "-0.03em";
+  perpEl.style.fontSize = "clamp(32px, 5vw, 68px)";
+  perpEl.style.whiteSpace = "nowrap";
+  perpEl.style.display = "none";
+
+  body.append(echoEl, wordsRow, hRuleWrap, nextEl);
+  root.append(vRule, body, perpEl);
+
+  let wordSpans: HTMLSpanElement[] = [];
+  let activeMode: EditorialMode = "stack";
+  let lastWordIdx = -1;
+
+  return {
+    root,
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "flex" : "none";
+    },
+    update(mode, mainLine, nextLine, adlib, fontStack, fg, mutedAccent): void {
+      activeMode = mode;
+      lastWordIdx = -1;
+      vRule.style.background = fg;
+      hRule.style.background = mutedAccent;
+
+      const words = mainLine.trim().toUpperCase().split(/\s+/).filter(Boolean);
+      const bigSize = "clamp(40px, 6.4vw, 94px)";
+
+      wordsRow.innerHTML = "";
+      wordSpans = [];
+
+      let primaryWords = words;
+      let rightText = "";
+      let perpText = "";
+
+      if (mode === "split" && words.length >= 2) {
+        const cut = Math.max(1, Math.ceil(words.length * 0.55));
+        primaryWords = words.slice(0, cut);
+        rightText = words.slice(cut).join(" ");
+      } else if (mode === "perp" && words.length >= 1) {
+        perpText = adlib ? adlib.toUpperCase() : words[words.length - 1];
+        primaryWords = adlib ? words : words.slice(0, Math.max(1, words.length - 1));
+      }
+
+      for (const w of primaryWords) {
+        const span = document.createElement("span");
+        span.textContent = w;
+        span.style.fontFamily = fontStack;
+        span.style.fontSize = bigSize;
+        span.style.fontWeight = "900";
+        span.style.letterSpacing = "-0.04em";
+        span.style.lineHeight = "0.96";
+        span.style.color = fg;
+        wordsRow.appendChild(span);
+        wordSpans.push(span);
+      }
+
+      echoEl.textContent = primaryWords.join(" ");
+      echoEl.style.fontFamily = fontStack;
+      echoEl.style.fontSize = bigSize;
+      echoEl.style.color = mutedAccent;
+      echoEl.style.display = mode === "stack" && primaryWords.length > 0 ? "block" : "none";
+
+      splitRightEl.textContent = rightText;
+      splitRightEl.style.fontFamily = fontStack;
+      splitRightEl.style.fontSize = "clamp(28px, 4.2vw, 58px)";
+      splitRightEl.style.color = mutedAccent;
+      splitRightEl.style.display = rightText ? "inline-block" : "none";
+
+      perpEl.textContent = perpText;
+      perpEl.style.fontFamily = fontStack;
+      perpEl.style.color = mutedAccent;
+      perpEl.style.display = perpText ? "block" : "none";
+
+      nextEl.textContent = nextLine.trim().toUpperCase();
+      nextEl.style.fontFamily = fontStack;
+      nextEl.style.color = fg;
+    },
+    updateProgress(progress, fg, mutedAccent): void {
+      if (wordSpans.length === 0) return;
+      const p = Math.max(0, Math.min(0.999, progress));
+      const idx = Math.floor(p * wordSpans.length);
+      if (idx === lastWordIdx) return;
+      lastWordIdx = idx;
+
+      wordSpans.forEach((span, i) => {
+        if (i === idx) {
+          if (activeMode === "split" || i % 2 === 1) {
+            // Crisp outline emphasis (-webkit-text-stroke)
+            span.style.color = "transparent";
+            span.style.setProperty("-webkit-text-stroke", `2px ${mutedAccent}`);
+            span.style.fontStyle = "italic";
+          } else {
+            span.style.color = mutedAccent;
+            span.style.setProperty("-webkit-text-stroke", "0px transparent");
+            span.style.fontStyle = "normal";
+          }
+        } else {
+          span.style.color = fg;
+          span.style.setProperty("-webkit-text-stroke", "0px transparent");
+          span.style.fontStyle = "normal";
+        }
+      });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Neon Tunnel Primitives (condensed glowing drop + negative-space micro drop)
+// ---------------------------------------------------------------------------
+
+export interface NeonDropView {
+  root: HTMLDivElement;
+  setVisible(visible: boolean): void;
+  updateText(rows: string[], fontSizePx: number, fontStack: string, ink: string, glowColor: string): void;
+  updateWipe(progress: number, beatFlash: number): void;
+}
+
+export function createNeonDropView(): NeonDropView {
+  const root = document.createElement("div");
+  root.style.display = "none";
+  root.style.flexDirection = "column";
+  root.style.alignItems = "center";
+  root.style.textAlign = "center";
+  root.style.position = "relative";
+  root.style.zIndex = "4";
+
+  let spans: HTMLSpanElement[] = [];
+
+  return {
+    root,
+    setVisible(visible: boolean): void {
+      root.style.display = visible ? "flex" : "none";
+    },
+    updateText(rows, fontSizePx, fontStack, ink, glowColor): void {
+      root.innerHTML = "";
+      spans = [];
+      for (const r of rows) {
+        const s = document.createElement("span");
+        s.textContent = r.toUpperCase();
+        s.style.display = "block";
+        s.style.whiteSpace = "nowrap";
+        s.style.fontFamily = fontStack;
+        s.style.fontSize = `${(fontSizePx * 1.16).toFixed(1)}px`;
+        s.style.fontWeight = "800";
+        s.style.lineHeight = "1.02";
+        s.style.letterSpacing = "0.04em";
+        s.style.color = ink;
+        s.style.textShadow = `0 0 18px ${glowColor}, 0 0 42px ${glowColor}`;
+        s.style.willChange = "clip-path, transform";
+        root.appendChild(s);
+        spans.push(s);
+      }
+    },
+    updateWipe(progress, beatFlash): void {
+      const p = Math.max(0, Math.min(1, progress));
+      const len = Math.max(1, spans.length);
+      spans.forEach((s, i) => {
+        const rStart = i / len;
+        const rEnd = (i + 1) / len;
+        const local = Math.max(0, Math.min(1, (p - rStart) / Math.max(1e-4, (rEnd - rStart) * 0.6)));
+        s.style.clipPath = `inset(0 ${((1 - local) * 100).toFixed(1)}% 0 0)`;
+        s.style.transform = `scale(${(1 + beatFlash * 0.04).toFixed(3)})`;
+      });
+    },
+  };
+}
+
+export interface NeonMicroView {
+  el: HTMLDivElement;
+  setVisible(visible: boolean): void;
+  update(word: string, fontStack: string, ink: string): void;
+}
+
+/**
+ * Negative-space drop: tiny, razor-sharp centered word suspended in massive empty space.
+ */
+export function createNeonMicroView(): NeonMicroView {
+  const el = document.createElement("div");
+  el.style.display = "none";
+  el.style.position = "relative";
+  el.style.zIndex = "4";
+  el.style.fontSize = "clamp(14px, 1.5vw, 20px)";
+  el.style.fontWeight = "700";
+  el.style.letterSpacing = "0.38em";
+  el.style.textTransform = "uppercase";
+  el.style.textAlign = "center";
+  el.style.whiteSpace = "nowrap";
+
+  return {
+    el,
+    setVisible(visible: boolean): void {
+      el.style.display = visible ? "block" : "none";
+    },
+    update(word, fontStack, ink): void {
+      const upper = word.trim().toUpperCase();
+      if (el.textContent !== upper) el.textContent = upper;
+      el.style.fontFamily = fontStack;
+      el.style.color = ink;
     },
   };
 }

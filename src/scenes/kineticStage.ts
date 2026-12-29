@@ -126,14 +126,27 @@ const GAP_INTERLUDE_MS = 5_500;
 const ICON_COOLDOWN_SEC = 3.0;
 const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
 const FOCAL_SENTIMENT_THRESHOLD = 0.45;
+const FOCAL_ATTACK_SEC = 0.27;
+const FOCAL_HOLD_SEC = 0.24;
+const FOCAL_RELEASE_SEC = 0.54;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
 
-function easeInOutCubic(t: number): number {
+function easeInOutExpo(t: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return t < 0.5
+    ? Math.pow(2, 20 * t - 10) * 0.5
+    : (2 - Math.pow(2, -20 * t + 10)) * 0.5;
+}
+
+function easeInOutQuint(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t < 0.5
+    ? 16 * t * t * t * t * t
+    : 1 - Math.pow(-2 * t + 2, 5) * 0.5;
 }
 
 interface FocalZoomTarget {
@@ -143,6 +156,8 @@ interface FocalZoomTarget {
   wStart: number;
   wEnd: number;
   maxScale: number;
+  triggered: boolean;
+  elapsedSec: number;
 }
 
 function easeOutExpo(t: number): number {
@@ -969,7 +984,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       if (!hasLine) {
         // Ease focal camera cleanly back to neutral during holds, exits, and interludes
-        const camBack = 1 - Math.exp(-5.0 * dt);
+        const camBack = 1 - Math.exp(-9.0 * dt);
         camScale += (1.0 - camScale) * camBack;
         camOffsetX += (0 - camOffsetX) * camBack;
         camOffsetY += (0 - camOffsetY) * camBack;
@@ -1106,6 +1121,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
                   wStart,
                   wEnd,
                   maxScale: 1.1 + Math.min(1, mag) * 0.06,
+                  triggered: false,
+                  elapsedSec: 0,
                 };
               }
             });
@@ -1121,6 +1138,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
                 wStart: Math.max(0, bestMatch.triggerProgress - estHalf),
                 wEnd: Math.min(1, bestMatch.triggerProgress + estHalf),
                 maxScale: 1.1 + Math.min(1, bestMatch.score * 0.7) * 0.05,
+                triggered: false,
+                elapsedSec: 0,
               };
             }
 
@@ -1173,25 +1192,35 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           pendingIcon.spawned = true;
         }
 
-        // Smooth cubic ease-in / hold / ease-out focal word camera transform
+        // Punchy real-time S-curve camera envelope:
+        // 0.27s easeInOutExpo push-in -> 0.24s hold -> 0.54s easeInOutQuint release
         let targetCamScale = 1.0;
         let targetCamOffX = 0;
         let targetCamOffY = 0;
         if (focalTarget) {
-          const p = activeScene.progress;
-          const enterStart = Math.max(0, focalTarget.wStart - 0.18);
-          const holdEnd = Math.min(0.92, Math.max(focalTarget.wEnd, focalTarget.wStart + 0.14));
-          const exitEnd = Math.min(0.98, holdEnd + 0.2);
+          const triggerAt = Math.max(0, focalTarget.wStart - 0.07);
+          if (!focalTarget.triggered && activeScene.progress >= triggerAt) {
+            focalTarget.triggered = true;
+            focalTarget.elapsedSec = 0;
+          }
 
           let env = 0;
-          if (p >= enterStart && p < focalTarget.wStart) {
-            const span = Math.max(1e-4, focalTarget.wStart - enterStart);
-            env = easeInOutCubic((p - enterStart) / span);
-          } else if (p >= focalTarget.wStart && p <= holdEnd) {
-            env = 1;
-          } else if (p > holdEnd && p < exitEnd) {
-            const span = Math.max(1e-4, exitEnd - holdEnd);
-            env = 1 - easeInOutCubic((p - holdEnd) / span);
+          if (focalTarget.triggered) {
+            if (frame.isPlaying) {
+              focalTarget.elapsedSec += dt;
+            }
+            const t = focalTarget.elapsedSec;
+            const holdEnd = FOCAL_ATTACK_SEC + FOCAL_HOLD_SEC;
+            const totalDur = holdEnd + FOCAL_RELEASE_SEC;
+            if (t < FOCAL_ATTACK_SEC) {
+              env = easeInOutExpo(t / FOCAL_ATTACK_SEC);
+            } else if (t < holdEnd) {
+              env = 1;
+            } else if (t < totalDur) {
+              env = 1 - easeInOutQuint((t - holdEnd) / FOCAL_RELEASE_SEC);
+            } else {
+              env = 0;
+            }
           }
 
           if (env > 0.001) {
@@ -1204,7 +1233,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
           }
         }
 
-        const camRate = targetCamScale > camScale ? 6.5 : 5.0;
+        const camRate = targetCamScale > camScale ? 22.0 : 16.0;
         const camEase = 1 - Math.exp(-camRate * dt);
         camScale += (targetCamScale - camScale) * camEase;
         camOffsetX += (targetCamOffX - camOffsetX) * camEase;

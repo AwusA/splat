@@ -6,13 +6,19 @@ export interface ControlPillCallbacks {
   onNudgeOffset(scope: OffsetScope, deltaMs: number): void;
   onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
   onSelectPresetMode(mode: PresetMode): void;
+  onToggleInk(): void;
   onToggleDebugHud(): void;
 }
 
 export interface ControlPill {
   reveal(): void;
   toggle(): void;
-  updateState(offsetMs: number, presetMode: PresetMode, debugVisible: boolean): void;
+  updateState(
+    offsetMs: number,
+    presetMode: PresetMode,
+    debugVisible: boolean,
+    inkEnabled: boolean
+  ): void;
   destroy(): void;
 }
 
@@ -141,6 +147,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
     presetWrap.appendChild(b);
   }
 
+  const inkBtn = makeBtn("Ink", () => cb.onToggleInk());
   const debugBtn = makeBtn("Debug HUD (D)", () => cb.onToggleDebugHud());
 
   pill.append(
@@ -154,6 +161,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
     makeDivider(),
     presetWrap,
     makeDivider(),
+    inkBtn,
     debugBtn
   );
   root.appendChild(pill);
@@ -210,7 +218,7 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
         reveal();
       }
     },
-    updateState(offsetMs, presetMode, debugVisible): void {
+    updateState(offsetMs, presetMode, debugVisible, inkEnabled): void {
       lastOffset = Math.round(offsetMs);
       if (!isDragging) {
         const valStr = String(Math.max(-2000, Math.min(2000, lastOffset)));
@@ -224,6 +232,9 @@ export function createControlPill(root: HTMLElement, cb: ControlPillCallbacks): 
         btn.style.background = active ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
         btn.style.color = active ? "#111111" : "#f2f2f0";
       });
+
+      inkBtn.style.background = inkEnabled ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
+      inkBtn.style.color = inkEnabled ? "#111111" : "#f2f2f0";
 
       debugBtn.style.background = debugVisible ? "#f4f1ea" : "rgba(255, 255, 255, 0.08)";
       debugBtn.style.color = debugVisible ? "#111111" : "#f2f2f0";

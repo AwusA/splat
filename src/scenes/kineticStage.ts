@@ -8,6 +8,7 @@ import {
 } from "../styles/presets";
 import { hexToRgba, pickInkForBg, resolveTheme, type ResolvedTheme } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
+import { createInkBlob } from "./inkBlob";
 
 export interface KineticStageInfo {
   presetId: PresetId;
@@ -23,6 +24,8 @@ export interface KineticStage {
   getPresetMode(): PresetMode;
   cyclePreset(): PresetId;
   getPreset(): PresetId;
+  toggleInk(): boolean;
+  isInkEnabled(): boolean;
   getInfo(): KineticStageInfo;
   render(frame: SyncFrame, bands: AudioBands, themeProfile: ThemeProfile, beatTriggered: boolean): void;
   destroy(): void;
@@ -235,6 +238,31 @@ function buildFullFrameLayout(
   };
 }
 
+function makeRowSweepGradient(
+  ctx: CanvasRenderingContext2D,
+  rowLeft: number,
+  rowWidth: number,
+  localP: number,
+  fgHex: string,
+  accentHex: string,
+  dimHex: string
+): string | CanvasGradient {
+  if (localP <= 0) return dimHex;
+  if (localP >= 1) return fgHex;
+
+  // Sweep center from -15% to 115% with a wide ~38% feathered transition zone.
+  const feather = Math.max(48, rowWidth * 0.38);
+  const center = rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+  const gStart = center - feather * 0.5;
+  const gEnd = center + feather * 0.5;
+
+  const grad = ctx.createLinearGradient(gStart, 0, gEnd, 0);
+  grad.addColorStop(0.0, fgHex);
+  grad.addColorStop(0.55, accentHex);
+  grad.addColorStop(1.0, dimHex);
+  return grad;
+}
+
 /**
  * Single High-DPI Canvas 2D renderer — full-frame kinetic poster typography.
  * Zero karaoke stack, zero lingering prev/next lines, zero DOM text jitter.
@@ -250,6 +278,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
   const ctx = canvas.getContext("2d", { alpha: false });
   const grainPattern = ctx ? createStaticGrainPattern(ctx) : null;
+  const inkBlob = createInkBlob();
 
   let width = 1;
   let height = 1;
@@ -274,7 +303,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   // Smoothed audio envelopes (attack ~0.22, release ~0.06 per frame)
   let sBass = 0;
   let sMid = 0;
+  let sHigh = 0;
   let sRms = 0;
+  let inkEnabled = true;
+  let blobScale = 0.85;
+  let blobAlpha = 0.3;
 
   let presetMode: PresetMode = "auto";
   let presetId: PresetId = "poster-block";
@@ -367,12 +400,23 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     };
   };
 
+  const drawInkBackdrop = (c: CanvasRenderingContext2D, alpha: number) => {
+    if (!inkEnabled || !inkBlob.isAvailable() || alpha <= 0.005) return;
+    c.save();
+    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.drawImage(inkBlob.canvas, 0, 0, width, height);
+    c.restore();
+  };
+
   const drawScene = (c: CanvasRenderingContext2D, s: SceneSnapshot, nowSec: number) => {
-    const { layout, bgHex, fgHex, accentHex, barColor, barInk, progress } = s;
+    const { layout, bgHex, fgHex, accentHex, progress } = s;
 
     // Crisp full-bleed solid surface
     c.fillStyle = bgHex;
     c.fillRect(0, 0, width, height);
+
+    // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
+    drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
 
     if (layout.rows.length === 0) return;
 
@@ -380,6 +424,12 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.font = layout.fontCss;
     setLetterSpacing(c, TRACKING_CSS);
     c.textBaseline = "middle";
+
+    const dimHex = hexToRgba(fgHex, s.move === "inverted-impact" ? 0.32 : 0.28);
+    const leadingTint =
+      s.move === "inverted-impact"
+        ? hexToRgba(fgHex, 0.72)
+        : accentHex;
 
     if (s.move === "swiss-editorial") {
       const marginX = Math.max(36, width * 0.085);
@@ -396,10 +446,6 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const rStart = row.charStart / layout.totalChars;
         const rEnd = row.charEnd / layout.totalChars;
         const localP = Math.max(0, Math.min(1, (progress - rStart) / Math.max(1e-4, rEnd - rStart)));
-        const activeWordIdx =
-          localP > 0 && localP < 1
-            ? Math.min(row.words.length - 1, Math.floor(localP * row.words.length))
-            : -1;
 
         // Crisp baseline slit-rise (220ms easeOutExpo)
         const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
@@ -410,16 +456,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         c.rect(marginX - 8, rowTop - 4, width - marginX, layout.lineHeightPx + 8);
         c.clip();
 
-        row.words.forEach((w, wi) => {
-          if (wi === activeWordIdx) {
-            c.fillStyle = accentHex;
-          } else if (localP >= 1 || wi < activeWordIdx) {
-            c.fillStyle = fgHex;
-          } else {
-            c.fillStyle = hexToRgba(fgHex, 0.34);
-          }
-          c.fillText(w.text, marginX + w.xOffset, rowCenterY + riseY);
-        });
+        c.fillStyle = makeRowSweepGradient(c, marginX, row.width, localP, fgHex, leadingTint, dimHex);
+        c.fillText(row.text, marginX, rowCenterY + riseY);
         c.restore();
       });
 
@@ -451,37 +489,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08;
       const drawY = rowCenterY + riseY;
 
-      const padX = layout.fontSize * 0.14;
-      const padY = layout.fontSize * 0.05;
-      const barLeft = centerX - row.width * 0.5 - padX;
-      const barFullW = row.width + padX * 2;
-      const barTop = drawY - layout.fontSize * 0.46 - padY;
-      const barH = layout.fontSize * 0.92 + padY * 2;
-
       c.save();
       c.beginPath();
-      c.rect(0, rowTop - padY - 6, width, layout.lineHeightPx + padY * 2 + 12);
+      c.rect(0, rowTop - 8, width, layout.lineHeightPx + 16);
       c.clip();
 
-      // Base full-contrast typography (sharp, zero muddy fade)
-      c.fillStyle = fgHex;
+      const rowLeft = centerX - row.width * 0.5;
+      c.fillStyle = makeRowSweepGradient(c, rowLeft, row.width, localP, fgHex, leadingTint, dimHex);
       c.fillText(row.text, centerX, drawY);
-
-      // Tight-hugging solid knockout bar snapping across the active chunk
-      if (localP > 0.001) {
-        const wipeW = barFullW * localP;
-        c.fillStyle = barColor;
-        c.fillRect(barLeft, barTop, wipeW, barH);
-
-        c.save();
-        c.beginPath();
-        c.rect(barLeft, barTop, wipeW, barH);
-        c.clip();
-        c.fillStyle = barInk;
-        c.fillText(row.text, centerX, drawY);
-        c.restore();
-      }
-
       c.restore();
     });
   };
@@ -499,6 +514,9 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.fillStyle = bgHex;
     c.fillRect(0, 0, width, height);
 
+    // Centerpiece swirling ink blob during instrumental breaks
+    drawInkBackdrop(c, blobAlpha);
+
     const title = (frame.trackTitle.trim() || "INSTRUMENTAL").toUpperCase();
     const artist = frame.artist.trim().toUpperCase();
 
@@ -515,23 +533,25 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.textBaseline = "middle";
 
     const cy = height * 0.5;
-    c.fillStyle = hexToRgba(fgHex, 0.9);
+    c.fillStyle = hexToRgba(fgHex, 0.92);
     c.fillText(title, width * 0.5, cy);
 
     // Smooth full-height geometric bar wipe reacting to smoothed bass/mid
-    const sweepRatio = Math.max(0.14, Math.min(0.88, 0.16 + sBass * 0.52 + sMid * 0.24));
-    const wipeW = width * sweepRatio;
-    const wipeLeft = (width - wipeW) * 0.5;
+    if (!inkEnabled || !inkBlob.isAvailable()) {
+      const sweepRatio = Math.max(0.14, Math.min(0.88, 0.16 + sBass * 0.52 + sMid * 0.24));
+      const wipeW = width * sweepRatio;
+      const wipeLeft = (width - wipeW) * 0.5;
 
-    c.save();
-    c.fillStyle = accentHex;
-    c.fillRect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
-    c.beginPath();
-    c.rect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
-    c.clip();
-    c.fillStyle = barInk;
-    c.fillText(title, width * 0.5, cy);
-    c.restore();
+      c.save();
+      c.fillStyle = accentHex;
+      c.fillRect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
+      c.beginPath();
+      c.rect(wipeLeft, cy - titleSize * 0.44, wipeW, titleSize * 0.88);
+      c.clip();
+      c.fillStyle = barInk;
+      c.fillText(title, width * 0.5, cy);
+      c.restore();
+    }
 
     // Crisp inverted artist bar anchored in negative space
     if (artist) {
@@ -612,6 +632,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     getPreset(): PresetId {
       return presetId;
     },
+    toggleInk(): boolean {
+      inkEnabled = !inkEnabled;
+      return inkEnabled;
+    },
+    isInkEnabled(): boolean {
+      return inkEnabled;
+    },
     getInfo(): KineticStageInfo {
       return {
         presetId,
@@ -639,6 +666,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       // Smoothed audio envelopes (never shake text x/y)
       sBass = smoothBand(sBass, bands.bass, dtScale);
       sMid = smoothBand(sMid, bands.mid, dtScale);
+      sHigh = smoothBand(sHigh, bands.high, dtScale);
       sRms = smoothBand(sRms, bands.rms, dtScale);
 
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
@@ -652,6 +680,30 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
       const theme = resolveTheme(themeProfile);
       const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
+
+      // Smoothly expand/brighten ink blob during instrumental breaks (> 1.5s)
+      const isInstrumentalCenter = !hasLine && instrumentalGapSec > 1.5;
+      const targetScale = isInstrumentalCenter ? 1.12 : 0.82;
+      const targetAlpha = isInstrumentalCenter ? 0.9 : 0.3;
+      const blobEase = 1 - Math.exp(-3.5 * dt);
+      blobScale += (targetScale - blobScale) * blobEase;
+      blobAlpha += (targetAlpha - blobAlpha) * blobEase;
+
+      if (inkEnabled && inkBlob.isAvailable()) {
+        const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+        const blobAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+        inkBlob.render(
+          dt,
+          width,
+          height,
+          { bass: sBass, mid: sMid, high: sHigh, rms: sRms },
+          blobAccent,
+          blobAccent2,
+          blobScale,
+          0.5,
+          0.5
+        );
+      }
 
       if (!hasLine) {
         // Clear all lyric text immediately so nothing lingers alone.
@@ -725,6 +777,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     },
     destroy(): void {
       window.removeEventListener("resize", resize);
+      inkBlob.destroy();
     },
   };
 }

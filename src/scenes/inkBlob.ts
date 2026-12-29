@@ -1,0 +1,339 @@
+import { hexToRgb } from "../styles/theme";
+
+export interface SmoothedBands {
+  bass: number;
+  mid: number;
+  high: number;
+  rms: number;
+}
+
+export interface InkBlobRenderer {
+  canvas: HTMLCanvasElement;
+  isAvailable(): boolean;
+  render(
+    dtSec: number,
+    width: number,
+    height: number,
+    bands: SmoothedBands,
+    accentHex: string,
+    accent2Hex: string,
+    scale: number,
+    centerXNorm: number,
+    centerYNorm: number
+  ): void;
+  destroy(): void;
+}
+
+const VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](
+  vec2(-1.0, -1.0),
+  vec2( 3.0, -1.0),
+  vec2(-1.0,  3.0)
+);
+out vec2 v_uv;
+void main() {
+  vec2 p = POS[gl_VertexID];
+  v_uv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform vec2 u_resolution;
+uniform vec2 u_center;
+uniform float u_time;
+uniform float u_swirl;
+uniform float u_bass;
+uniform float u_mid;
+uniform float u_high;
+uniform float u_rms;
+uniform float u_scale;
+uniform vec3 u_color1;
+uniform vec3 u_color2;
+uniform vec3 u_color3;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+// Smooth 2D value noise with quintic interpolation (zero spiky ridges)
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// 4-octave fBM with mild rotation between octaves for organic liquid flow
+float fbm(vec2 p) {
+  float val = 0.0;
+  float amp = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; i++) {
+    val += amp * vnoise(p);
+    p = rot * p * 2.02 + vec2(1.7, 9.2);
+    amp *= 0.5;
+  }
+  return val;
+}
+
+void main() {
+  vec2 aspect = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
+  vec2 p = (v_uv - u_center) * aspect;
+
+  // Radial coordinates for organic rounded lobes
+  float dist = length(p);
+  float angle = atan(p.y, p.x);
+  vec2 dir = vec2(cos(angle), sin(angle));
+
+  // Low-frequency smooth angular breathing lobes (no jagged spikes)
+  float lobeWave =
+      0.065 * sin(angle * 3.0 + u_time * 0.45) +
+      0.048 * sin(angle * 5.0 - u_time * 0.34) +
+      0.032 * cos(angle * 7.0 + u_time * 0.22);
+
+  float noiseLobe = (fbm(dir * 1.45 + vec2(u_time * 0.14, -u_time * 0.11)) - 0.5) * 0.20;
+  float breath = 1.0 + u_bass * 0.14 + u_rms * 0.05;
+  float baseRadius = 0.34 * u_scale * breath;
+  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * u_scale;
+  float radius = max(0.06, baseRadius + lobePush);
+
+  float edgeDist = dist - radius;
+  float aa = max(0.008, 2.2 / max(1.0, min(u_resolution.x, u_resolution.y)));
+  float mask = 1.0 - smoothstep(-aa * 1.4, aa * 1.4, edgeDist);
+
+  // Soft outer aura when highs lift
+  float aura = exp(-max(0.0, edgeDist) * 14.0) * (0.08 + u_high * 0.18);
+  if (mask <= 0.001 && aura <= 0.002) {
+    fragColor = vec4(0.0);
+    return;
+  }
+
+  // Two-stage domain-warped fBM for liquid ink swirling inside the blob
+  float warpAmt = 1.35 + u_mid * 0.75 + u_rms * 0.55;
+  vec2 np = p * (2.6 / max(0.35, u_scale)) + vec2(u_swirl * 0.18, -u_swirl * 0.13);
+
+  vec2 q = vec2(
+    fbm(np + vec2(0.0, 0.0)),
+    fbm(np + vec2(5.2, 1.3) + vec2(u_swirl * 0.12))
+  );
+
+  vec2 r = vec2(
+    fbm(np + warpAmt * q + vec2(1.7, 9.2) + 0.15 * u_swirl),
+    fbm(np + warpAmt * q + vec2(8.3, 2.8) - 0.12 * u_swirl)
+  );
+
+  float f = fbm(np + warpAmt * r);
+
+  // Blend accent, accent2, and softly shifted complement like marbled ink
+  vec3 col = mix(u_color1, u_color2, smoothstep(0.18, 0.62, f));
+  col = mix(col, u_color3, smoothstep(0.55, 0.90, length(q) * 0.65 + r.x * 0.35));
+
+  // Subtle internal depth shading + silky gloss band
+  float interiorDepth = smoothstep(0.0, -radius * 0.85, edgeDist);
+  col *= 0.82 + 0.24 * interiorDepth;
+
+  float sheen = smoothstep(0.45, 0.78, fbm(np * 1.4 + r * 0.8 - vec2(0.4, 0.6)));
+  col += vec3(0.06, 0.06, 0.08) * sheen;
+
+  // Soft luminous rim highlight driven by smoothed highs
+  float rim = smoothstep(-0.075, -0.002, edgeDist) * (1.0 - smoothstep(-0.002, 0.025, edgeDist));
+  vec3 rimColor = mix(u_color2, vec3(1.0), 0.45);
+  col += rimColor * rim * (0.22 + u_high * 0.48);
+
+  // Subtle vignette fade near outer rim of silhouette
+  float alpha = clamp(mask, 0.0, 1.0);
+  vec3 finalRgb = col * alpha + mix(u_color1, u_color2, 0.5) * aura * (1.0 - alpha);
+  float finalA = clamp(alpha + aura * (1.0 - alpha), 0.0, 1.0);
+
+  fragColor = vec4(finalRgb, finalA);
+}
+`;
+
+function compileShader(
+  gl: WebGL2RenderingContext,
+  type: number,
+  source: string
+): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    console.warn("[inkBlob] shader compile error:", gl.getShaderInfoLog(shader));
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function rgbToUnitVec3(hex: string): [number, number, number] {
+  const [r, g, b] = hexToRgb(hex);
+  return [r / 255, g / 255, b / 255];
+}
+
+function softComplementRgb(hex: string): [number, number, number] {
+  const [r, g, b] = hexToRgb(hex);
+  // Rotate RGB channels softly toward a warm/luminous complement without neon harshness.
+  const cr = (255 - r) * 0.65 + g * 0.35;
+  const cg = (255 - g) * 0.62 + b * 0.38;
+  const cb = (255 - b) * 0.65 + r * 0.35;
+  return [
+    Math.max(0.18, Math.min(0.96, cr / 255)),
+    Math.max(0.18, Math.min(0.96, cg / 255)),
+    Math.max(0.18, Math.min(0.96, cb / 255)),
+  ];
+}
+
+/**
+ * Lightweight WebGL2 domain-warped fBM liquid ink blob overlay renderer.
+ * Gracefully degrades to a no-op if WebGL2 is unavailable.
+ */
+export function createInkBlob(): InkBlobRenderer {
+  const canvas = document.createElement("canvas");
+  canvas.width = 2;
+  canvas.height = 2;
+
+  const gl = canvas.getContext("webgl2", {
+    alpha: true,
+    premultipliedAlpha: true,
+    antialias: true,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+  });
+
+  if (!gl) {
+    return {
+      canvas,
+      isAvailable: () => false,
+      render: () => {},
+      destroy: () => {},
+    };
+  }
+
+  const vert = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+  const frag = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+  if (!vert || !frag) {
+    if (vert) gl.deleteShader(vert);
+    if (frag) gl.deleteShader(frag);
+    return {
+      canvas,
+      isAvailable: () => false,
+      render: () => {},
+      destroy: () => {},
+    };
+  }
+
+  const program = gl.createProgram();
+  if (!program) {
+    gl.deleteShader(vert);
+    gl.deleteShader(frag);
+    return {
+      canvas,
+      isAvailable: () => false,
+      render: () => {},
+      destroy: () => {},
+    };
+  }
+
+  gl.attachShader(program, vert);
+  gl.attachShader(program, frag);
+  gl.linkProgram(program);
+  gl.deleteShader(vert);
+  gl.deleteShader(frag);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.warn("[inkBlob] program link error:", gl.getProgramInfoLog(program));
+    gl.deleteProgram(program);
+    return {
+      canvas,
+      isAvailable: () => false,
+      render: () => {},
+      destroy: () => {},
+    };
+  }
+
+  const vao = gl.createVertexArray();
+  gl.useProgram(program);
+
+  const locResolution = gl.getUniformLocation(program, "u_resolution");
+  const locCenter = gl.getUniformLocation(program, "u_center");
+  const locTime = gl.getUniformLocation(program, "u_time");
+  const locSwirl = gl.getUniformLocation(program, "u_swirl");
+  const locBass = gl.getUniformLocation(program, "u_bass");
+  const locMid = gl.getUniformLocation(program, "u_mid");
+  const locHigh = gl.getUniformLocation(program, "u_high");
+  const locRms = gl.getUniformLocation(program, "u_rms");
+  const locScale = gl.getUniformLocation(program, "u_scale");
+  const locColor1 = gl.getUniformLocation(program, "u_color1");
+  const locColor2 = gl.getUniformLocation(program, "u_color2");
+  const locColor3 = gl.getUniformLocation(program, "u_color3");
+
+  let timeAcc = 0;
+  let swirlAcc = 0;
+  let curW = 0;
+  let curH = 0;
+
+  return {
+    canvas,
+    isAvailable: () => true,
+    render(dtSec, width, height, bands, accentHex, accent2Hex, scale, centerXNorm, centerYNorm): void {
+      // 0.75x internal resolution keeps soft organic blob silky at 60fps.
+      const targetW = Math.max(64, Math.floor(width * 0.75));
+      const targetH = Math.max(64, Math.floor(height * 0.75));
+      if (targetW !== curW || targetH !== curH) {
+        curW = targetW;
+        curH = targetH;
+        canvas.width = targetW;
+        canvas.height = targetH;
+        gl.viewport(0, 0, targetW, targetH);
+      }
+
+      timeAcc += dtSec * (0.75 + bands.rms * 0.45);
+      swirlAcc += dtSec * (0.55 + bands.mid * 1.15 + bands.rms * 0.85);
+
+      const c1 = rgbToUnitVec3(accentHex);
+      const c2 = rgbToUnitVec3(accent2Hex);
+      const c3 = softComplementRgb(accentHex);
+
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      gl.useProgram(program);
+      gl.bindVertexArray(vao);
+
+      gl.uniform2f(locResolution, targetW, targetH);
+      gl.uniform2f(locCenter, centerXNorm, 1.0 - centerYNorm);
+      gl.uniform1f(locTime, timeAcc);
+      gl.uniform1f(locSwirl, swirlAcc);
+      gl.uniform1f(locBass, bands.bass);
+      gl.uniform1f(locMid, bands.mid);
+      gl.uniform1f(locHigh, bands.high);
+      gl.uniform1f(locRms, bands.rms);
+      gl.uniform1f(locScale, scale);
+      gl.uniform3f(locColor1, c1[0], c1[1], c1[2]);
+      gl.uniform3f(locColor2, c2[0], c2[1], c2[2]);
+      gl.uniform3f(locColor3, c3[0], c3[1], c3[2]);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    destroy(): void {
+      if (vao) gl.deleteVertexArray(vao);
+      gl.deleteProgram(program);
+    },
+  };
+}

@@ -63,6 +63,10 @@ const controlPill = createControlPill(root, {
     stage.setPresetMode(mode);
     debugHud.setStatusNote(`preset: ${mode}`);
   },
+  onToggleInk: () => {
+    const enabled = stage.toggleInk();
+    debugHud.setStatusNote(`ink blob: ${enabled ? "on" : "off"}`);
+  },
   onToggleDebugHud: () => {
     debugHud.toggle();
   },
@@ -126,7 +130,12 @@ function tick(): void {
     const beat = consumeBeat();
 
     stage.render(frame, bands, theme, beat);
-    controlPill.updateState(frame.offsetMs, stage.getPresetMode(), debugHud.isVisible());
+    controlPill.updateState(
+      frame.offsetMs,
+      stage.getPresetMode(),
+      debugHud.isVisible(),
+      stage.isInkEnabled()
+    );
     if (debugHud.isVisible()) {
       debugHud.render(frame, bands, theme, beat, stage.getInfo());
     }

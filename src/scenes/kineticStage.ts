@@ -79,6 +79,9 @@ const TRACKING_CSS = "-0.04em";
 const LINE_HEIGHT_RATIO = 0.92;
 const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
+const GAP_HOLD_MS = 1_500;
+const GAP_EXIT_DUR_MS = 800;
+const GAP_INTERLUDE_MS = 5_500;
 const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
@@ -325,6 +328,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
   let lineCounter = 0;
   let lastMove: LayoutMove = "poster-knockout";
   let instrumentalGapSec = 0;
+  let gapElapsedMs = 0;
+  let titleCardAlpha = 0;
 
   let activeScene: SceneSnapshot | null = null;
   let outgoingScene: SceneSnapshot | null = null;
@@ -415,7 +420,14 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.restore();
   };
 
-  const drawScene = (c: CanvasRenderingContext2D, s: SceneSnapshot, nowSec: number) => {
+  const drawScene = (
+    c: CanvasRenderingContext2D,
+    s: SceneSnapshot,
+    nowSec: number,
+    holdSettleY = 0,
+    holdScale = 1,
+    exitT = 0
+  ) => {
     const { layout, bgHex, fgHex, accentHex, progress } = s;
 
     // Crisp full-bleed solid surface
@@ -430,9 +442,20 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       paperIcons.draw(c, fgHex);
     }
 
-    if (layout.rows.length === 0) return;
+    if (layout.rows.length === 0 || exitT >= 1) return;
+
+    const exitEase = exitT > 0 ? 1 - Math.pow(1 - exitT, 3) : 0;
+    const textAlpha = Math.max(0, 1 - exitEase);
+    if (textAlpha <= 0.005) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
+    c.save();
+    c.globalAlpha = textAlpha;
+    if (Math.abs(holdScale - 1) > 0.0005) {
+      c.translate(width * 0.5, height * 0.5);
+      c.scale(holdScale, holdScale);
+      c.translate(-width * 0.5, -height * 0.5);
+    }
     c.font = layout.fontCss;
     setLetterSpacing(c, TRACKING_CSS);
     c.textBaseline = "middle";
@@ -445,7 +468,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
     if (s.move === "swiss-editorial") {
       const marginX = Math.max(36, width * 0.085);
-      const topY = height * 0.5 - layout.totalHeight * 0.5;
+      const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
       c.textAlign = "left";
 
       // Bold 8px solid accent vertical rule on left margin
@@ -459,9 +482,10 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         const rEnd = row.charEnd / layout.totalChars;
         const localP = Math.max(0, Math.min(1, (progress - rStart) / Math.max(1e-4, rEnd - rStart)));
 
-        // Crisp baseline slit-rise (220ms easeOutExpo)
+        // Crisp baseline slit-rise (220ms easeOutExpo) + weighted sink during Stage 2 exit
         const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
         const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05;
+        const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
         c.save();
         c.beginPath();
@@ -469,7 +493,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         c.clip();
 
         c.fillStyle = makeRowSweepGradient(c, marginX, row.width, localP, fgHex, leadingTint, dimHex);
-        c.fillText(row.text, marginX, rowCenterY + riseY);
+        c.fillText(row.text, marginX, rowCenterY + riseY + sinkY);
         c.restore();
       });
 
@@ -480,12 +504,13 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.fillRect(marginX, barY, barW, 3);
       c.fillStyle = accentHex;
       c.fillRect(marginX, barY, barW * Math.max(0, Math.min(1, progress)), 3);
+      c.restore();
       return;
     }
 
     // Centered massive stacked poster (Layout A: poster-knockout, Layout C: inverted-impact)
     const centerX = width * 0.5;
-    const topY = height * 0.5 - layout.totalHeight * 0.5;
+    const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
     c.textAlign = "center";
 
     layout.rows.forEach((row, idx) => {
@@ -496,10 +521,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const span = Math.max(1e-4, rEnd - rStart);
       const localP = Math.max(0, Math.min(1, (progress - rStart) / span));
 
-      // Crisp baseline slit-rise per chunk (220ms easeOutExpo)
+      // Crisp baseline slit-rise per chunk (220ms easeOutExpo) + weighted sink during Stage 2 exit
       const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
       const riseY = (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08;
-      const drawY = rowCenterY + riseY;
+      const sinkY = exitEase * layout.lineHeightPx * 0.92;
+      const drawY = rowCenterY + riseY + sinkY;
 
       c.save();
       c.beginPath();
@@ -511,31 +537,30 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.fillText(row.text, centerX, drawY);
       c.restore();
     });
+    c.restore();
   };
 
   const drawInstrumentalPoster = (
     c: CanvasRenderingContext2D,
     theme: ResolvedTheme,
-    frame: SyncFrame
+    frame: SyncFrame,
+    cardAlpha = 1
   ) => {
-    const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
     const fgHex = "#f4f2ee";
     const accentHex = presetId === "high-contrast" ? "#ffe600" : theme.accent;
     const barInk = pickInkForBg(accentHex);
 
-    c.fillStyle = bgHex;
-    c.fillRect(0, 0, width, height);
-
-    // Centerpiece swirling ink blob during instrumental breaks
-    drawInkBackdrop(c, blobAlpha);
-
-    // Let any already-falling icons gracefully finish behind instrumental title
-    if (iconsEnabled) {
-      paperIcons.draw(c, fgHex);
-    }
+    const a = Math.max(0, Math.min(1, cardAlpha));
+    if (a <= 0.005) return;
 
     const title = (frame.trackTitle.trim() || "INSTRUMENTAL").toUpperCase();
     const artist = frame.artist.trim().toUpperCase();
+
+    c.save();
+    c.globalAlpha = a;
+
+    // Gentle upward glide as the title card enters / exits
+    const slideY = (1 - a) * 26;
 
     // Oversized, tightly cropped track title spanning full canvas width (~96%)
     const refSize = 100;
@@ -549,7 +574,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     c.textAlign = "center";
     c.textBaseline = "middle";
 
-    const cy = height * 0.5;
+    const cy = height * 0.5 + slideY;
     c.fillStyle = hexToRgba(fgHex, 0.92);
     c.fillText(title, width * 0.5, cy);
 
@@ -572,6 +597,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
 
     // Crisp inverted artist bar anchored in negative space
     if (artist) {
+      const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
       const artistSize = Math.max(12, Math.min(22, width * 0.016));
       c.font = `800 ${artistSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
       setLetterSpacing(c, "0.18em");
@@ -584,6 +610,8 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       c.fillStyle = bgHex;
       c.fillText(artist, width * 0.5, ay);
     }
+
+    c.restore();
   };
 
   const applyClipForWipe = (c: CanvasRenderingContext2D, dir: WipeDir, edge: number) => {
@@ -697,6 +725,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
       if (trackKey !== lastTrackKey && frame.trackTitle) {
         lastTrackKey = trackKey;
+        activeScene = null;
+        outgoingScene = null;
+        pendingIcon = null;
+        lastLineText = "";
+        gapElapsedMs = GAP_INTERLUDE_MS;
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
           layoutDirty = true;
@@ -706,13 +739,33 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const theme = resolveTheme(themeProfile);
       const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
 
-      // Smoothly expand/brighten ink blob during instrumental breaks (> 1.5s)
-      const isInstrumentalCenter = !hasLine && instrumentalGapSec > 1.5;
-      const targetScale = isInstrumentalCenter ? 1.12 : 0.82;
-      const targetAlpha = isInstrumentalCenter ? 0.9 : 0.3;
-      const blobEase = 1 - Math.exp(-3.5 * dt);
+      // Update continuous gap clock (resets to 0 on any active line)
+      if (hasLine) {
+        gapElapsedMs = 0;
+        instrumentalGapSec = 0;
+      } else {
+        gapElapsedMs += dt * 1000;
+        instrumentalGapSec = gapElapsedMs / 1000;
+      }
+
+      // Three-stage ink blob targets:
+      // Stage 1 (hold < 1.5s): subtle ambient behind held line
+      // Stage 2 (1.5s..5.5s): bloom larger/brighter to hold atmosphere while text exits
+      // Stage 3 (>= 5.5s): centerpiece behind track title card
+      const inStage3 = !hasLine && gapElapsedMs >= GAP_INTERLUDE_MS;
+      const inStage2 = !hasLine && gapElapsedMs >= GAP_HOLD_MS && gapElapsedMs < GAP_INTERLUDE_MS;
+      const targetScale = inStage3 ? 1.14 : inStage2 ? 1.02 : 0.82;
+      const targetAlpha = inStage3 ? 0.9 : inStage2 ? 0.68 : 0.3;
+      const blobEase = 1 - Math.exp(-3.2 * dt);
       blobScale += (targetScale - blobScale) * blobEase;
       blobAlpha += (targetAlpha - blobAlpha) * blobEase;
+
+      // Smoothly glide instrumental title card in (Stage 3) and out (when lyric returns)
+      const titleTarget = inStage3 ? 1 : 0;
+      const titleRate = inStage3 ? 3.8 : 7.2;
+      titleCardAlpha += (titleTarget - titleCardAlpha) * (1 - Math.exp(-titleRate * dt));
+      if (titleCardAlpha < 0.004 && titleTarget === 0) titleCardAlpha = 0;
+      if (titleCardAlpha > 0.996 && titleTarget === 1) titleCardAlpha = 1;
 
       if (inkEnabled && inkBlob.isAvailable()) {
         const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
@@ -736,16 +789,38 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       }
 
       if (!hasLine) {
-        // Clear all lyric text immediately so nothing lingers alone.
-        instrumentalGapSec += dt;
-        lastLineText = "";
-        activeScene = null;
-        outgoingScene = null;
-        pendingIcon = null;
-        lastMove = "instrumental-poster";
-        drawInstrumentalPoster(ctx, theme, frame);
+        const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
+        if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
+          // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
+          activeScene.progress = 1.0;
+          const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
+          const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
+          const settleScale = 1.0 - holdFrac * 0.008;
+          drawScene(ctx, activeScene, nowSec, settleY, settleScale, 0);
+        } else if (activeScene && gapElapsedMs < GAP_HOLD_MS + GAP_EXIT_DUR_MS) {
+          // Stage 2 (exit phase) — Weighted ease-out sink into baseline mask (~800ms)
+          activeScene.progress = 1.0;
+          const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_EXIT_DUR_MS);
+          drawScene(ctx, activeScene, nowSec, -8, 0.992, exitT);
+        } else {
+          // Stage 2 (ambient ink) & Stage 3 (instrumental interlude >= 5500ms)
+          activeScene = null;
+          outgoingScene = null;
+          pendingIcon = null;
+          lastLineText = "";
+          lastMove = inStage3 ? "instrumental-poster" : lastMove;
+
+          ctx.fillStyle = bgHex;
+          ctx.fillRect(0, 0, width, height);
+          drawInkBackdrop(ctx, blobAlpha);
+          if (iconsEnabled) {
+            paperIcons.draw(ctx, "#f4f2ee");
+          }
+          if (titleCardAlpha > 0.005) {
+            drawInstrumentalPoster(ctx, theme, frame, titleCardAlpha);
+          }
+        }
       } else {
-        instrumentalGapSec = 0;
         const lineChanged = frame.currentLine !== lastLineText;
 
         if (lineChanged || layoutDirty || !activeScene) {
@@ -827,6 +902,11 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         } else {
           outgoingScene = null;
           drawScene(ctx, activeScene, nowSec);
+        }
+
+        // Smoothly exit instrumental title card if a new lyric arrived during Stage 3
+        if (titleCardAlpha > 0.005) {
+          drawInstrumentalPoster(ctx, theme, frame, titleCardAlpha);
         }
       }
 

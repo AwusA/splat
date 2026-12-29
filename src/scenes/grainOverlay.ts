@@ -1,39 +1,69 @@
+export interface GrainOverlay {
+  el: HTMLDivElement;
+  step(nowMs: number): void;
+}
+
 /**
- * Single static, low-opacity film grain overlay generated once into a small
- * tile canvas and repeated via CSS background-image (zero per-frame cost).
+ * Tactile 16mm matte print/paper + fine halftone noise overlay.
+ * Pre-renders 4 deterministic 256x256 tiles once at startup and steps at
+ * ~8 fps inside rAF for zero-cost organic physical texture.
  */
-export function createGrainOverlay(opacity = 0.045): HTMLDivElement {
-  const overlay = document.createElement("div");
-  overlay.style.position = "fixed";
-  overlay.style.inset = "0";
-  overlay.style.pointerEvents = "none";
-  overlay.style.zIndex = "40";
-  overlay.style.opacity = String(opacity);
-  overlay.style.mixBlendMode = "overlay";
+export function createGrainOverlay(opacity = 0.055): GrainOverlay {
+  const el = document.createElement("div");
+  el.style.position = "fixed";
+  el.style.inset = "0";
+  el.style.pointerEvents = "none";
+  el.style.zIndex = "40";
+  el.style.opacity = String(opacity);
+  el.style.mixBlendMode = "overlay";
+  el.style.backgroundRepeat = "repeat";
 
   const size = 256;
-  const tile = document.createElement("canvas");
-  tile.width = size;
-  tile.height = size;
-  const ctx = tile.getContext("2d");
+  const tileUrls: string[] = [];
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
-    // Fast deterministic LCG noise for consistent subtle texture.
-    let seed = 0x1a2b3c4d;
-    for (let i = 0; i < data.length; i += 4) {
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-      const v = (seed >>> 24) & 0xff;
-      data[i] = v;
-      data[i + 1] = v;
-      data[i + 2] = v;
-      data[i + 3] = 255;
+    for (let frame = 0; frame < 4; frame++) {
+      const img = ctx.createImageData(size, size);
+      const data = img.data;
+      let seed = (0x1a2b3c4d + Math.imul(frame + 1, 0x9e3779b9)) >>> 0;
+      for (let y = 0; y < size; y++) {
+        // Subtle horizontal paper fiber modulation
+        const fiber = ((y + frame * 3) % 7 === 0 ? 12 : 0) - 4;
+        for (let x = 0; x < size; x++) {
+          seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+          const n = ((seed >>> 24) & 0xff) * 0.78 + 28;
+          // Fine staggered halftone dot grid
+          const halftone = (x + (y % 2) * 2) % 4 === 0 && y % 4 === 0 ? -18 : 0;
+          const v = Math.max(0, Math.min(255, Math.round(n + fiber + halftone)));
+          const idx = (y * size + x) * 4;
+          data[idx] = v;
+          data[idx + 1] = v;
+          data[idx + 2] = Math.max(0, v - 4); // tiny warm paper cast
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      tileUrls.push(`url(${canvas.toDataURL("image/png")})`);
     }
-    ctx.putImageData(img, 0, 0);
-    overlay.style.backgroundImage = `url(${tile.toDataURL("image/png")})`;
-    overlay.style.backgroundRepeat = "repeat";
+    el.style.backgroundImage = tileUrls[0];
   }
 
-  return overlay;
+  let lastFrameIdx = 0;
+
+  return {
+    el,
+    step(nowMs: number): void {
+      if (tileUrls.length === 0) return;
+      // Step at ~8 fps (125 ms per grain frame) like 16mm print film.
+      const idx = Math.floor(nowMs / 125) % tileUrls.length;
+      if (idx !== lastFrameIdx) {
+        lastFrameIdx = idx;
+        el.style.backgroundImage = tileUrls[idx];
+      }
+    },
+  };
 }

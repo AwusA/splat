@@ -1,25 +1,24 @@
+import { StageCamera } from "../engine/camera";
 import { Director } from "../engine/director";
-import {
-  createEditorialView,
-  createFeatheredLineView,
-  createNeonDropView,
-  createNeonMicroView,
-  createPosterBarsView,
-  createPosterDiagonalView,
-  createPosterGridView,
-  splitMainAndAdlib,
-  wrapLineForWidth,
-  type EditorialMode,
-} from "../engine/primitives";
+import { buildComposition, type CompositionInstance } from "../engine/primitives";
 import { CriticallyDampedSpring } from "../engine/springs";
-import { nextPreset, PRESETS, type LayoutMove, type PresetId } from "../styles/presets";
-import { hexToRgba, resolveTheme } from "../styles/theme";
+import {
+  mapEnergyPresetToId,
+  nextPreset,
+  PRESETS,
+  type LayoutMove,
+  type PresetId,
+  type PresetMode,
+  type TransitionKind,
+} from "../styles/presets";
+import { resolveTheme } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
 import { createGrainOverlay } from "./grainOverlay";
 import { createTunnelCanvas } from "./tunnelCanvas";
 
 export interface KineticStageInfo {
   presetId: PresetId;
+  presetMode: PresetMode;
   presetLabel: string;
   move: LayoutMove;
   instrumentalGapSec: number;
@@ -27,6 +26,8 @@ export interface KineticStageInfo {
 
 export interface KineticStage {
   setPreset(presetId: PresetId): void;
+  setPresetMode(mode: PresetMode): void;
+  getPresetMode(): PresetMode;
   cyclePreset(): PresetId;
   getPreset(): PresetId;
   getInfo(): KineticStageInfo;
@@ -34,95 +35,98 @@ export interface KineticStage {
   destroy(): void;
 }
 
+const TRANSITION_MS = 340;
+
 export function createKineticStage(root: HTMLElement): KineticStage {
   const stage = document.createElement("div");
   stage.style.position = "relative";
   stage.style.width = "100%";
   stage.style.height = "100%";
   stage.style.overflow = "hidden";
-  stage.style.display = "flex";
-  stage.style.alignItems = "center";
-  stage.style.justifyContent = "center";
   stage.style.background = "#111111";
 
-  const tunnel = createTunnelCanvas();
-  const posterGrid = createPosterGridView();
-  const posterDiagonal = createPosterDiagonalView();
-  const editorialView = createEditorialView();
+  const interlude = createTunnelCanvas();
 
-  const centerLayer = document.createElement("div");
-  centerLayer.style.position = "relative";
-  centerLayer.style.display = "flex";
-  centerLayer.style.flexDirection = "column";
-  centerLayer.style.alignItems = "center";
-  centerLayer.style.justifyContent = "center";
-  centerLayer.style.width = "100%";
-  centerLayer.style.padding = "0 48px";
-  centerLayer.style.boxSizing = "border-box";
-  centerLayer.style.zIndex = "4";
-  centerLayer.style.willChange = "transform, opacity";
+  // Camera container wrapping dual outgoing / incoming composition layers.
+  const cameraRig = document.createElement("div");
+  cameraRig.style.position = "absolute";
+  cameraRig.style.inset = "0";
+  cameraRig.style.zIndex = "3";
+  cameraRig.style.transformOrigin = "center center";
+  cameraRig.style.willChange = "transform";
 
-  const featheredLine = createFeatheredLineView();
-  const posterBars = createPosterBarsView();
-  const neonDrop = createNeonDropView();
-  const neonMicro = createNeonMicroView();
+  const outgoingSlot = document.createElement("div");
+  outgoingSlot.style.position = "absolute";
+  outgoingSlot.style.inset = "0";
+  outgoingSlot.style.zIndex = "1";
+  outgoingSlot.style.pointerEvents = "none";
 
-  const nextLineEl = document.createElement("div");
-  nextLineEl.style.marginTop = "20px";
-  nextLineEl.style.fontSize = "clamp(15px, 2vw, 24px)";
-  nextLineEl.style.fontWeight = "600";
-  nextLineEl.style.lineHeight = "1.25";
-  nextLineEl.style.maxWidth = "78vw";
-  nextLineEl.style.textAlign = "center";
-  nextLineEl.style.minHeight = "1.25em";
-  nextLineEl.style.letterSpacing = "-0.01em";
+  const incomingSlot = document.createElement("div");
+  incomingSlot.style.position = "absolute";
+  incomingSlot.style.inset = "0";
+  incomingSlot.style.zIndex = "2";
+  incomingSlot.style.pointerEvents = "none";
 
-  centerLayer.append(featheredLine.root, posterBars.root, neonDrop.root, neonMicro.el, nextLineEl);
+  cameraRig.append(outgoingSlot, incomingSlot);
 
-  const grain = createGrainOverlay(0.04);
+  // Full-bleed solid panel for geometric shutter wipe transitions.
+  const shutterPanel = document.createElement("div");
+  shutterPanel.style.position = "fixed";
+  shutterPanel.style.inset = "0";
+  shutterPanel.style.zIndex = "10";
+  shutterPanel.style.pointerEvents = "none";
+  shutterPanel.style.opacity = "0";
+  shutterPanel.style.willChange = "transform, opacity, clip-path";
 
-  stage.append(tunnel.el, posterGrid.root, posterDiagonal.root, editorialView.root, centerLayer, grain);
+  const grain = createGrainOverlay(0.055);
+
+  stage.append(interlude.el, cameraRig, shutterPanel, grain.el);
   root.appendChild(stage);
 
+  const camera = new StageCamera();
   const director = new Director();
+  const interludeOpacity = new CriticallyDampedSpring(0, 6);
 
-  // Critically damped springs strictly inside rAF (zero sloppy small tilts).
-  const entryY = new CriticallyDampedSpring(0, 26);
-  const entryOpacity = new CriticallyDampedSpring(1, 22);
-  const scaleSpring = new CriticallyDampedSpring(1, 26);
-  const tunnelOpacity = new CriticallyDampedSpring(0, 7);
-
+  let presetMode: PresetMode = "auto";
   let presetId: PresetId = "poster-block";
-  let manualOverride = false;
   let lastTrackKey = "";
-  let lastRawLine = "";
-  let lastMoveRendered: LayoutMove = "poster-bars";
-  let lastPresetRendered: PresetId = presetId;
-  let lastWrapWidth = 0;
+  let lastLineText = "";
   let lastRenderTime = performance.now();
   let smoothedProgress = 0;
   let beatFlash = 0;
-  let lastMove: LayoutMove = "poster-bars";
-  let lastGapSec = 0;
 
-  const setPresetInternal = (id: PresetId, isManual: boolean) => {
-    presetId = id;
-    if (isManual) {
-      manualOverride = true;
+  let activeComp: CompositionInstance | null = null;
+  let outgoingComp: CompositionInstance | null = null;
+  let transKind: TransitionKind = "shutter-wipe";
+  let transStartMs = -TRANSITION_MS * 2;
+  let transColor = "#111111";
+  let lastGapSec = 0;
+  let lastMove: LayoutMove = "knockout-bars";
+
+  const applyMode = (mode: PresetMode, fallbackId?: PresetId) => {
+    presetMode = mode;
+    if (mode !== "auto") {
+      presetId = mode;
+      director.resetForPreset(presetId);
+    } else if (fallbackId) {
+      presetId = fallbackId;
+      director.resetForPreset(presetId);
     }
-    const cfg = PRESETS[id];
-    entryY.omega = cfg.springOmega;
-    scaleSpring.omega = cfg.springOmega;
-    director.resetForPreset(id);
   };
 
   return {
     setPreset(id: PresetId): void {
-      setPresetInternal(id, true);
+      applyMode(id);
+    },
+    setPresetMode(mode: PresetMode): void {
+      applyMode(mode);
+    },
+    getPresetMode(): PresetMode {
+      return presetMode;
     },
     cyclePreset(): PresetId {
       const next = nextPreset(presetId);
-      setPresetInternal(next, true);
+      applyMode(next);
       return next;
     },
     getPreset(): PresetId {
@@ -131,6 +135,7 @@ export function createKineticStage(root: HTMLElement): KineticStage {
     getInfo(): KineticStageInfo {
       return {
         presetId,
+        presetMode,
         presetLabel: PRESETS[presetId].label,
         move: lastMove,
         instrumentalGapSec: lastGapSec,
@@ -141,65 +146,76 @@ export function createKineticStage(root: HTMLElement): KineticStage {
       const dtSec = Math.min(0.05, Math.max(0.001, (now - lastRenderTime) / 1000));
       lastRenderTime = now;
 
+      const theme = resolveTheme(themeProfile);
+
+      // Auto-select preset from ThemeProfile on track change when mode is "auto".
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
       if (trackKey !== lastTrackKey && frame.trackTitle) {
         lastTrackKey = trackKey;
-        if (!manualOverride) {
-          setPresetInternal(themeProfile.energyPreset, false);
+        if (presetMode === "auto") {
+          presetId = mapEnergyPresetToId(themeProfile.energyPreset);
+          director.resetForPreset(presetId);
         }
       }
 
-      const theme = resolveTheme(themeProfile);
-      const preset = PRESETS[presetId];
-      const dir = director.update(
-        presetId,
-        frame.currentLine,
-        frame.wordSource,
-        bands,
-        dtSec,
-        now
-      );
-      lastMove = dir.move;
-      lastGapSec = dir.instrumentalGapSec;
+      const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
+      const gapState = director.sampleEnergy(bands, hasLine, dtSec);
+      lastGapSec = gapState.instrumentalGapSec;
 
       if (beatTriggered && frame.isPlaying) {
         beatFlash = 1.0;
-        scaleSpring.impulse(presetId === "poster-block" ? 0.55 : 0.35);
+        camera.beatPunch(presetId === "editorial-stack" ? 0.015 : 0.032);
       } else {
         beatFlash = Math.max(0, beatFlash - dtSec * 8.0);
       }
 
-      // Surface background per preset (exact reference palettes)
-      let bgHex = "#111111";
-      let fgHex = "#f2f2f0";
-      if (presetId === "editorial-stack") {
-        bgHex = dir.editorialInverted ? theme.editorialLightBg : theme.editorialDarkBg;
-        fgHex = dir.editorialInverted ? theme.editorialLightFg : theme.editorialDarkFg;
-      } else if (presetId === "neon-tunnel") {
-        bgHex = dir.neonAltBackdrop ? theme.neonSecondaryBg : theme.neonPrimaryBg;
-        fgHex = theme.neonInk;
-      }
-      stage.style.background = bgHex;
-
-      const viewportW = window.innerWidth;
-      const maxTextW = Math.max(260, viewportW * 0.80);
-      const lineChanged = frame.currentLine !== lastRawLine;
-      const needsLayout =
-        lineChanged ||
-        dir.move !== lastMoveRendered ||
-        presetId !== lastPresetRendered ||
-        Math.abs(viewportW - lastWrapWidth) > 24;
-
-      if (lineChanged) {
-        lastRawLine = frame.currentLine;
+      // Line change -> build new composition and trigger dual-layer transition
+      if (frame.currentLine !== lastLineText) {
+        lastLineText = frame.currentLine;
         smoothedProgress = Math.max(0, Math.min(1, frame.lineProgress));
-        if (frame.currentLine.trim()) {
-          entryY.snap(presetId === "poster-block" ? 20 : 14);
-          entryY.setTarget(0);
-          entryOpacity.snap(0.45);
-          entryOpacity.setTarget(1);
-          scaleSpring.snap(presetId === "poster-block" ? 0.96 : 0.985);
-          scaleSpring.setTarget(1);
+
+        if (activeComp) {
+          outgoingSlot.innerHTML = "";
+          outgoingSlot.appendChild(activeComp.el);
+          outgoingComp = activeComp;
+          activeComp = null;
+        }
+        incomingSlot.innerHTML = "";
+
+        if (hasLine) {
+          const decision = director.nextDecision(presetId, bands, now);
+          lastMove = decision.move;
+          transKind = decision.transition;
+          transStartMs = now;
+          transColor = decision.lineParity % 2 === 0 ? theme.accent : theme.charcoal;
+
+          const comp = buildComposition({
+            move: decision.move,
+            currentLine: frame.currentLine,
+            nextLine: frame.nextLine,
+            theme,
+            viewportW: window.innerWidth,
+            viewportH: window.innerHeight,
+            lineParity: decision.lineParity,
+            surfaceInverted: decision.surfaceInverted,
+            highContrast: presetId === "high-contrast",
+          });
+
+          activeComp = comp;
+          incomingSlot.appendChild(comp.el);
+          stage.style.background = comp.bgHex;
+
+          if (decision.move === "perp-lockup") {
+            camera.rotation.snap(decision.lineParity % 2 === 0 ? -90 : 90);
+            camera.setRotation(0);
+          } else {
+            camera.setRotation(comp.cameraRotationDeg);
+          }
+
+          if (transKind === "whip-pan") {
+            const dir = decision.lineParity % 2 === 0 ? 1 : -1;
+            camera.whipPan(dir * window.innerWidth * 0.14, 0);
+          }
         }
       } else if (frame.isPlaying) {
         const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
@@ -211,153 +227,81 @@ export function createKineticStage(root: HTMLElement): KineticStage {
         }
       }
 
-      // Visibility gating — each move owns the stage cleanly.
-      const hasLine = frame.currentLine.trim().length > 0;
-      const isHeroSweep = hasLine && dir.move === "hero-sweep";
-      const isPosterBars = hasLine && dir.move === "poster-bars";
-      const isPosterGrid = hasLine && dir.move === "poster-grid";
-      const isPosterDiag = hasLine && dir.move === "poster-diagonal";
-      const isEditorial = hasLine && presetId === "editorial-stack";
-      const isNeonDrop = hasLine && dir.move === "neon-drop";
-      const isNeonMicro = hasLine && dir.move === "neon-micro";
+      // Advance dual-layer transition (no cheap cross-fades)
+      const transElapsed = now - transStartMs;
+      const transT = Math.max(0, Math.min(1, transElapsed / TRANSITION_MS));
+      const eased = 1 - Math.pow(1 - transT, 3);
 
-      featheredLine.setVisible(isHeroSweep);
-      posterBars.setVisible(isPosterBars);
-      posterGrid.setVisible(isPosterGrid);
-      posterDiagonal.setVisible(isPosterDiag);
-      editorialView.setVisible(isEditorial);
-      neonDrop.setVisible(isNeonDrop);
-      neonMicro.setVisible(isNeonMicro);
-
-      const showCenterNext = isHeroSweep || isPosterBars || isNeonDrop;
-      nextLineEl.style.display = showCenterNext && frame.nextLine.trim() ? "block" : "none";
-
-      if (needsLayout) {
-        lastMoveRendered = dir.move;
-        lastPresetRendered = presetId;
-        lastWrapWidth = viewportW;
-
-        const split = splitMainAndAdlib(frame.currentLine);
-        const fontSizePx = Math.max(30, Math.min(76, viewportW * 0.056));
-        const activeFontStack =
-          presetId === "editorial-stack"
-            ? theme.swissStack
-            : presetId === "neon-tunnel"
-              ? theme.condensedStack
-              : theme.fontStack;
-        const displayMain = preset.uppercase ? split.main.toUpperCase() : split.main;
-        const fontCss = `800 ${fontSizePx.toFixed(1)}px ${activeFontStack}`;
-        const rows = displayMain ? wrapLineForWidth(displayMain, fontCss, maxTextW, 3) : [];
-
-        if (isHeroSweep) {
-          featheredLine.updateText(
-            rows,
-            fontSizePx,
-            activeFontStack,
-            preset.uppercase,
-            preset.letterSpacing,
-            preset.lineHeight
-          );
-        } else if (isPosterBars) {
-          posterBars.updateText(
-            rows,
-            fontSizePx * 1.04,
-            theme.fontStack,
-            theme.accent,
-            theme.accent2,
-            dir.lineParity
-          );
-        } else if (isPosterGrid) {
-          posterGrid.update(
-            split.main,
-            theme.fontStack,
-            theme.accent,
-            theme.accent2,
-            dir.lineParity
-          );
-        } else if (isPosterDiag) {
-          posterDiagonal.update(
-            split.main.split(/\s+/).slice(0, 3).join(" "),
-            theme.fontStack,
-            theme.accent,
-            theme.accent2,
-            dir.diagonalSign * preset.diagonalAngleDeg
-          );
-        } else if (isEditorial) {
-          const edMode: EditorialMode =
-            dir.move === "editorial-split"
-              ? "split"
-              : dir.move === "editorial-perp"
-                ? "perp"
-                : "stack";
-          editorialView.update(
-            edMode,
-            split.main,
-            frame.nextLine,
-            split.adlib,
-            theme.swissStack,
-            fgHex,
-            theme.mutedAccent
-          );
-        } else if (isNeonDrop) {
-          neonDrop.updateText(
-            rows,
-            fontSizePx,
-            theme.condensedStack,
-            theme.neonInk,
-            hexToRgba(theme.neonAccent, 0.7)
-          );
-        } else if (isNeonMicro) {
-          const microWord = frame.currentWord || split.main.split(/\s+/)[0] || "";
-          neonMicro.update(microWord, theme.condensedStack, "#ffffff");
+      if (transT >= 1 && outgoingComp) {
+        outgoingSlot.innerHTML = "";
+        outgoingComp = null;
+        shutterPanel.style.opacity = "0";
+      } else if (outgoingComp) {
+        if (transKind === "shutter-wipe") {
+          // Solid panel sweeps across L->R revealing the new composition underneath.
+          const panelX = (transT * 2 - 1) * 115;
+          shutterPanel.style.background = transColor;
+          shutterPanel.style.opacity = "1";
+          shutterPanel.style.clipPath = "none";
+          shutterPanel.style.transform = `translate3d(${panelX.toFixed(1)}%, 0, 0)`;
+          incomingSlot.style.clipPath = `inset(0 ${((1 - eased) * 100).toFixed(1)}% 0 0)`;
+          outgoingSlot.style.transform = "translate3d(0, 0, 0)";
+        } else if (transKind === "whip-pan") {
+          shutterPanel.style.opacity = "0";
+          incomingSlot.style.clipPath = "none";
+          incomingSlot.style.transform = `translate3d(${((1 - eased) * 100).toFixed(1)}%, 0, 0)`;
+          outgoingSlot.style.transform = `translate3d(${(-eased * 100).toFixed(1)}%, 0, 0)`;
+        } else if (transKind === "slit-mask") {
+          shutterPanel.style.opacity = "0";
+          incomingSlot.style.clipPath = `inset(${((1 - eased) * 100).toFixed(1)}% 0 0 0)`;
+          incomingSlot.style.transform = `translate3d(0, ${((1 - eased) * 28).toFixed(1)}px, 0)`;
+          outgoingSlot.style.transform = `translate3d(0, ${(-eased * 28).toFixed(1)}px, 0)`;
+        } else {
+          // beat-invert: crisp instantaneous cut with brief flash bar
+          shutterPanel.style.opacity = transT < 0.16 ? "0.95" : "0";
+          shutterPanel.style.background = theme.cream;
+          shutterPanel.style.transform = "translate3d(0, 0, 0)";
+          incomingSlot.style.clipPath = "none";
+          incomingSlot.style.transform = "translate3d(0, 0, 0)";
+          outgoingSlot.style.transform = "translate3d(0, 0, 0)";
         }
-
-        if (showCenterNext) {
-          nextLineEl.textContent = preset.uppercase ? frame.nextLine.toUpperCase() : frame.nextLine;
-          nextLineEl.style.fontFamily = activeFontStack;
-          nextLineEl.style.color = hexToRgba(fgHex, 0.36);
-        }
+      } else {
+        shutterPanel.style.opacity = "0";
+        incomingSlot.style.clipPath = "none";
+        incomingSlot.style.transform = "translate3d(0, 0, 0)";
       }
 
-      // Live updates (Rule 1: tiled & diagonal drifts use continuous `now`, NEVER `lineProgress`).
-      if (isHeroSweep) {
-        // Rule 2: feathered gradient sweep ONLY on plain minimal hero-sweep move.
-        featheredLine.updateSweep(smoothedProgress, fgHex, hexToRgba(fgHex, 0.28));
-      } else if (isPosterBars) {
-        posterBars.updateWipe(smoothedProgress, beatFlash);
-      } else if (isPosterGrid) {
-        posterGrid.updateDrift(now, bands.bass, frame.isPlaying);
-      } else if (isPosterDiag) {
-        posterDiagonal.updateDrift(now, bands.bass, frame.isPlaying);
-      } else if (isEditorial) {
-        editorialView.updateProgress(smoothedProgress, fgHex, theme.mutedAccent);
-      } else if (isNeonDrop) {
-        neonDrop.updateWipe(smoothedProgress, beatFlash);
-      } else if (isNeonMicro && frame.currentWord) {
-        neonMicro.update(frame.currentWord, theme.condensedStack, "#ffffff");
+      // Keep both active and outgoing layers animating continuously (Rule 1: zero reset)
+      if (activeComp) {
+        activeComp.update(now, smoothedProgress, bands, frame.isPlaying, beatFlash);
+      }
+      if (outgoingComp) {
+        outgoingComp.update(now, 1, bands, frame.isPlaying, beatFlash);
       }
 
-      // Tunnel canvas (Neon Tunnel preset or instrumental gap > 2s)
-      tunnelOpacity.setTarget(dir.tunnelOpacityTarget);
-      const tOp = tunnelOpacity.step(dtSec);
-      tunnel.render(
-        dtSec,
-        tOp,
+      // Camera transform
+      const cam = camera.step(dtSec);
+      cameraRig.style.transform = cam.cssTransform;
+
+      // Instrumental Geometric Shutter Interlude (> 1.5s gap)
+      interludeOpacity.setTarget(gapState.showInterlude ? 1 : 0);
+      const iOp = interludeOpacity.step(dtSec);
+      interlude.render(
+        now,
+        iOp,
         bands,
-        presetId === "neon-tunnel" ? theme.neonInk : theme.accent,
-        presetId === "neon-tunnel" ? theme.neonAccent : theme.accent2,
+        theme,
+        frame.trackTitle,
+        frame.artist,
         frame.isPlaying
       );
+      cameraRig.style.opacity = (1 - Math.min(1, iOp * 1.15)).toFixed(3);
 
-      // Zero sloppy tilts — exact 0° on centerLayer.
-      const y = entryY.step(dtSec);
-      const op = entryOpacity.step(dtSec);
-      const sc = scaleSpring.step(dtSec);
-      centerLayer.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0) scale(${sc.toFixed(3)})`;
-      centerLayer.style.opacity = hasLine ? op.toFixed(3) : "0";
+      // Tactile 16mm grain (~8 fps)
+      grain.step(now);
     },
     destroy(): void {
-      tunnel.destroy();
+      interlude.destroy();
     },
   };
 }

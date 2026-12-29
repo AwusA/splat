@@ -159,10 +159,13 @@ fn get_theme_profile(state: State<'_, AppState>) -> ThemeProfile {
 }
 
 #[tauri::command]
-fn set_overlay_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
+async fn set_overlay_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
+    eprintln!("[overlay] set_overlay_enabled({enabled}) called");
     if !enabled {
         if let Some(win) = app.get_webview_window("overlay") {
-            let _ = win.close();
+            win.close()
+                .map_err(|e| format!("failed to close overlay window: {e}"))?;
+            eprintln!("[overlay] closed overlay window");
         }
         return Ok(false);
     }
@@ -170,6 +173,7 @@ fn set_overlay_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, Str
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.show();
         let _ = win.set_ignore_cursor_events(true);
+        eprintln!("[overlay] showed existing overlay window");
         return Ok(true);
     }
 
@@ -199,11 +203,15 @@ fn set_overlay_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, Str
         builder = builder.position(pos_x, pos_y);
     }
 
-    let win = builder
-        .build()
-        .map_err(|e| format!("failed to create overlay window: {e}"))?;
-    win.set_ignore_cursor_events(true)
-        .map_err(|e| format!("failed to enable click-through on overlay window: {e}"))?;
+    let win = builder.build().map_err(|e| {
+        eprintln!("[overlay] failed to build overlay window: {e}");
+        format!("failed to create overlay window: {e}")
+    })?;
+    win.set_ignore_cursor_events(true).map_err(|e| {
+        eprintln!("[overlay] failed to enable click-through: {e}");
+        format!("failed to enable click-through on overlay window: {e}")
+    })?;
+    eprintln!("[overlay] created transparent click-through overlay window");
     Ok(true)
 }
 

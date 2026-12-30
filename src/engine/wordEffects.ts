@@ -10,7 +10,9 @@ export type WordEffectKind =
   | "loud-lift"
   | "heartbeat"
   | "soft-blur"
-  | "warm-glow";
+  | "warm-glow"
+  | "heat"
+  | "freeze";
 
 export type EchoDirection = "left" | "right" | "up" | "down";
 
@@ -33,6 +35,29 @@ interface CrumbParticle {
   texOffsetX: number;
   texOffsetY: number;
   verts: [number, number][];
+}
+
+interface SmokeWisp {
+  originX: number;
+  originY: number;
+  vy: number;
+  swayAmp: number;
+  swayFreq: number;
+  phase: number;
+  startR: number;
+  endR: number;
+  age: number;
+  life: number;
+  peakAlpha: number;
+}
+
+interface IceFleck {
+  x: number;
+  y: number;
+  size: number;
+  phase: number;
+  age: number;
+  life: number;
 }
 
 export interface WordEffectState {
@@ -59,7 +84,14 @@ export interface WordEffectState {
   heartScale: number;
   blurPx: number;
   glowAlpha: number;
+  tempBlend: number;
+  heatLiftPx: number;
+  freezeJitterX: number;
+  freezeJitterY: number;
+  freezeLocked: boolean;
   crumbs: CrumbParticle[];
+  smokeWisps: SmokeWisp[];
+  iceFlecks: IceFleck[];
 }
 
 interface EffectRule {
@@ -117,7 +149,102 @@ const WORD_RULES: Record<string, EffectRule> = {
   glow: { kind: "warm-glow", priority: 7 },
   shine: { kind: "warm-glow", priority: 7 },
   bright: { kind: "warm-glow", priority: 6 },
+  // Temperature — Heat
+  hot: { kind: "heat", priority: 9 },
+  heat: { kind: "heat", priority: 9 },
+  fire: { kind: "heat", priority: 9 },
+  burn: { kind: "heat", priority: 9 },
+  burning: { kind: "heat", priority: 9 },
+  flame: { kind: "heat", priority: 9 },
+  flames: { kind: "heat", priority: 9 },
+  blaze: { kind: "heat", priority: 9 },
+  smoke: { kind: "heat", priority: 9 },
+  sweat: { kind: "heat", priority: 9 },
+  warm: { kind: "heat", priority: 9 },
+  fever: { kind: "heat", priority: 9 },
+  boil: { kind: "heat", priority: 9 },
+  melting: { kind: "heat", priority: 9 },
+  // Temperature — Freeze
+  cold: { kind: "freeze", priority: 9 },
+  freeze: { kind: "freeze", priority: 9 },
+  frozen: { kind: "freeze", priority: 9 },
+  ice: { kind: "freeze", priority: 9 },
+  icy: { kind: "freeze", priority: 9 },
+  frost: { kind: "freeze", priority: 9 },
+  chill: { kind: "freeze", priority: 9 },
+  chilly: { kind: "freeze", priority: 9 },
+  shiver: { kind: "freeze", priority: 9 },
+  snow: { kind: "freeze", priority: 9 },
+  winter: { kind: "freeze", priority: 9 },
+  numb: { kind: "freeze", priority: 9 },
 };
+
+export function blendHex(fromHex: string, toHex: string, t: number): string {
+  const c = Math.max(0, Math.min(1, t));
+  const parse = (hex: string): [number, number, number] => {
+    const clean = hex.replace("#", "").trim();
+    const full =
+      clean.length === 3
+        ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+        : clean;
+    const n = Number.parseInt(full, 16);
+    if (Number.isNaN(n)) return [244, 242, 238];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const [r1, g1, b1] = parse(fromHex);
+  const [r2, g2, b2] = parse(toHex);
+  const r = Math.round(r1 + (r2 - r1) * c);
+  const g = Math.round(g1 + (g2 - g1) * c);
+  const b = Math.round(b1 + (b2 - b1) * c);
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+}
+
+function spawnSmokeWisps(centerX: number, centerY: number, wordW: number, fontSize: number): SmokeWisp[] {
+  const count = 3;
+  const topY = centerY - fontSize * 0.36;
+  const spread = Math.max(18, wordW * 0.62);
+  const wisps: SmokeWisp[] = [];
+  for (let i = 0; i < count; i++) {
+    const frac = i / (count - 1);
+    wisps.push({
+      originX: centerX + (frac - 0.5) * spread + (Math.random() - 0.5) * 6,
+      originY: topY + (Math.random() - 0.5) * 5,
+      vy: 24 + Math.random() * 14,
+      swayAmp: 5 + Math.random() * 4,
+      swayFreq: 2.2 + Math.random() * 1.1,
+      phase: i * 1.9 + Math.random() * 0.8,
+      startR: Math.max(6, fontSize * 0.10),
+      endR: Math.max(18, fontSize * 0.30),
+      age: -i * 0.12, // slight stagger so vapor rises naturally
+      life: 0.90 + Math.random() * 0.30,
+      peakAlpha: 0.15 + Math.random() * 0.06,
+    });
+  }
+  return wisps;
+}
+
+function spawnIceFlecks(centerX: number, centerY: number, wordW: number, fontSize: number): IceFleck[] {
+  const halfW = Math.max(16, wordW * 0.44);
+  const halfH = Math.max(10, fontSize * 0.24);
+  return [
+    {
+      x: centerX - halfW,
+      y: centerY - halfH,
+      size: Math.max(4, Math.min(7, fontSize * 0.075)),
+      phase: 0.0,
+      age: 0,
+      life: 1.4,
+    },
+    {
+      x: centerX + halfW,
+      y: centerY + halfH * 0.72,
+      size: Math.max(3.5, Math.min(6, fontSize * 0.062)),
+      phase: 1.2,
+      age: 0,
+      life: 1.5,
+    },
+  ];
+}
 
 function cleanToken(raw: string): string {
   return raw.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
@@ -245,7 +372,14 @@ export function matchLineWordEffect(
     heartScale: 1,
     blurPx: 0,
     glowAlpha: 0,
+    tempBlend: 0,
+    heatLiftPx: 0,
+    freezeJitterX: 0,
+    freezeJitterY: 0,
+    freezeLocked: false,
     crumbs: [],
+    smokeWisps: [],
+    iceFlecks: [],
   };
 }
 
@@ -275,7 +409,9 @@ export function advanceWordEffect(
   dtSec: number,
   isPlaying: boolean,
   seamX: number,
-  seamY: number
+  seamY: number,
+  wordWidth = 80,
+  fontSize = 64
 ): void {
   if (!fx || !isPlaying) return;
   const dt = Math.min(0.05, Math.max(0.001, dtSec));
@@ -297,6 +433,10 @@ export function advanceWordEffect(
     } else if (fx.kind === "loud-lift") {
       fx.verseLift = 0;
       fx.verseLiftVel = 0.72; // ~1.05x peak damped lift
+    } else if (fx.kind === "heat") {
+      fx.smokeWisps = spawnSmokeWisps(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "freeze") {
+      fx.iceFlecks = spawnIceFlecks(seamX, seamY, wordWidth, fontSize);
     }
   }
 
@@ -379,6 +519,38 @@ export function advanceWordEffect(
       fx.glowAlpha = easeOutCubic(t / 0.3) * 0.38;
       break;
     }
+    case "heat": {
+      fx.tempBlend = easeOutCubic(t / 0.42);
+      fx.heatLiftPx = -6.0 * easeOutCubic(t / 0.55);
+      if (fx.smokeWisps.length > 0) {
+        const alive: SmokeWisp[] = [];
+        for (const w of fx.smokeWisps) {
+          w.age += dt;
+          if (w.age < w.life) alive.push(w);
+        }
+        fx.smokeWisps = alive;
+      }
+      break;
+    }
+    case "freeze": {
+      fx.tempBlend = easeOutCubic(t / 0.28);
+      if (t < 0.20) {
+        const decay = 1 - t / 0.20;
+        fx.freezeJitterX = Math.sin(t * 92) * 2.2 * decay;
+        fx.freezeJitterY = Math.cos(t * 110) * 1.1 * decay;
+        fx.freezeLocked = false;
+      } else {
+        fx.freezeJitterX = 0;
+        fx.freezeJitterY = 0;
+        fx.freezeLocked = true;
+      }
+      if (fx.iceFlecks.length > 0) {
+        for (const f of fx.iceFlecks) {
+          f.age += dt;
+        }
+      }
+      break;
+    }
   }
 }
 
@@ -390,9 +562,77 @@ export function drawWordEffectCrumbs(
   fx: WordEffectState | null,
   fgHex: string
 ): void {
-  if (!fx || fx.crumbs.length === 0) return;
+  if (!fx) return;
+  const hasCrumbs = fx.crumbs.length > 0;
+  const hasSmoke = fx.smokeWisps.length > 0;
+  const hasFlecks = fx.iceFlecks.length > 0;
+  if (!hasCrumbs && !hasSmoke && !hasFlecks) return;
 
   const useDark = isDarkHex(fgHex);
+
+  // Subtle rising smoke wisps (heat effect)
+  if (hasSmoke) {
+    ctx.save();
+    for (const w of fx.smokeWisps) {
+      if (w.age < 0) continue;
+      const u = Math.max(0, Math.min(1, w.age / w.life));
+      const fadeIn = u < 0.2 ? u / 0.2 : 1;
+      const fadeOut = u > 0.45 ? 1 - (u - 0.45) / 0.55 : 1;
+      const alpha = w.peakAlpha * fadeIn * fadeOut;
+      if (alpha <= 0.004) continue;
+
+      const x = w.originX + Math.sin(w.age * w.swayFreq + w.phase) * w.swayAmp * (0.4 + u * 0.6);
+      const y = w.originY - w.vy * w.age;
+      const r = w.startR + (w.endR - w.startR) * u;
+
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      if (useDark) {
+        grad.addColorStop(0, `rgba(92, 74, 66, ${alpha.toFixed(3)})`);
+        grad.addColorStop(1, "rgba(92, 74, 66, 0)");
+      } else {
+        grad.addColorStop(0, `rgba(232, 224, 214, ${alpha.toFixed(3)})`);
+        grad.addColorStop(1, "rgba(232, 224, 214, 0)");
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Tiny crisp ice flecks (freeze effect)
+  if (hasFlecks) {
+    ctx.save();
+    for (const f of fx.iceFlecks) {
+      const fadeIn = Math.min(1, f.age / 0.16);
+      const shimmer = 0.68 + 0.32 * Math.sin(f.age * 3.8 + f.phase);
+      const alpha = fadeIn * shimmer * 0.78;
+      if (alpha <= 0.02) continue;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(f.x, f.y);
+      ctx.fillStyle = useDark ? "#3b6988" : "#d8eefb";
+      const s = f.size;
+      const t = s * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(0, -s);
+      ctx.lineTo(t, -t);
+      ctx.lineTo(s, 0);
+      ctx.lineTo(t, t);
+      ctx.lineTo(0, s);
+      ctx.lineTo(-t, t);
+      ctx.lineTo(-s, 0);
+      ctx.lineTo(-t, -t);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  if (!hasCrumbs) return;
   const pat = getCardstockPattern(ctx, useDark);
   const gravity = 210;
 

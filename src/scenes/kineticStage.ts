@@ -20,6 +20,7 @@ import { getCardstockPattern, isDarkHex, PaperIconSystem } from "../engine/paper
 import { scoreWordSentiment } from "../engine/sentiment";
 import {
   advanceWordEffect,
+  blendHex,
   drawWordEffectCrumbs,
   matchLineWordEffect,
   type WordEffectState,
@@ -1259,7 +1260,8 @@ export function createKineticStage(
       wm: WordMetric,
       rowLeft: number,
       drawY: number,
-      wordStyle: string | CanvasGradient
+      wordStyle: string | CanvasGradient,
+      localP: number
     ) => {
       const fx = s.wordFx;
       const isFxWord = fx !== null && fx.rowIdx === rowIdx && fx.wordIdx === wi;
@@ -1364,6 +1366,52 @@ export function createKineticStage(
         c.shadowBlur = 12 * (fx.glowAlpha / 0.38);
         c.shadowOffsetX = 0;
         c.shadowOffsetY = 0;
+      }
+      if (fx.kind === "heat") {
+        const useDark = isDarkHex(fgHex);
+        const emberHex = blendHex(fgHex, useDark ? "#a24932" : "#d87c5a", fx.tempBlend);
+        const heatStyle = makeRowSweepGradient(
+          c,
+          rowLeft,
+          row.width,
+          localP,
+          emberHex,
+          emberHex,
+          dimHex,
+          layout.isRtl
+        );
+        const shimmerX = Math.cos(fx.elapsedSec * 5.2) * 0.45 * fx.tempBlend;
+        const shimmerY = Math.sin(fx.elapsedSec * 7.5) * 0.65 * fx.tempBlend;
+        c.translate(shimmerX, fx.heatLiftPx + shimmerY);
+        c.fillStyle = heatStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (fx.kind === "freeze") {
+        const useDark = isDarkHex(fgHex);
+        const frostHex = blendHex(fgHex, useDark ? "#3b6988" : "#b7d8eb", fx.tempBlend);
+        const freezeStyle = makeRowSweepGradient(
+          c,
+          rowLeft,
+          row.width,
+          localP,
+          frostHex,
+          frostHex,
+          dimHex,
+          layout.isRtl
+        );
+        c.translate(fx.freezeJitterX, fx.freezeJitterY);
+        c.shadowColor = useDark
+          ? `rgba(60, 118, 160, ${(0.28 * fx.tempBlend).toFixed(3)})`
+          : `rgba(186, 224, 248, ${(0.38 * fx.tempBlend).toFixed(3)})`;
+        c.shadowBlur = 8 * fx.tempBlend;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 0;
+        c.fillStyle = freezeStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
       c.fillStyle = wordStyle;
       c.fillText(wm.text, baseDrawX, drawY);
@@ -1543,7 +1591,7 @@ export function createKineticStage(
             if (stemMetric.isNsfw) {
               drawNsfwWord(stemMetric, rowLeft, row.width, drawY, localP, wi);
             } else {
-              drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle);
+              drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle, localP);
             }
           }
 
@@ -1607,7 +1655,7 @@ export function createKineticStage(
         } else if (wm.isNsfw) {
           drawNsfwWord(wm, rowLeft, row.width, drawY, localP, wi);
         } else {
-          drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle);
+          drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle, localP);
         }
       }
     };
@@ -2114,6 +2162,10 @@ export function createKineticStage(
 
       const advanceSceneDrift = (s: SceneSnapshot | null) => {
         if (!s || s.driftDir === "none" || !frame.isPlaying) return;
+        // Lock line completely rigid once a freeze word finishes its brief shiver
+        if (s.wordFx?.kind === "freeze" && s.wordFx.triggered && s.wordFx.freezeLocked) {
+          return;
+        }
         // Wait until the feathered sweep reaches the matched word/phrase
         if (!s.driftTriggered) {
           if (s.progress >= s.driftTriggerProgress) {
@@ -2193,7 +2245,13 @@ export function createKineticStage(
         if (!s || !s.wordFx) return;
         let seamX = width * 0.5;
         let seamY = height * 0.5;
-        if (s.wordFx.kind === "snap-split") {
+        let wordW = 80;
+        const fontSize = s.layout.fontSize;
+        if (
+          s.wordFx.kind === "snap-split" ||
+          s.wordFx.kind === "heat" ||
+          s.wordFx.kind === "freeze"
+        ) {
           const row = s.layout.rows[s.wordFx.rowIdx];
           const wm = row?.words[s.wordFx.wordIdx];
           if (row && wm) {
@@ -2204,9 +2262,10 @@ export function createKineticStage(
             const topY = height * 0.5 - s.layout.totalHeight * 0.5;
             seamX = rowLeft + wm.xOffset + wm.width * 0.5;
             seamY = topY + s.wordFx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
+            wordW = wm.width;
           }
         }
-        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY);
+        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, fontSize);
       };
 
       if (!hasLine) {
@@ -2370,9 +2429,11 @@ export function createKineticStage(
             : null;
 
           // Pick at most one focal zoom word per line (8s cooldown):
-          // 1) Strongest sentiment word (|score| >= 0.45), 2) winning iconMatcher word, 3) null.
+          // Honor one-effect-per-line budget: skip zoom when line has heat/freeze effect.
+          const hasTempFx =
+            activeScene.wordFx?.kind === "heat" || activeScene.wordFx?.kind === "freeze";
           focalTarget = null;
-          if (zoomEnabled && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+          if (zoomEnabled && !hasTempFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
             const centerX = width * 0.5;
             const totalChars = activeScene.layout.totalChars;
             const lineH = activeScene.layout.lineHeightPx;

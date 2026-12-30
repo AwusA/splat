@@ -1275,16 +1275,16 @@ export function createKineticStage(
   } | null = null;
   let spokenSegIdx = 0;
 
-  // Instrument-inspired ink blob deformation state (strongest during gaps/interludes)
+  // Viscous ink blob deformation & per-satellite band envelopes (zero rubbery oscillation)
   let interludeMix = 0.22;
-  let prevRawBass = 0;
-  let squashVal = 0;
-  let squashVel = 0;
-  let squashSign = 1;
+  let bassPress = 0;
   let midSwell = 0;
   let midHighBase = 0;
   let gritEnv = 0;
   let shimmerEnv = 0;
+  let satHighEnv = 0;
+  let satMidEnv = 0;
+  let satBassEnv = 0;
 
   const isSpokenWordActive = (): boolean =>
     spokenWordMode === "on" || (spokenWordMode === "auto" && isYoutubeTranscript);
@@ -2819,49 +2819,51 @@ export function createKineticStage(
       const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
       const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
 
-      // Instrument-inspired ink blob deformations (strongest during gaps/interludes)
+      // Viscous ink blob deformations & per-satellite band roles (strongest during gaps/interludes)
       const targetMix = inStage3 ? 1.0 : inStage2 ? 0.72 : 0.22;
       interludeMix += (targetMix - interludeMix) * (1 - Math.exp(-2.8 * dt));
 
       const rawBass = Math.max(0, Math.min(1, bands.bass));
-      const bassDelta = Math.max(0, rawBass - prevRawBass);
-      prevRawBass = rawBass;
-      if (bassDelta > 0.08 || (beatTriggered && rawBass > 0.24)) {
-        const kickAmp = Math.max(bassDelta * 2.2, rawBass * 0.55);
-        squashVel += squashSign * Math.min(4.2, kickAmp * 3.8);
-        squashSign = -squashSign;
-      }
-      // Damped spring rebound (omega = 19.0, zeta = 0.42)
-      const sqOmega = 19.0;
-      const sqZeta = 0.42;
-      const sqSteps = dt > 0.02 ? 2 : 1;
-      const sqH = dt / sqSteps;
-      for (let i = 0; i < sqSteps; i++) {
-        const acc = -sqOmega * sqOmega * squashVal - 2 * sqZeta * sqOmega * squashVel;
-        squashVel += acc * sqH;
-        squashVal += squashVel * sqH;
-      }
-      squashVal = Math.max(-0.22, Math.min(0.22, squashVal));
+      const rawMid = Math.max(0, Math.min(1, bands.mid));
+      const rawHigh = Math.max(0, Math.min(1, bands.high));
+
+      // Main blob: non-oscillating viscous one-way bass press (max 0.075)
+      const pressTarget = Math.min(
+        0.075,
+        Math.max(0, rawBass - 0.16) * 0.09 + (beatTriggered && rawBass > 0.24 ? 0.032 : 0)
+      );
+      const pressTau = pressTarget > bassPress ? 0.095 : 0.54;
+      bassPress += (pressTarget - bassPress) * (1 - Math.exp(-dt / pressTau));
 
       // Sustained mid harmonic radial expansion
-      const midTarget = Math.max(0, Math.min(1, bands.mid));
-      const midTau = midTarget > midSwell ? 0.35 : 0.85;
-      midSwell += (midTarget - midSwell) * (1 - Math.exp(-dt / midTau));
+      const midTau = rawMid > midSwell ? 0.35 : 0.85;
+      midSwell += (rawMid - midSwell) * (1 - Math.exp(-dt / midTau));
 
-      // Mid-high transient / guitar-snare roughness & warp fuzz
-      const mh = Math.max(0, Math.min(1, bands.mid * 0.55 + bands.high * 0.45));
+      // Smooth organic mid-high texture / roughness
+      const mh = Math.max(0, Math.min(1, rawMid * 0.55 + rawHigh * 0.45));
       midHighBase += (mh - midHighBase) * (1 - Math.exp(-dt / 0.65));
       const gritTarget = Math.min(
         1,
-        Math.max(0, mh - midHighBase) * 2.6 + Math.max(0, mh - 0.24) * 1.15
+        Math.max(0, mh - midHighBase) * 1.8 + Math.max(0, mh - 0.24) * 1.05
       );
-      const gritTau = gritTarget > gritEnv ? 0.045 : 0.22;
+      const gritTau = gritTarget > gritEnv ? 0.085 : 0.32;
       gritEnv += (gritTarget - gritEnv) * (1 - Math.exp(-dt / gritTau));
 
-      // High-frequency airy shimmer & faster satellite drift
-      const highTarget = Math.max(0, Math.min(1, bands.high));
-      const highTau = highTarget > shimmerEnv ? 0.04 : 0.18;
-      shimmerEnv += (highTarget - shimmerEnv) * (1 - Math.exp(-dt / highTau));
+      // High-frequency airy shimmer
+      const highTau = rawHigh > shimmerEnv ? 0.04 : 0.18;
+      shimmerEnv += (rawHigh - shimmerEnv) * (1 - Math.exp(-dt / highTau));
+
+      // Satellite 1 (Top-Right): snappy hi-hats / highs
+      const satHighTau = rawHigh > satHighEnv ? 0.04 : 0.16;
+      satHighEnv += (rawHigh - satHighEnv) * (1 - Math.exp(-dt / satHighTau));
+
+      // Satellite 2 (Top-Left): smooth mids / guitar / vocals
+      const satMidTau = rawMid > satMidEnv ? 0.24 : 0.58;
+      satMidEnv += (rawMid - satMidEnv) * (1 - Math.exp(-dt / satMidTau));
+
+      // Satellite 3 (Bottom-Right): slower, heavier bass counterbalance bloom
+      const satBassTau = rawBass > satBassEnv ? 0.14 : 0.62;
+      satBassEnv += (rawBass - satBassEnv) * (1 - Math.exp(-dt / satBassTau));
 
       if (inkEnabled && inkBlob.isAvailable()) {
         const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
@@ -2879,10 +2881,13 @@ export function createKineticStage(
           moodSnapshot.reactivityScale * blobReactivityBoost,
           moodSnapshot.saturationScale,
           {
-            squash: squashVal * interludeMix,
+            press: bassPress * interludeMix,
             swell: midSwell * interludeMix,
             grit: gritEnv * interludeMix,
             shimmer: shimmerEnv * interludeMix,
+            satHigh: satHighEnv * interludeMix,
+            satMid: satMidEnv * interludeMix,
+            satBass: satBassEnv * interludeMix,
           }
         );
       }

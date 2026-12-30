@@ -460,8 +460,8 @@ function resolveDisplayedSegment(
 
   const needsSplit =
     script === "cjk"
-      ? trimmed.length >= 28
-      : words.length >= 11 || trimmed.length >= 58;
+      ? trimmed.length >= 42
+      : words.length >= 16 || trimmed.length >= 92;
 
   if (!needsSplit) {
     return { text: trimmed, progress: Math.max(0, Math.min(1, progress)), partIdx: 0 };

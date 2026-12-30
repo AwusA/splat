@@ -1166,8 +1166,6 @@ export function createKineticStage(
       wi: number
     ) => {
       const baseDrawX = rowLeft + wm.xOffset;
-      const sweepHeadX = rowLeft + (-0.15 + localP * 1.3) * rowWidth;
-      const wordSweepP = Math.max(0, Math.min(1, (sweepHeadX - baseDrawX) / Math.max(1, wm.width)));
       const useDarkStrip = isDarkHex(fgHex);
       const seed = nsfwSeed(s.rowParity, wi);
 
@@ -1247,8 +1245,8 @@ export function createKineticStage(
         return;
       }
 
-      // ON: calmer desaturated crimson red + smooth throb (no shake, no tilt)
-      const crimsonHex = useDarkStrip ? "#7a3c3c" : "#b67272";
+      // ON: muted desaturated red tint, completely still (no throb, no shake, no tilt)
+      const crimsonHex = useDarkStrip ? "#745454" : "#b89494";
       const crimsonStyle = makeRowSweepGradient(
         c,
         rowLeft,
@@ -1258,19 +1256,8 @@ export function createKineticStage(
         crimsonHex,
         dimHex
       );
-      const cx = baseDrawX + wm.width * 0.5;
-      const scale =
-        wordSweepP > 0.02
-          ? 1.0 + Math.abs(Math.sin(s.playAgeSec * Math.PI * 3.0)) * 0.055
-          : 1.0;
-
-      c.save();
-      c.translate(cx, drawY);
-      c.scale(scale, scale);
-      c.translate(-cx, -drawY);
       c.fillStyle = crimsonStyle;
       c.fillText(wm.text, baseDrawX, drawY);
-      c.restore();
     };
 
     const drawSweptRow = (

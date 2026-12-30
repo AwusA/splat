@@ -371,6 +371,10 @@ if (isOverlay) {
       savePref(START_IN_OVERLAY_KEY, String(startInOverlay));
       setStatus(`start in overlay: ${startInOverlay ? "on" : "off"}`);
     },
+    onToggleOverlayTextBacking: () => {
+      const enabled = stage.toggleOverlayTextBacking();
+      setStatus(`text backing: ${enabled ? "on" : "off"}`);
+    },
     onChangeOverlayScale: (scale) => {
       overlayScale = Math.max(0.7, Math.min(1.4, scale));
       savePref(OVERLAY_SCALE_KEY, overlayScale.toFixed(2));
@@ -544,6 +548,7 @@ if (isOverlay) {
         overlayEnabled,
         overlayLocked,
         startInOverlay,
+        overlayTextBacking: stage.isOverlayTextBackingEnabled(),
         overlayScale,
         overlayInkOpacity,
         offsetMs: frame.offsetMs,

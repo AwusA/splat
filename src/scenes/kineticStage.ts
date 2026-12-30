@@ -126,6 +126,8 @@ export interface KineticStage {
   isZoomEnabled(): boolean;
   setOverlayBackdropBright(isBright: boolean): void;
   setOverlayPrefs(scale: number, inkOpacity: number): void;
+  toggleOverlayTextBacking(): boolean;
+  isOverlayTextBackingEnabled(): boolean;
   setBlobSize(size: number): void;
   getBlobSize(): number;
   setFont(id: DisplayFontId): DisplayFont;
@@ -254,6 +256,19 @@ const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
 const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
 const SPOKEN_WORD_MODE_STORAGE_KEY = "splat.spokenWordMode";
+const OVERLAY_TEXT_BACKING_STORAGE_KEY = "splat.overlayTextBacking";
+
+// Overlay legibility backing tuning constants (Overlay Mode only)
+export const OVERLAY_SCRIM_DARK_PEAK = 0.46;
+export const OVERLAY_SCRIM_LIGHT_PEAK = 0.42;
+export const OVERLAY_HALO_DARK_ALPHA = 0.78;
+export const OVERLAY_HALO_DARK_BLUR = 18;
+export const OVERLAY_HALO_LIGHT_ALPHA = 0.72;
+export const OVERLAY_HALO_LIGHT_BLUR = 16;
+export const OVERLAY_STROKE_DARK_ALPHA = 0.62;
+export const OVERLAY_STROKE_LIGHT_ALPHA = 0.52;
+export const OVERLAY_STROKE_UNLIT_MULT = 0.30;
+
 const SPOKEN_SLIDE_MAX_CHARS = 190;
 const SPOKEN_ROW_TARGET_CHARS = 42;
 const SPOKEN_MAX_ROWS = 5;
@@ -1146,6 +1161,38 @@ function makeRowSweepGradient(
   return grad;
 }
 
+function makeRowOutlineStyle(
+  ctx: CanvasRenderingContext2D,
+  rowLeft: number,
+  rowWidth: number,
+  localP: number,
+  isBrightBackdrop: boolean,
+  isRtl = false
+): string | CanvasGradient {
+  const peakA = isBrightBackdrop ? OVERLAY_STROKE_LIGHT_ALPHA : OVERLAY_STROKE_DARK_ALPHA;
+  const dimA = peakA * OVERLAY_STROKE_UNLIT_MULT;
+  const rgb = isBrightBackdrop ? "248, 246, 240" : "10, 10, 14";
+  const lit = `rgba(${rgb}, ${peakA.toFixed(3)})`;
+  const unlit = `rgba(${rgb}, ${dimA.toFixed(3)})`;
+
+  if (localP <= 0) return unlit;
+  if (localP >= 1) return lit;
+
+  const feather = Math.max(48, rowWidth * 0.38);
+  const center = isRtl
+    ? rowLeft + (1.15 - localP * 1.3) * rowWidth
+    : rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+  const grad = ctx.createLinearGradient(center - feather * 0.5, 0, center + feather * 0.5, 0);
+  if (isRtl) {
+    grad.addColorStop(0.0, unlit);
+    grad.addColorStop(1.0, lit);
+  } else {
+    grad.addColorStop(0.0, lit);
+    grad.addColorStop(1.0, unlit);
+  }
+  return grad;
+}
+
 export interface KineticStageOptions {
   overlayMode?: boolean;
 }
@@ -1228,6 +1275,8 @@ export function createKineticStage(
       spokenWordMode = loadSpokenWordMode();
       spokenSlide = null;
       layoutDirty = true;
+    } else if (e.key === OVERLAY_TEXT_BACKING_STORAGE_KEY) {
+      overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, true);
     } else if (e.key === "splat:display-font") {
       const next = getSavedDisplayFont();
       activeFont = next;
@@ -1255,6 +1304,7 @@ export function createKineticStage(
   let overlayBackdropBright = false;
   let overlayTextScale = 1.0;
   let overlayInkOpacity = 0.78;
+  let overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, true);
   let blobSize = loadBlobSize();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
@@ -1580,21 +1630,7 @@ export function createKineticStage(
     const fadeSettleY = 0;
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
-    if (isOverlay) {
-      if (overlayBackdropBright) {
-        // Subtle light halo so dark charcoal lyrics stay crisp over bright desktop windows
-        c.shadowColor = "rgba(255, 255, 255, 0.55)";
-        c.shadowBlur = 8;
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 1;
-      } else {
-        // Restrained dark drop shadow so cream lyrics stay readable over dark/mixed windows
-        c.shadowColor = "rgba(0, 0, 0, 0.72)";
-        c.shadowBlur = 10;
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 2;
-      }
-    }
+    const useOverlayBacking = isOverlay && !textOnly && overlayTextBacking;
     if (
       applyCamera &&
       (Math.abs(camScale - 1) > 0.0005 || Math.abs(camOffsetX) > 0.05 || Math.abs(camOffsetY) > 0.05)
@@ -1638,6 +1674,89 @@ export function createKineticStage(
     setLetterSpacing(c, layout.letterSpacingCss);
     c.textBaseline = "middle";
 
+    // Text-hugging feathered elliptical scrim (Overlay Mode only, when Text Backing is ON)
+    if (useOverlayBacking && layout.rows.length > 0) {
+      const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      const isCascade = s.move === "staggered-cascade";
+      for (let i = 0; i < layout.rows.length; i++) {
+        const r = layout.rows[i];
+        const rLeft = isCascade
+          ? computeCascadeRowLeft(i, layout.rows, width)
+          : width * 0.5 - r.width * 0.5;
+        minX = Math.min(minX, rLeft);
+        maxX = Math.max(maxX, rLeft + r.width);
+      }
+      if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = topY + layout.totalHeight * 0.5;
+        const rawRx = Math.max(80, (maxX - minX) * 0.5 + layout.fontSize * 1.15);
+        const rawRy = Math.max(54, layout.totalHeight * 0.5 + layout.fontSize * 0.95);
+        const rx = Math.max(40, Math.min(rawRx, cx - 4, width - cx - 4));
+        const ry = Math.max(36, Math.min(rawRy, cy - 4, height - cy - 4));
+
+        const inkScale = 0.55 + 0.45 * overlayInkOpacity;
+        const peak = (overlayBackdropBright ? OVERLAY_SCRIM_LIGHT_PEAK : OVERLAY_SCRIM_DARK_PEAK) * inkScale;
+        const rgb = overlayBackdropBright ? "246, 244, 238" : "10, 10, 13";
+
+        c.save();
+        c.translate(cx, cy);
+        c.scale(rx, ry);
+        const scrim = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+        scrim.addColorStop(0.0, `rgba(${rgb}, ${peak.toFixed(3)})`);
+        scrim.addColorStop(0.35, `rgba(${rgb}, ${(peak * 0.72).toFixed(3)})`);
+        scrim.addColorStop(0.62, `rgba(${rgb}, ${(peak * 0.32).toFixed(3)})`);
+        scrim.addColorStop(0.82, `rgba(${rgb}, ${(peak * 0.08).toFixed(3)})`);
+        scrim.addColorStop(1.0, `rgba(${rgb}, 0)`);
+        c.fillStyle = scrim;
+        c.fillRect(-1, -1, 2, 2);
+        c.restore();
+      }
+    }
+
+    // Soft glyph halo behind fills when Overlay Text Backing is ON (raw transparent when OFF)
+    if (useOverlayBacking) {
+      if (overlayBackdropBright) {
+        c.shadowColor = `rgba(248, 246, 240, ${OVERLAY_HALO_LIGHT_ALPHA})`;
+        c.shadowBlur = OVERLAY_HALO_LIGHT_BLUR;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 1;
+      } else {
+        c.shadowColor = `rgba(8, 8, 12, ${OVERLAY_HALO_DARK_ALPHA})`;
+        c.shadowBlur = OVERLAY_HALO_DARK_BLUR;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 2;
+      }
+    }
+
+    const overlayStrokeW = useOverlayBacking
+      ? Math.max(1.6, Math.min(2.4, layout.fontSize * 0.032))
+      : 0;
+    const paintGlyph = (
+      text: string,
+      x: number,
+      y: number,
+      fillStyle: string | CanvasGradient,
+      outlineStyle: string | CanvasGradient | null
+    ) => {
+      if (outlineStyle && overlayStrokeW > 0) {
+        c.save();
+        c.shadowColor = "transparent";
+        c.shadowBlur = 0;
+        c.shadowOffsetX = 0;
+        c.shadowOffsetY = 0;
+        c.strokeStyle = outlineStyle;
+        c.lineWidth = overlayStrokeW;
+        c.lineJoin = "round";
+        c.miterLimit = 2;
+        c.strokeText(text, x, y);
+        c.restore();
+      }
+      c.fillStyle = fillStyle;
+      c.fillText(text, x, y);
+    };
+
     const dimHex = hexToRgba(fgHex, s.move === "inverted-impact" ? 0.32 : 0.28);
     const moodAccent = scaleHexSaturation(accentHex, moodSnapshot.saturationScale);
     const leadingTint =
@@ -1653,15 +1772,15 @@ export function createKineticStage(
       rowLeft: number,
       drawY: number,
       wordStyle: string | CanvasGradient,
-      localP: number
+      localP: number,
+      outlineStyle: string | CanvasGradient | null
     ) => {
       const fx = s.wordFx;
       const isFxWord = fx !== null && fx.rowIdx === rowIdx && fx.wordIdx === wi;
       const baseDrawX = rowLeft + wm.xOffset;
 
       if (!isFxWord || !fx || !fx.triggered) {
-        c.fillStyle = wordStyle;
-        c.fillText(wm.text, baseDrawX, drawY);
+        paintGlyph(wm.text, baseDrawX, drawY, wordStyle, outlineStyle);
         return;
       }
 
@@ -2067,6 +2186,9 @@ export function createKineticStage(
         dimHex,
         layout.isRtl
       );
+      const outlineStyle = useOverlayBacking
+        ? makeRowOutlineStyle(c, rowLeft, row.width, localP, overlayBackdropBright, layout.isRtl)
+        : null;
       if (layout.isRtl) {
         // Render shaped Arabic/Hebrew as a single run to preserve ligatures, sweeping right-to-left
         c.save();
@@ -2074,8 +2196,7 @@ export function createKineticStage(
           (c as CanvasRenderingContext2D & { direction: string }).direction = "rtl";
         }
         c.textAlign = "right";
-        c.fillStyle = baseStyle;
-        c.fillText(row.text, rowLeft + row.width, drawY);
+        paintGlyph(row.text, rowLeft + row.width, drawY, baseStyle, outlineStyle);
         c.restore();
         return;
       }
@@ -2089,8 +2210,7 @@ export function createKineticStage(
         !rowHasFx
       ) {
         c.textAlign = "left";
-        c.fillStyle = baseStyle;
-        c.fillText(row.text, rowLeft, drawY);
+        paintGlyph(row.text, rowLeft, drawY, baseStyle, outlineStyle);
         return;
       }
 
@@ -2159,7 +2279,7 @@ export function createKineticStage(
             if (stemMetric.isNsfw) {
               drawNsfwWord(stemMetric, rowLeft, row.width, drawY, localP, wi);
             } else {
-              drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle, localP);
+              drawWordWithFx(row, rowIdx, wi, stemMetric, rowLeft, drawY, wordStyle, localP, outlineStyle);
             }
           }
 
@@ -2235,7 +2355,7 @@ export function createKineticStage(
             if (coreMetric.isNsfw) {
               drawNsfwWord(coreMetric, rowLeft, row.width, drawY, localP, wi);
             } else {
-              drawWordWithFx(row, rowIdx, wi, coreMetric, rowLeft, drawY, wordStyle, localP);
+              drawWordWithFx(row, rowIdx, wi, coreMetric, rowLeft, drawY, wordStyle, localP, outlineStyle);
             }
           }
           if (wm.closeQuote) {
@@ -2248,7 +2368,7 @@ export function createKineticStage(
         } else if (wm.isNsfw) {
           drawNsfwWord(wm, rowLeft, row.width, drawY, localP, wi);
         } else {
-          drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle, localP);
+          drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle, localP, outlineStyle);
         }
       }
     };
@@ -2589,6 +2709,14 @@ export function createKineticStage(
         layoutDirty = true;
       }
       overlayInkOpacity = nextOpacity;
+    },
+    toggleOverlayTextBacking(): boolean {
+      overlayTextBacking = !overlayTextBacking;
+      saveBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, overlayTextBacking);
+      return overlayTextBacking;
+    },
+    isOverlayTextBackingEnabled(): boolean {
+      return overlayTextBacking;
     },
     setBlobSize(size: number): void {
       blobSize = Math.max(0.5, Math.min(1.3, size));

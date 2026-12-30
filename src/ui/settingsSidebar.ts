@@ -10,6 +10,7 @@ export interface SettingsSidebarCallbacks {
   onToggleOverlay(): void;
   onToggleOverlayLock(): void;
   onToggleStartInOverlay(): void;
+  onToggleOverlayTextBacking(): void;
   onChangeOverlayScale(scale: number): void;
   onChangeOverlayInkOpacity(opacity: number): void;
   onSnapOverlay(preset: OverlaySnapPreset): void;
@@ -34,6 +35,7 @@ export interface SettingsSidebarState {
   overlayEnabled: boolean;
   overlayLocked: boolean;
   startInOverlay: boolean;
+  overlayTextBacking: boolean;
   overlayScale: number;
   overlayInkOpacity: number;
   offsetMs: number;
@@ -883,6 +885,11 @@ export function createSettingsSidebar(
 
   const overlayAppearanceGroup = document.createElement("div");
   overlayAppearanceGroup.className = "sp-group";
+  const textBackingRow = makeToggleRow(
+    "Text Backing",
+    cb.onToggleOverlayTextBacking,
+    "Feathered scrim, soft halo, and subtle outline behind overlay lyrics."
+  );
   const textScaleCtrl = makeSlider(
     "Text Scale",
     0.7,
@@ -903,7 +910,7 @@ export function createSettingsSidebar(
     "Transparency of the liquid ink behind overlay lyrics.",
     cb.onChangeOverlayInkOpacity
   );
-  overlayAppearanceGroup.append(textScaleCtrl.wrap, inkOpCtrl.wrap);
+  overlayAppearanceGroup.append(textBackingRow.row, textScaleCtrl.wrap, inkOpCtrl.wrap);
 
   overlayPane.append(heroOverlay, overlayControlsGroup, overlayAppearanceGroup);
 
@@ -1045,6 +1052,7 @@ export function createSettingsSidebar(
         s.overlayEnabled ? 1 : 0,
         s.overlayLocked ? 1 : 0,
         s.startInOverlay ? 1 : 0,
+        s.overlayTextBacking ? 1 : 0,
         s.overlayScale.toFixed(2),
         s.overlayInkOpacity.toFixed(2),
         s.nsfwEnabled ? 1 : 0,
@@ -1100,6 +1108,9 @@ export function createSettingsSidebar(
       }
       snapRow.style.opacity = s.overlayEnabled ? "1" : "0.45";
       setToggleVisual(startOverlayRow.btn, s.startInOverlay, s.startInOverlay ? "ON" : "OFF");
+      setToggleVisual(textBackingRow.btn, s.overlayTextBacking, s.overlayTextBacking ? "ON" : "OFF");
+      textBackingRow.btn.disabled = !s.overlayEnabled;
+      textBackingRow.row.style.opacity = s.overlayEnabled ? "1" : "0.45";
 
       textScaleCtrl.slider.value = s.overlayScale.toFixed(2);
       textScaleCtrl.val.textContent = textScaleCtrl.fmt(s.overlayScale);

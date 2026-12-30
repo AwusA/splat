@@ -376,9 +376,9 @@ if (isOverlay) {
       const enabled = stage.toggleZoom();
       setStatus(`zoom: ${enabled ? "on" : "off"}`);
     },
-    onTogglePageWipe: () => {
-      const enabled = stage.togglePageWipe();
-      setStatus(`wipe: ${enabled ? "on" : "off"}`);
+    onSelectTransitionMode: (mode) => {
+      stage.setTransitionMode(mode);
+      setStatus(`transition: ${mode}`);
     },
     onToggleInk: () => {
       const enabled = stage.toggleInk();
@@ -459,6 +459,9 @@ if (isOverlay) {
     } else if (event.key === "f" || event.key === "F") {
       const next = stage.cycleFont(event.shiftKey ? -1 : 1);
       setStatus(`font: ${next.label}`);
+    } else if (event.key === "t" || event.key === "T") {
+      const next = stage.cycleTransitionMode();
+      setStatus(`transition: ${next}`);
     } else if (event.key === "{" || (event.shiftKey && event.code === "BracketLeft")) {
       nudgeOffset("global", -50);
     } else if (event.key === "}" || (event.shiftKey && event.code === "BracketRight")) {
@@ -496,7 +499,7 @@ if (isOverlay) {
         offsetMs: frame.offsetMs,
         nsfwEnabled: stageInfo.nsfwEnabled,
         zoomEnabled: stageInfo.zoomEnabled,
-        pageWipeEnabled: stageInfo.pageWipeEnabled,
+        transitionMode: stageInfo.transitionMode,
         inkEnabled,
         iconsEnabled,
         presetMode,

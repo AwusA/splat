@@ -52,10 +52,12 @@ import {
   type ResolvedTheme,
 } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
+import { createBlobMelt } from "./blobMelt";
 import { createInkBlob } from "./inkBlob";
 
 export type GapStage = "active" | "hold" | "exit" | "interlude";
 export type IconSpawnStatus = "none" | "waiting" | "spawned" | "cooldown";
+export type TransitionMode = "blob-melt" | "fade" | "wipe";
 
 export interface KineticStageInfo {
   presetId: PresetId;
@@ -84,7 +86,7 @@ export interface KineticStageInfo {
   iconCooldownMs: number;
   zoomWord: string;
   zoomScale: number;
-  pageWipeEnabled: boolean;
+  transitionMode: TransitionMode;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
   driftDirection: DriftDirection;
@@ -104,8 +106,9 @@ export interface KineticStage {
   isInkEnabled(): boolean;
   toggleIcons(): boolean;
   isIconsEnabled(): boolean;
-  togglePageWipe(): boolean;
-  isPageWipeEnabled(): boolean;
+  setTransitionMode(mode: TransitionMode): void;
+  cycleTransitionMode(): TransitionMode;
+  getTransitionMode(): TransitionMode;
   toggleNsfw(): boolean;
   isNsfwEnabled(): boolean;
   toggleZoom(): boolean;
@@ -208,7 +211,9 @@ const LINE_HEIGHT_RATIO = 0.92;
 const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
 const LINE_FADE_IN_SEC = 0.28;
-const PAGE_WIPE_STORAGE_KEY = "lyrics.pageWipeEnabled";
+const TRANSITION_MODE_STORAGE_KEY = "splat.transitionMode";
+const TRANSITION_ORDER: readonly TransitionMode[] = ["blob-melt", "fade", "wipe"];
+const BLOB_MELT_DUR_SEC = 0.58;
 const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
 const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
 const INK_STORAGE_KEY = "splat.inkEnabled";
@@ -308,17 +313,19 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
-function loadPageWipeEnabled(): boolean {
+function loadTransitionMode(): TransitionMode {
   try {
-    return window.localStorage.getItem(PAGE_WIPE_STORAGE_KEY) === "true";
+    const v = window.localStorage.getItem(TRANSITION_MODE_STORAGE_KEY);
+    if (v === "blob-melt" || v === "fade" || v === "wipe") return v;
+    return "blob-melt";
   } catch {
-    return false;
+    return "blob-melt";
   }
 }
 
-function savePageWipeEnabled(enabled: boolean): void {
+function saveTransitionMode(mode: TransitionMode): void {
   try {
-    window.localStorage.setItem(PAGE_WIPE_STORAGE_KEY, String(enabled));
+    window.localStorage.setItem(TRANSITION_MODE_STORAGE_KEY, mode);
   } catch {
     // ignore storage errors
   }
@@ -917,6 +924,7 @@ export function createKineticStage(
   const ctx = canvas.getContext("2d", { alpha: isOverlay });
   const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
+  const blobMelt = createBlobMelt();
   const paperIcons = new PaperIconSystem();
   const moodEngine = new MoodEngine();
 
@@ -947,7 +955,9 @@ export function createKineticStage(
   let sRms = 0;
   let inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
   let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
-  let pageWipeEnabled = loadPageWipeEnabled();
+  let transitionMode: TransitionMode = loadTransitionMode();
+  let meltActive = false;
+  let meltStartSec = -BLOB_MELT_DUR_SEC * 2;
   let nsfwEnabled = loadNsfwEnabled();
   let zoomEnabled = loadZoomEnabled();
   let overlayBackdropBright = false;
@@ -1155,37 +1165,51 @@ export function createKineticStage(
     holdSettleY = 0,
     holdScale = 1,
     exitT = 0,
-    applyCamera = false
+    applyCamera = false,
+    textOnly = false,
+    alphaOverride = 1
   ) => {
     const { layout, bgHex, accentHex, progress } = s;
     const fgHex = isOverlay ? (overlayBackdropBright ? "#14161a" : "#f4f2ee") : s.fgHex;
 
-    // Crisp full-bleed solid surface (or transparent clear in desktop overlay mode)
-    if (isOverlay) {
-      c.clearRect(0, 0, width, height);
-    } else {
-      c.fillStyle = bgHex;
-      c.fillRect(0, 0, width, height);
-    }
+    if (!textOnly) {
+      // Crisp full-bleed solid surface (or transparent clear in desktop overlay mode)
+      if (isOverlay) {
+        c.clearRect(0, 0, width, height);
+      } else {
+        c.fillStyle = bgHex;
+        c.fillRect(0, 0, width, height);
+      }
 
-    // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
-    drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
+      // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
+      drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
 
-    // Falling monochrome vector icons render behind lyric text & over ink blob
-    if (iconsEnabled) {
-      paperIcons.draw(c, fgHex);
+      // Falling monochrome vector icons render behind lyric text & over ink blob
+      if (iconsEnabled) {
+        paperIcons.draw(c, fgHex);
+      }
     }
 
     if (layout.rows.length === 0 || exitT >= 1) return;
 
     const exitEase = exitT > 0 ? 1 - Math.pow(1 - exitT, 3) : 0;
-    const textAlpha = Math.max(0, 1 - exitEase);
+    const textAlpha = Math.max(0, 1 - exitEase) * alphaOverride;
     if (textAlpha <= 0.005) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
-    const useCalmFade = isOverlay || !pageWipeEnabled;
-    const fadeEase = useCalmFade ? easeOutCubic(Math.min(1, ageSec / LINE_FADE_IN_SEC)) : 1;
-    const fadeSettleY = useCalmFade ? (1 - fadeEase) * 6 : 0;
+    const useCalmFade = isOverlay || transitionMode === "fade";
+    const fadeEase = textOnly
+      ? 1
+      : useCalmFade
+        ? easeOutCubic(Math.min(1, ageSec / LINE_FADE_IN_SEC))
+        : 1;
+    const fadeSettleY = textOnly
+      ? 0
+      : useCalmFade
+        ? (1 - fadeEase) * 6
+        : transitionMode === "blob-melt" && meltActive
+          ? (1 - alphaOverride) * 6
+          : 0;
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
     if (isOverlay) {
@@ -1798,9 +1822,10 @@ export function createKineticStage(
 
         // Feathered horizontal gradient sweep stays active in both modes.
         const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
-        const riseY = pageWipeEnabled
-          ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05
-          : fadeSettleY;
+        const riseY =
+          transitionMode === "wipe" && !isOverlay
+            ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05
+            : fadeSettleY;
         const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
@@ -1833,9 +1858,10 @@ export function createKineticStage(
 
       // Feathered horizontal gradient sweep stays active in both modes.
       const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
-      const riseY = pageWipeEnabled
-        ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08
-        : fadeSettleY;
+      const riseY =
+        transitionMode === "wipe" && !isOverlay
+          ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08
+          : fadeSettleY;
       const sinkY = exitEase * layout.lineHeightPx * 0.92;
       const drawY = rowCenterY + riseY + sinkY;
 
@@ -2019,16 +2045,23 @@ export function createKineticStage(
     isIconsEnabled(): boolean {
       return iconsEnabled;
     },
-    togglePageWipe(): boolean {
-      pageWipeEnabled = !pageWipeEnabled;
-      savePageWipeEnabled(pageWipeEnabled);
-      if (!pageWipeEnabled) {
-        outgoingScene = null;
-      }
-      return pageWipeEnabled;
+    setTransitionMode(mode: TransitionMode): void {
+      transitionMode = mode;
+      saveTransitionMode(mode);
+      if (mode !== "wipe") outgoingScene = null;
+      if (mode !== "blob-melt") meltActive = false;
     },
-    isPageWipeEnabled(): boolean {
-      return pageWipeEnabled;
+    cycleTransitionMode(): TransitionMode {
+      const idx = Math.max(0, TRANSITION_ORDER.indexOf(transitionMode));
+      const next = TRANSITION_ORDER[(idx + 1) % TRANSITION_ORDER.length];
+      transitionMode = next;
+      saveTransitionMode(next);
+      if (next !== "wipe") outgoingScene = null;
+      if (next !== "blob-melt") meltActive = false;
+      return next;
+    },
+    getTransitionMode(): TransitionMode {
+      return transitionMode;
     },
     toggleNsfw(): boolean {
       nsfwEnabled = !nsfwEnabled;
@@ -2132,7 +2165,7 @@ export function createKineticStage(
         iconCooldownMs: cooldownRemMs,
         zoomWord: camScale > 1.002 ? (focalTarget ? focalTarget.word : lastZoomWord) : "",
         zoomScale: camScale,
-        pageWipeEnabled,
+        transitionMode,
         nsfwEnabled,
         zoomEnabled,
         driftDirection: activeScene ? activeScene.driftDir : "none",
@@ -2174,6 +2207,7 @@ export function createKineticStage(
         lastTrackKey = trackKey;
         activeScene = null;
         outgoingScene = null;
+        meltActive = false;
         pendingIcon = null;
         lastLineText = "";
         lastSegmentKey = "";
@@ -2436,6 +2470,7 @@ export function createKineticStage(
           currentGapStage = inStage3 ? "interlude" : "exit";
           activeScene = null;
           outgoingScene = null;
+          meltActive = false;
           pendingIcon = null;
           lastLineText = "";
           lastMove = inStage3 ? "instrumental-poster" : lastMove;
@@ -2483,11 +2518,28 @@ export function createKineticStage(
           if (lineChanged) {
             startCameraRelease();
           }
-          if (!isOverlay && pageWipeEnabled && lineChanged && activeScene && !layoutDirty) {
-            outgoingScene = activeScene;
-            wipeStartSec = nowSec;
-            wipeDir = WIPE_DIRS[lineCounter % WIPE_DIRS.length];
-            wipeColor = lineCounter % 2 === 0 ? theme.accent : "#f4f2ee";
+          if (lineChanged && activeScene && !layoutDirty) {
+            if (transitionMode === "blob-melt") {
+              const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
+              if (snapCtx) {
+                drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+                blobMelt.uploadSnapshot();
+                meltActive = true;
+                meltStartSec = nowSec;
+              } else {
+                meltActive = false;
+              }
+              outgoingScene = null;
+            } else if (!isOverlay && transitionMode === "wipe") {
+              outgoingScene = activeScene;
+              meltActive = false;
+              wipeStartSec = nowSec;
+              wipeDir = WIPE_DIRS[lineCounter % WIPE_DIRS.length];
+              wipeColor = lineCounter % 2 === 0 ? theme.accent : "#f4f2ee";
+            } else {
+              outgoingScene = null;
+              meltActive = false;
+            }
           } else {
             outgoingScene = null;
           }
@@ -2725,6 +2777,37 @@ export function createKineticStage(
           ctx.restore();
 
           drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
+        } else if (meltActive) {
+          const meltT = Math.max(0, (nowSec - meltStartSec) / BLOB_MELT_DUR_SEC);
+          if (meltT >= 1) {
+            meltActive = false;
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+          } else {
+            // Delay incoming verse gently so the outgoing Blob Melt reads cleanly first
+            const incomingAlpha = easeOutCubic(Math.max(0, Math.min(1, (meltT - 0.20) / 0.55)));
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, incomingAlpha);
+
+            const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+            const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+            const rendered = blobMelt.render(
+              meltT,
+              nowSec,
+              width,
+              height,
+              meltAccent,
+              meltAccent2,
+              moodSnapshot.saturationScale
+            );
+            if (rendered) {
+              ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+            } else {
+              // Graceful fallback if WebGL2 is unavailable: smooth snapshot opacity fade
+              ctx.save();
+              ctx.globalAlpha = Math.max(0, 1 - easeOutCubic(meltT));
+              ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
+              ctx.restore();
+            }
+          }
         } else {
           outgoingScene = null;
           drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
@@ -2747,6 +2830,7 @@ export function createKineticStage(
     },
     destroy(): void {
       window.removeEventListener("resize", resize);
+      blobMelt.destroy();
       inkBlob.destroy();
     },
   };

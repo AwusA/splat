@@ -1,4 +1,5 @@
 import { DISPLAY_FONTS, type DisplayFontId } from "../styles/fonts";
+import type { TransitionMode } from "../scenes/kineticStage";
 import type { PresetMode } from "../styles/presets";
 
 export type OverlaySnapPreset = "top" | "mid" | "bot";
@@ -15,7 +16,7 @@ export interface SettingsSidebarCallbacks {
   onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
   onToggleNsfw(): void;
   onToggleZoom(): void;
-  onTogglePageWipe(): void;
+  onSelectTransitionMode(mode: TransitionMode): void;
   onToggleInk(): void;
   onToggleIcons(): void;
   onSelectPresetMode(mode: PresetMode): void;
@@ -34,7 +35,7 @@ export interface SettingsSidebarState {
   offsetMs: number;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
-  pageWipeEnabled: boolean;
+  transitionMode: TransitionMode;
   inkEnabled: boolean;
   iconsEnabled: boolean;
   presetMode: PresetMode;
@@ -556,11 +557,41 @@ export function createSettingsSidebar(
     cb.onToggleZoom,
     "Gently zooms toward emotionally emphasized words."
   );
-  const wipeRow = makeToggleRow(
-    "Page Wipe",
-    cb.onTogglePageWipe,
-    "Uses a full-screen wipe instead of a soft fade between lines."
-  );
+
+  // Transition mode selector (Blob Melt / Clean Fade / Page Wipe)
+  const TRANSITION_OPTIONS: readonly { id: TransitionMode; label: string; tip: string }[] = [
+    { id: "blob-melt", label: "Melt", tip: "Blob Melt — outgoing letters melt into liquid ink (hotkey T)." },
+    { id: "fade", label: "Fade", tip: "Clean Fade — smooth opacity dissolve with no effects (hotkey T)." },
+    { id: "wipe", label: "Wipe", tip: "Page Wipe — geometric shutter wipe between lines (hotkey T)." },
+  ];
+  const transitionWrap = document.createElement("div");
+  Object.assign(transitionWrap.style, {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    marginTop: "2px",
+  });
+  const transitionLbl = document.createElement("span");
+  transitionLbl.textContent = "Transition";
+  transitionLbl.style.color = "rgba(239, 233, 220, 0.88)";
+  transitionLbl.title = "Choose how outgoing lyrics exit (hotkey T cycles modes).";
+
+  const transitionGrid = document.createElement("div");
+  Object.assign(transitionGrid.style, {
+    display: "grid",
+    gridTemplateColumns: "repeat(3, 1fr)",
+    gap: "4px",
+  });
+  const transitionBtns = new Map<TransitionMode, HTMLButtonElement>();
+  for (const opt of TRANSITION_OPTIONS) {
+    const b = makeActionBtn(opt.label, () => cb.onSelectTransitionMode(opt.id));
+    b.style.padding = "5px 4px";
+    b.style.fontSize = "10px";
+    b.title = opt.tip;
+    transitionBtns.set(opt.id, b);
+    transitionGrid.appendChild(b);
+  }
+  transitionWrap.append(transitionLbl, transitionGrid);
   const inkRow = makeToggleRow(
     "Ink Blob",
     cb.onToggleInk,
@@ -673,7 +704,7 @@ export function createSettingsSidebar(
     nsfwRow.row,
     makeHint("OFF: blurs & redacts · ON: uncensored"),
     zoomRow.row,
-    wipeRow.row,
+    transitionWrap,
     inkRow.row,
     iconsRow.row,
     presetWrap,
@@ -773,7 +804,7 @@ export function createSettingsSidebar(
         s.overlayInkOpacity.toFixed(2),
         s.nsfwEnabled ? 1 : 0,
         s.zoomEnabled ? 1 : 0,
-        s.pageWipeEnabled ? 1 : 0,
+        s.transitionMode,
         s.inkEnabled ? 1 : 0,
         s.iconsEnabled ? 1 : 0,
         s.presetMode,
@@ -819,7 +850,9 @@ export function createSettingsSidebar(
         "#b66b6b"
       );
       styleToggleBtn(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
-      styleToggleBtn(wipeRow.btn, s.pageWipeEnabled, s.pageWipeEnabled ? "ON" : "OFF");
+      transitionBtns.forEach((btn, id) => {
+        styleToggleBtn(btn, id === s.transitionMode, btn.textContent || id);
+      });
       styleToggleBtn(inkRow.btn, s.inkEnabled, s.inkEnabled ? "ON" : "OFF");
       styleToggleBtn(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
       styleToggleBtn(telemetryRow.btn, s.telemetryEnabled, s.telemetryEnabled ? "ON" : "OFF");

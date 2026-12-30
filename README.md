@@ -4,8 +4,9 @@
 
 Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows whatever is playing on your PC, syncs lyrics automatically, pulls color palettes from album artwork, and renders smooth 60fps print-inspired poster typography over swirling liquid ink.
 
-> **Photosensitivity Warning**  
-> Splat is a music-reactive visualizer that includes sudden brightness shifts, color-polarity flips, beat-drop flashes, and rapid text motion. It may not be suitable for viewers with photosensitive epilepsy or light sensitivity.
+> [!WARNING]
+> **Photosensitivity & Epilepsy Warning**  
+> Splat is a music-reactive visualizer that includes sudden brightness shifts, color-polarity flips, beat-drop flashes, and rapid text motion. It may trigger seizures in viewers with photosensitive epilepsy or cause discomfort for those with light sensitivity. Viewer discretion is advised.
 
 ## Screenshots
 

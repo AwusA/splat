@@ -115,6 +115,8 @@ export interface KineticStage {
   isZoomEnabled(): boolean;
   setOverlayBackdropBright(isBright: boolean): void;
   setOverlayPrefs(scale: number, inkOpacity: number): void;
+  setBlobSize(size: number): void;
+  getBlobSize(): number;
   setFont(id: DisplayFontId): DisplayFont;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
@@ -217,6 +219,7 @@ const BLOB_MELT_DUR_SEC = 0.58;
 const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
 const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
 const INK_STORAGE_KEY = "splat.inkEnabled";
+const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
 const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
 const GAP_HOLD_MS = 3_200;
@@ -377,6 +380,26 @@ function loadBoolPref(key: string, fallback: boolean): boolean {
 function saveBoolPref(key: string, value: boolean): void {
   try {
     window.localStorage.setItem(key, String(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadBlobSize(): number {
+  try {
+    const raw = window.localStorage.getItem(BLOB_SIZE_STORAGE_KEY);
+    if (raw === null) return 1.0;
+    const parsed = Number.parseFloat(raw);
+    if (Number.isNaN(parsed)) return 1.0;
+    return Math.max(0.5, Math.min(1.3, parsed));
+  } catch {
+    return 1.0;
+  }
+}
+
+function saveBlobSize(size: number): void {
+  try {
+    window.localStorage.setItem(BLOB_SIZE_STORAGE_KEY, size.toFixed(2));
   } catch {
     // ignore storage errors
   }
@@ -963,6 +986,8 @@ export function createKineticStage(
       if (!zoomEnabled) startCameraRelease();
     } else if (e.key === INK_STORAGE_KEY) {
       inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
+    } else if (e.key === BLOB_SIZE_STORAGE_KEY) {
+      blobSize = loadBlobSize();
     } else if (e.key === ICONS_STORAGE_KEY) {
       iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
       if (!iconsEnabled) paperIcons.clear();
@@ -999,6 +1024,7 @@ export function createKineticStage(
   let overlayBackdropBright = false;
   let overlayTextScale = 1.0;
   let overlayInkOpacity = 0.78;
+  let blobSize = loadBlobSize();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
@@ -2124,6 +2150,13 @@ export function createKineticStage(
       }
       overlayInkOpacity = nextOpacity;
     },
+    setBlobSize(size: number): void {
+      blobSize = Math.max(0.5, Math.min(1.3, size));
+      saveBlobSize(blobSize);
+    },
+    getBlobSize(): number {
+      return blobSize;
+    },
     setFont(id: DisplayFontId): DisplayFont {
       const next = selectDisplayFont(id);
       activeFont = next;
@@ -2284,7 +2317,7 @@ export function createKineticStage(
       chorusBloom += (chorusTarget - chorusBloom) * (1 - Math.exp(-3.0 * dt));
 
       const targetScale =
-        (inStage3 ? 1.24 : inStage2 ? 1.06 : 0.84) + chorusBloom * 0.22;
+        (inStage3 ? 0.96 : inStage2 ? 0.86 : 0.74) + chorusBloom * 0.14;
       const targetAlpha = Math.min(
         0.96,
         (inStage3 ? 0.94 : inStage2 ? 0.72 : 0.30) + chorusBloom * 0.18
@@ -2319,7 +2352,7 @@ export function createKineticStage(
       // Subtle focal-zoom parallax (35% of zoom delta + light center shift)
       // Give overlay mode extra margin so organic blob lobes stay inside the bounding box.
       const blobZoomScale =
-        blobScale * (1 + (camScale - 1) * 0.35) * (isOverlay ? 0.84 : 1.0);
+        blobScale * blobSize * (1 + (camScale - 1) * 0.35) * (isOverlay ? 0.84 : 1.0);
       const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
       const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
 

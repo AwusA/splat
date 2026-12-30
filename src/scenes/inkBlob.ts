@@ -135,7 +135,7 @@ void main() {
            + vec2(cos(u_time * 0.35 + 2.4), sin(u_time * 0.42 + 1.7)) * 0.018 * u_scale;
   float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, rBR);
 
-  vec2 cTR = vec2(0.39, 0.27) * u_scale * (1.0 + u_bass * 0.07)
+  vec2 cTR = vec2(0.46, 0.30) * u_scale * (1.0 + u_bass * 0.07)
            + vec2(sin(u_time * 0.46 + 3.8), cos(u_time * 0.39 + 2.9)) * 0.015 * u_scale;
   float dTR = blobSignedDist(p - cTR, 0.036, u_scale, 5.7, rTR);
 

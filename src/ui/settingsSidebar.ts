@@ -18,6 +18,7 @@ export interface SettingsSidebarCallbacks {
   onToggleZoom(): void;
   onSelectTransitionMode(mode: TransitionMode): void;
   onToggleInk(): void;
+  onChangeBlobSize(size: number): void;
   onToggleIcons(): void;
   onSelectPresetMode(mode: PresetMode): void;
   onSelectFont(id: DisplayFontId): void;
@@ -37,6 +38,7 @@ export interface SettingsSidebarState {
   zoomEnabled: boolean;
   transitionMode: TransitionMode;
   inkEnabled: boolean;
+  blobSize: number;
   iconsEnabled: boolean;
   presetMode: PresetMode;
   fontId: DisplayFontId;
@@ -597,6 +599,16 @@ export function createSettingsSidebar(
     cb.onToggleInk,
     "Shows the audio-reactive liquid ink shape behind lyrics."
   );
+  const blobSizeCtrl = makeOverlaySlider(
+    "Blob Size",
+    0.5,
+    1.3,
+    0.05,
+    1.0,
+    (v) => `${v.toFixed(2)}x`,
+    "Scale the liquid ink blobs up or down.",
+    cb.onChangeBlobSize
+  );
   const iconsRow = makeToggleRow(
     "Paper Icons",
     cb.onToggleIcons,
@@ -706,6 +718,7 @@ export function createSettingsSidebar(
     zoomRow.row,
     transitionWrap,
     inkRow.row,
+    blobSizeCtrl.wrap,
     iconsRow.row,
     presetWrap,
     fontWrap
@@ -806,6 +819,7 @@ export function createSettingsSidebar(
         s.zoomEnabled ? 1 : 0,
         s.transitionMode,
         s.inkEnabled ? 1 : 0,
+        s.blobSize.toFixed(2),
         s.iconsEnabled ? 1 : 0,
         s.presetMode,
         s.fontId,
@@ -854,6 +868,8 @@ export function createSettingsSidebar(
         styleToggleBtn(btn, id === s.transitionMode, btn.textContent || id);
       });
       styleToggleBtn(inkRow.btn, s.inkEnabled, s.inkEnabled ? "ON" : "OFF");
+      blobSizeCtrl.slider.value = s.blobSize.toFixed(2);
+      blobSizeCtrl.val.textContent = blobSizeCtrl.formatVal(s.blobSize);
       styleToggleBtn(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
       styleToggleBtn(telemetryRow.btn, s.telemetryEnabled, s.telemetryEnabled ? "ON" : "OFF");
 

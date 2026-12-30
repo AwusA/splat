@@ -384,6 +384,9 @@ if (isOverlay) {
       const enabled = stage.toggleInk();
       setStatus(`ink blob: ${enabled ? "on" : "off"}`);
     },
+    onChangeBlobSize: (size) => {
+      stage.setBlobSize(size);
+    },
     onToggleIcons: () => {
       const enabled = stage.toggleIcons();
       setStatus(`icons: ${enabled ? "on" : "off"}`);
@@ -501,6 +504,7 @@ if (isOverlay) {
         zoomEnabled: stageInfo.zoomEnabled,
         transitionMode: stageInfo.transitionMode,
         inkEnabled,
+        blobSize: stage.getBlobSize(),
         iconsEnabled,
         presetMode,
         fontId: activeFont.id,

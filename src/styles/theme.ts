@@ -105,6 +105,76 @@ export function scaleHexSaturation(hex: string, factor: number): string {
   return hslToHex(h, scaled, l);
 }
 
+export type OklabColor = [number, number, number];
+
+function srgbToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  const s = clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  return Math.round(Math.max(0, Math.min(255, s * 255)));
+}
+
+/** Converts #RRGGBB sRGB hex into perceptual Oklab (L, a, b) so polarity flips avoid muddy gray midpoints. */
+export function hexToOklab(hex: string): OklabColor {
+  const [r8, g8, b8] = hexToRgb(hex);
+  const r = srgbToLinear(r8);
+  const g = srgbToLinear(g8);
+  const b = srgbToLinear(b8);
+
+  const l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+  const m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+  const s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+
+  const l_ = Math.cbrt(l);
+  const m_ = Math.cbrt(m);
+  const s_ = Math.cbrt(s);
+
+  return [
+    0.2104542553 * l_ + 0.793617785 * m_ - 0.0040720468 * s_,
+    1.9779984951 * l_ - 2.428592205 * m_ + 0.4505937099 * s_,
+    0.0259040371 * l_ + 0.7827717662 * m_ - 0.808675766 * s_,
+  ];
+}
+
+export function oklabToHex(lab: OklabColor): string {
+  const [L, a, b] = lab;
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const bl = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+  const rb = linearToSrgbByte(r);
+  const gb = linearToSrgbByte(g);
+  const bb = linearToSrgbByte(bl);
+  return `#${rb.toString(16).padStart(2, "0")}${gb.toString(16).padStart(2, "0")}${bb.toString(16).padStart(2, "0")}`;
+}
+
+export function lerpOklab(from: OklabColor, to: OklabColor, t: number): OklabColor {
+  const k = Math.max(0, Math.min(1, t));
+  return [
+    from[0] + (to[0] - from[0]) * k,
+    from[1] + (to[1] - from[1]) * k,
+    from[2] + (to[2] - from[2]) * k,
+  ];
+}
+
+export function mixHexOklab(fromHex: string, toHex: string, t: number): string {
+  if (t <= 0) return fromHex;
+  if (t >= 1) return toHex;
+  return oklabToHex(lerpOklab(hexToOklab(fromHex), hexToOklab(toHex), t));
+}
+
 export function resolveTheme(profile: ThemeProfile): ResolvedTheme {
   return {
     bg: profile.bg,

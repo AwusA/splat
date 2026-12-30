@@ -11,7 +11,8 @@ export interface DebugHud {
     bands: AudioBands,
     theme: ThemeProfile,
     beatTriggered: boolean,
-    stageInfo: KineticStageInfo
+    stageInfo: KineticStageInfo,
+    audioSensitivity?: number
   ): void;
 }
 
@@ -407,6 +408,48 @@ function injectTelemetryStyles(): void {
   color: #9ec0e6;
 }
 
+.sp-tel-blob-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  align-items: center;
+  gap: 4px;
+}
+.sp-tel-blob-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 3px;
+  border-radius: 5px;
+  border: 1px solid rgba(242, 242, 240, 0.09);
+  background: rgba(255, 255, 255, 0.02);
+}
+.sp-tel-blob-lbl {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(242, 242, 240, 0.38);
+}
+.sp-tel-blob-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(242, 242, 240, 0.78);
+}
+.sp-tel-sens {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 242, 240, 0.14);
+  background: #0f0f11;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 9px;
+  font-weight: 600;
+  color: rgba(242, 242, 240, 0.58);
+}
+
 .sp-tel-bars {
   display: flex;
   flex-direction: column;
@@ -649,6 +692,9 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const pZoom = makePill(fxRow, "zoom");
   const pDriftDir = makePill(fxRow, "drift");
   const pFx = makePill(fxRow, "fx");
+  const pMotif = makePill(fxRow, "motif");
+  const pTrans = makePill(fxRow, "trans");
+  const pMode = makePill(fxRow, "mode");
 
   const iconStrip = document.createElement("div");
   iconStrip.className = "sp-tel-icon-strip";
@@ -708,19 +754,48 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const sBt = makeSigCell("bt");
   const sPac = makeSigCell("pac");
 
-  col3.col.append(moodTop, sigGrid);
+  const blobRow = document.createElement("div");
+  blobRow.className = "sp-tel-blob-row";
+  const makeBlobCell = (label: string): HTMLSpanElement => {
+    const cell = document.createElement("div");
+    cell.className = "sp-tel-blob-cell";
+    const lbl = document.createElement("span");
+    lbl.className = "sp-tel-blob-lbl";
+    lbl.textContent = label;
+    const val = document.createElement("span");
+    val.className = "sp-tel-blob-val";
+    val.textContent = "0%";
+    cell.append(lbl, val);
+    blobRow.appendChild(cell);
+    return val;
+  };
+  const bPrs = makeBlobCell("prs");
+  const bSwl = makeBlobCell("swl");
+  const bGrt = makeBlobCell("grt");
+  const bShm = makeBlobCell("shm");
+  const bMix = document.createElement("span");
+  bMix.className = "sp-tel-sens";
+  bMix.title = "Blob interlude deformation weight";
+  bMix.textContent = "mix 22%";
+  blobRow.appendChild(bMix);
+
+  col3.col.append(moodTop, sigGrid, blobRow);
 
   // ==================== COL 4: AUDIO & PALETTE ====================
   const col4 = makeColumn("Audio & Palette");
   const headPills = document.createElement("span");
   headPills.className = "sp-tel-head-pills";
+  const sensPill = document.createElement("span");
+  sensPill.className = "sp-tel-sens";
+  sensPill.textContent = "SENS 0.80x";
+  sensPill.title = "Audio Sensitivity multiplier";
   const dropPill = document.createElement("span");
   dropPill.className = "sp-tel-drop";
   dropPill.textContent = "DROP";
   const beatPill = document.createElement("span");
   beatPill.className = "sp-tel-beat";
   beatPill.textContent = "BEAT";
-  headPills.append(dropPill, beatPill);
+  headPills.append(sensPill, dropPill, beatPill);
   col4.head.appendChild(headPills);
 
   const barsWrap = document.createElement("div");
@@ -780,6 +855,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
     ["D", "telemetry"],
     ["1/2/3/Tab", "preset"],
     ["F", "font"],
+    ["T", "transition"],
     ["[ ]", "track ±50ms"],
     ["Shift+[ ]", "global ±50ms"],
     ["R", "sample.lrc"],
@@ -856,7 +932,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
     setStatusNote(note: string): void {
       pendingNote = note;
     },
-    render(frame, bands, theme, beatTriggered, stageInfo): void {
+    render(frame, bands, theme, beatTriggered, stageInfo, audioSensitivity = 0.8): void {
       const now = performance.now();
       const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
@@ -887,7 +963,12 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       const rmsClamped = clamp01(frame.rms);
       setText(mRmsNum, rmsClamped.toFixed(4));
 
-      setPillState(pLyrics.wrap, pLyrics.val, frame.lyricSource, frame.lyricSource !== "none");
+      const lyricSrcLabel = stageInfo.isYoutubeTranscript
+        ? frame.lyricSource === "cache"
+          ? "cache·yt"
+          : "youtube"
+        : frame.lyricSource;
+      setPillState(pLyrics.wrap, pLyrics.val, lyricSrcLabel, frame.lyricSource !== "none");
       setPillState(pWords.wrap, pWords.val, frame.wordSource, frame.wordSource !== "none");
       setPillState(
         pAligner.wrap,
@@ -920,6 +1001,32 @@ export function createDebugHud(root: HTMLElement): DebugHud {
 
       const fxText = stageInfo.fxName ? `${stageInfo.fxName} "${stageInfo.fxWord}"` : "none";
       setPillState(pFx.wrap, pFx.val, fxText, Boolean(stageInfo.fxName));
+
+      const motifText =
+        stageInfo.motifCount > 0 && stageInfo.motifPhrase
+          ? `"${stageInfo.motifPhrase}" ×${stageInfo.motifCount}`
+          : "none";
+      setPillState(pMotif.wrap, pMotif.val, motifText, stageInfo.motifCount > 0);
+      pMotif.wrap.title =
+        stageInfo.motifCount > 0
+          ? `Underlined track motif (${stageInfo.motifCount}×)`
+          : "No word/phrase repeated > 2× yet";
+
+      const transShort =
+        stageInfo.transitionMode === "blob-melt" ? "melt" : stageInfo.transitionMode;
+      setPillState(pTrans.wrap, pTrans.val, transShort, true);
+
+      const modeLabel = stageInfo.spokenWordActive
+        ? "spoken"
+        : stageInfo.isChorusRepeat
+          ? "chorus"
+          : "normal";
+      setPillState(
+        pMode.wrap,
+        pMode.val,
+        modeLabel,
+        stageInfo.spokenWordActive || stageInfo.isChorusRepeat
+      );
 
       if (stageInfo.iconWord) {
         const cleanRaw = stageInfo.iconWord.toLowerCase().replace(/[^a-z]/g, "");
@@ -994,6 +1101,14 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       setSignal(sBrt, stageInfo.brightnessScore);
       setSignal(sBt, stageInfo.beatScore);
       setSignal(sPac, stageInfo.pacingScore);
+
+      setText(bPrs, `${Math.round((stageInfo.blobPress / 0.075) * 100)}%`);
+      setText(bSwl, `${Math.round(stageInfo.blobSwell * 100)}%`);
+      setText(bGrt, `${Math.round(stageInfo.blobGrit * 100)}%`);
+      setText(bShm, `${Math.round(stageInfo.blobShimmer * 100)}%`);
+      setText(bMix, `mix ${Math.round(stageInfo.blobInterludeMix * 100)}%`);
+
+      setText(sensPill, `SENS ${audioSensitivity.toFixed(2)}x`);
 
       // Col 4: Audio & Palette
       const bassP = clamp01(bands.bass) * 100;
@@ -1082,21 +1197,25 @@ export function createDebugHud(root: HTMLElement): DebugHud {
         }
       }
 
-      if (swBg.hex.textContent !== theme.bg) {
-        swBg.box.style.background = theme.bg;
-        swBg.hex.textContent = theme.bg;
+      const dispBg = stageInfo.liveBg || theme.bg;
+      const dispFg = stageInfo.liveFg || theme.fg;
+      const dispAc1 = stageInfo.liveAc1 || theme.accent;
+      const dispAc2 = stageInfo.liveAc2 || theme.accent2;
+      if (swBg.hex.textContent !== dispBg) {
+        swBg.box.style.background = dispBg;
+        swBg.hex.textContent = dispBg;
       }
-      if (swFg.hex.textContent !== theme.fg) {
-        swFg.box.style.background = theme.fg;
-        swFg.hex.textContent = theme.fg;
+      if (swFg.hex.textContent !== dispFg) {
+        swFg.box.style.background = dispFg;
+        swFg.hex.textContent = dispFg;
       }
-      if (swAccent.hex.textContent !== theme.accent) {
-        swAccent.box.style.background = theme.accent;
-        swAccent.hex.textContent = theme.accent;
+      if (swAccent.hex.textContent !== dispAc1) {
+        swAccent.box.style.background = dispAc1;
+        swAccent.hex.textContent = dispAc1;
       }
-      if (swAccent2.hex.textContent !== theme.accent2) {
-        swAccent2.box.style.background = theme.accent2;
-        swAccent2.hex.textContent = theme.accent2;
+      if (swAccent2.hex.textContent !== dispAc2) {
+        swAccent2.box.style.background = dispAc2;
+        swAccent2.hex.textContent = dispAc2;
       }
     },
   };

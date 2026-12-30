@@ -51,10 +51,14 @@ import {
   type PresetMode,
 } from "../styles/presets";
 import {
+  hexToOklab,
   hexToRgba,
+  lerpOklab,
+  oklabToHex,
   pickInkForBg,
   resolveTheme,
   scaleHexSaturation,
+  type OklabColor,
   type ResolvedTheme,
 } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
@@ -105,6 +109,19 @@ export interface KineticStageInfo {
   dropFlash: number;
   dropCooldownSec: number;
   spokenWordActive: boolean;
+  motifPhrase: string;
+  motifCount: number;
+  isYoutubeTranscript: boolean;
+  isChorusRepeat: boolean;
+  blobInterludeMix: number;
+  blobPress: number;
+  blobSwell: number;
+  blobGrit: number;
+  blobShimmer: number;
+  liveBg: string;
+  liveFg: string;
+  liveAc1: string;
+  liveAc2: string;
 }
 
 export interface KineticStage {
@@ -246,6 +263,7 @@ const LINE_HEIGHT_RATIO = 0.92;
 const SHUTTER_WIPE_SEC = 0.26;
 const CHUNK_RISE_SEC = 0.22;
 const LINE_FADE_IN_SEC = 0.28;
+export const PALETTE_TRANSITION_SEC = 0.25;
 const TRANSITION_MODE_STORAGE_KEY = "splat.transitionMode";
 const TRANSITION_ORDER: readonly TransitionMode[] = ["blob-melt", "fade", "wipe"];
 const BLOB_MELT_DUR_SEC = 0.58;
@@ -1166,14 +1184,17 @@ function makeRowOutlineStyle(
   rowLeft: number,
   rowWidth: number,
   localP: number,
-  isBrightBackdrop: boolean,
+  scrimBright: number,
   isRtl = false
 ): string | CanvasGradient {
-  const peakA = isBrightBackdrop ? OVERLAY_STROKE_LIGHT_ALPHA : OVERLAY_STROKE_DARK_ALPHA;
+  const b = Math.max(0, Math.min(1, scrimBright));
+  const peakA = OVERLAY_STROKE_DARK_ALPHA + (OVERLAY_STROKE_LIGHT_ALPHA - OVERLAY_STROKE_DARK_ALPHA) * b;
   const dimA = peakA * OVERLAY_STROKE_UNLIT_MULT;
-  const rgb = isBrightBackdrop ? "248, 246, 240" : "10, 10, 14";
-  const lit = `rgba(${rgb}, ${peakA.toFixed(3)})`;
-  const unlit = `rgba(${rgb}, ${dimA.toFixed(3)})`;
+  const r = Math.round(10 + (248 - 10) * b);
+  const g = Math.round(10 + (246 - 10) * b);
+  const bl = Math.round(14 + (240 - 14) * b);
+  const lit = `rgba(${r}, ${g}, ${bl}, ${peakA.toFixed(3)})`;
+  const unlit = `rgba(${r}, ${g}, ${bl}, ${dimA.toFixed(3)})`;
 
   if (localP <= 0) return unlit;
   if (localP >= 1) return lit;
@@ -1345,6 +1366,136 @@ export function createKineticStage(
 
   const isSpokenWordActive = (): boolean =>
     spokenWordMode === "on" || (spokenWordMode === "auto" && isYoutubeTranscript);
+
+  // Lockstep Oklab palette & polarity interpolator (snaps on first frame, eases over PALETTE_TRANSITION_SEC)
+  let paletteInitialized = false;
+  let palElapsed = PALETTE_TRANSITION_SEC;
+  let palFromBg: OklabColor = [0, 0, 0];
+  let palFromFg: OklabColor = [1, 0, 0];
+  let palFromAc1: OklabColor = [0.6, 0, 0];
+  let palFromAc2: OklabColor = [0.6, 0, 0];
+  let palFromScrim = 0;
+
+  let palTargetBgHex = "#0e0e0e";
+  let palTargetFgHex = "#f4f2ee";
+  let palTargetAc1Hex = "#f4f2ee";
+  let palTargetAc2Hex = "#f4f2ee";
+  let palTargetScrim = 0;
+  let palTargetBg: OklabColor = [0, 0, 0];
+  let palTargetFg: OklabColor = [1, 0, 0];
+  let palTargetAc1: OklabColor = [0.6, 0, 0];
+  let palTargetAc2: OklabColor = [0.6, 0, 0];
+
+  let curBgOklab: OklabColor = [0, 0, 0];
+  let curFgOklab: OklabColor = [1, 0, 0];
+  let curAc1Oklab: OklabColor = [0.6, 0, 0];
+  let curAc2Oklab: OklabColor = [0.6, 0, 0];
+  let curBgHex = "#0e0e0e";
+  let curFgHex = "#f4f2ee";
+  let curAc1Hex = "#f4f2ee";
+  let curAc2Hex = "#f4f2ee";
+  let curScrimBright = 0;
+  let lastBodyBg = "";
+
+  const applyPaletteTarget = (
+    targetBg: string,
+    targetFg: string,
+    targetAc1: string,
+    targetAc2: string,
+    targetScrim: number
+  ) => {
+    const safeBg = targetBg === "transparent" ? "#0e0e0e" : targetBg;
+    if (!paletteInitialized) {
+      paletteInitialized = true;
+      palTargetBgHex = safeBg;
+      palTargetFgHex = targetFg;
+      palTargetAc1Hex = targetAc1;
+      palTargetAc2Hex = targetAc2;
+      palTargetScrim = targetScrim;
+      palTargetBg = hexToOklab(safeBg);
+      palTargetFg = hexToOklab(targetFg);
+      palTargetAc1 = hexToOklab(targetAc1);
+      palTargetAc2 = hexToOklab(targetAc2);
+      curBgOklab = palTargetBg;
+      curFgOklab = palTargetFg;
+      curAc1Oklab = palTargetAc1;
+      curAc2Oklab = palTargetAc2;
+      curBgHex = safeBg;
+      curFgHex = targetFg;
+      curAc1Hex = targetAc1;
+      curAc2Hex = targetAc2;
+      curScrimBright = targetScrim;
+      palElapsed = PALETTE_TRANSITION_SEC;
+      return;
+    }
+
+    if (
+      safeBg !== palTargetBgHex ||
+      targetFg !== palTargetFgHex ||
+      targetAc1 !== palTargetAc1Hex ||
+      targetAc2 !== palTargetAc2Hex ||
+      targetScrim !== palTargetScrim
+    ) {
+      palFromBg = curBgOklab;
+      palFromFg = curFgOklab;
+      palFromAc1 = curAc1Oklab;
+      palFromAc2 = curAc2Oklab;
+      palFromScrim = curScrimBright;
+
+      palTargetBgHex = safeBg;
+      palTargetFgHex = targetFg;
+      palTargetAc1Hex = targetAc1;
+      palTargetAc2Hex = targetAc2;
+      palTargetScrim = targetScrim;
+      palTargetBg = hexToOklab(safeBg);
+      palTargetFg = hexToOklab(targetFg);
+      palTargetAc1 = hexToOklab(targetAc1);
+      palTargetAc2 = hexToOklab(targetAc2);
+      palElapsed = 0;
+    }
+  };
+
+  const stepSurfacePalette = (
+    dt: number,
+    targetBg: string,
+    targetFg: string,
+    targetAc1: string,
+    targetAc2: string,
+    targetScrim: number
+  ) => {
+    applyPaletteTarget(targetBg, targetFg, targetAc1, targetAc2, targetScrim);
+
+    if (palElapsed < PALETTE_TRANSITION_SEC) {
+      palElapsed = Math.min(PALETTE_TRANSITION_SEC, palElapsed + dt);
+      const u = easeOutCubic(palElapsed / PALETTE_TRANSITION_SEC);
+      if (palElapsed >= PALETTE_TRANSITION_SEC) {
+        curBgOklab = palTargetBg;
+        curFgOklab = palTargetFg;
+        curAc1Oklab = palTargetAc1;
+        curAc2Oklab = palTargetAc2;
+        curBgHex = palTargetBgHex;
+        curFgHex = palTargetFgHex;
+        curAc1Hex = palTargetAc1Hex;
+        curAc2Hex = palTargetAc2Hex;
+        curScrimBright = palTargetScrim;
+      } else {
+        curBgOklab = lerpOklab(palFromBg, palTargetBg, u);
+        curFgOklab = lerpOklab(palFromFg, palTargetFg, u);
+        curAc1Oklab = lerpOklab(palFromAc1, palTargetAc1, u);
+        curAc2Oklab = lerpOklab(palFromAc2, palTargetAc2, u);
+        curBgHex = oklabToHex(curBgOklab);
+        curFgHex = oklabToHex(curFgOklab);
+        curAc1Hex = oklabToHex(curAc1Oklab);
+        curAc2Hex = oklabToHex(curAc2Oklab);
+        curScrimBright = palFromScrim + (palTargetScrim - palFromScrim) * u;
+      }
+    }
+
+    if (!isOverlay && typeof document !== "undefined" && curBgHex !== lastBodyBg) {
+      lastBodyBg = curBgHex;
+      document.body.style.background = curBgHex;
+    }
+  };
 
   let activeFont: DisplayFont = getSavedDisplayFont();
   let lastTrackKey = "";
@@ -1592,8 +1743,10 @@ export function createKineticStage(
     textOnly = false,
     alphaOverride = 1
   ) => {
-    const { layout, bgHex, accentHex, progress } = s;
-    const fgHex = isOverlay ? (overlayBackdropBright ? "#14161a" : "#f4f2ee") : s.fgHex;
+    const { layout, progress } = s;
+    const bgHex = curBgHex;
+    const fgHex = curFgHex;
+    const accentHex = s.move === "staggered-cascade" ? curAc2Hex : curAc1Hex;
 
     if (!textOnly) {
       // Crisp full-bleed solid surface (or transparent clear in desktop overlay mode)
@@ -1697,8 +1850,14 @@ export function createKineticStage(
         const ry = Math.max(36, Math.min(rawRy, cy - 4, height - cy - 4));
 
         const inkScale = 0.55 + 0.45 * overlayInkOpacity;
-        const peak = (overlayBackdropBright ? OVERLAY_SCRIM_LIGHT_PEAK : OVERLAY_SCRIM_DARK_PEAK) * inkScale;
-        const rgb = overlayBackdropBright ? "246, 244, 238" : "10, 10, 13";
+        const sb = Math.max(0, Math.min(1, curScrimBright));
+        const peak =
+          (OVERLAY_SCRIM_DARK_PEAK + (OVERLAY_SCRIM_LIGHT_PEAK - OVERLAY_SCRIM_DARK_PEAK) * sb) *
+          inkScale;
+        const sr = Math.round(10 + (246 - 10) * sb);
+        const sg = Math.round(10 + (244 - 10) * sb);
+        const sbl = Math.round(13 + (238 - 13) * sb);
+        const rgb = `${sr}, ${sg}, ${sbl}`;
 
         c.save();
         c.translate(cx, cy);
@@ -1717,17 +1876,16 @@ export function createKineticStage(
 
     // Soft glyph halo behind fills when Overlay Text Backing is ON (raw transparent when OFF)
     if (useOverlayBacking) {
-      if (overlayBackdropBright) {
-        c.shadowColor = `rgba(248, 246, 240, ${OVERLAY_HALO_LIGHT_ALPHA})`;
-        c.shadowBlur = OVERLAY_HALO_LIGHT_BLUR;
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 1;
-      } else {
-        c.shadowColor = `rgba(8, 8, 12, ${OVERLAY_HALO_DARK_ALPHA})`;
-        c.shadowBlur = OVERLAY_HALO_DARK_BLUR;
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 2;
-      }
+      const sb = Math.max(0, Math.min(1, curScrimBright));
+      const hr = Math.round(8 + (248 - 8) * sb);
+      const hg = Math.round(8 + (246 - 8) * sb);
+      const hb = Math.round(12 + (240 - 12) * sb);
+      const ha = OVERLAY_HALO_DARK_ALPHA + (OVERLAY_HALO_LIGHT_ALPHA - OVERLAY_HALO_DARK_ALPHA) * sb;
+      const hBlur = OVERLAY_HALO_DARK_BLUR + (OVERLAY_HALO_LIGHT_BLUR - OVERLAY_HALO_DARK_BLUR) * sb;
+      c.shadowColor = `rgba(${hr}, ${hg}, ${hb}, ${ha.toFixed(3)})`;
+      c.shadowBlur = hBlur;
+      c.shadowOffsetX = 0;
+      c.shadowOffsetY = 2 - sb;
     }
 
     const overlayStrokeW = useOverlayBacking
@@ -2187,7 +2345,7 @@ export function createKineticStage(
         layout.isRtl
       );
       const outlineStyle = useOverlayBacking
-        ? makeRowOutlineStyle(c, rowLeft, row.width, localP, overlayBackdropBright, layout.isRtl)
+        ? makeRowOutlineStyle(c, rowLeft, row.width, localP, curScrimBright, layout.isRtl)
         : null;
       if (layout.isRtl) {
         // Render shaped Arabic/Hebrew as a single run to preserve ligatures, sweeping right-to-left
@@ -2496,15 +2654,12 @@ export function createKineticStage(
 
   const drawInstrumentalPoster = (
     c: CanvasRenderingContext2D,
-    theme: ResolvedTheme,
+    _theme: ResolvedTheme,
     frame: SyncFrame,
     cardAlpha = 1
   ) => {
-    const fgHex = isOverlay && overlayBackdropBright ? "#14161a" : "#f4f2ee";
-    const accentHex = scaleHexSaturation(
-      presetId === "high-contrast" ? "#ffe600" : theme.accent,
-      moodSnapshot.saturationScale
-    );
+    const fgHex = curFgHex;
+    const accentHex = scaleHexSaturation(curAc1Hex, moodSnapshot.saturationScale);
     const barInk = pickInkForBg(accentHex);
 
     const a = Math.max(0, Math.min(1, cardAlpha));
@@ -2554,12 +2709,9 @@ export function createKineticStage(
 
     // Crisp inverted artist bar anchored in negative space
     if (artist) {
-      const artistInk =
-        isOverlay && overlayBackdropBright
-          ? "#f4f2ee"
-          : presetId === "editorial-stack"
-            ? "#111519"
-            : "#0e0e0e";
+      const artistInk = isOverlay
+        ? pickInkForBg(fgHex)
+        : curBgHex;
       const artistSize = Math.max(12, Math.min(22, width * 0.016));
       c.font = `800 ${artistSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
       setLetterSpacing(c, "0.18em");
@@ -2785,6 +2937,7 @@ export function createKineticStage(
           iconStatus = "waiting";
         }
       }
+      const motifWinner = motifTracker.getWinner();
       return {
         presetId,
         presetMode,
@@ -2828,6 +2981,19 @@ export function createKineticStage(
         dropFlash: dropDetector.getIntensity(),
         dropCooldownSec: dropDetector.getCooldownSec(),
         spokenWordActive: isSpokenWordActive(),
+        motifPhrase: motifWinner ? motifWinner.phrase : "",
+        motifCount: motifWinner ? motifWinner.count : 0,
+        isYoutubeTranscript,
+        isChorusRepeat,
+        blobInterludeMix: interludeMix,
+        blobPress: bassPress * interludeMix,
+        blobSwell: midSwell * interludeMix,
+        blobGrit: gritEnv * interludeMix,
+        blobShimmer: shimmerEnv * interludeMix,
+        liveBg: curBgHex,
+        liveFg: curFgHex,
+        liveAc1: curAc1Hex,
+        liveAc2: curAc2Hex,
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -3000,16 +3166,34 @@ export function createKineticStage(
       const satBassTau = rawBass > satBassEnv ? 0.14 : 0.62;
       satBassEnv += (rawBass - satBassEnv) * (1 - Math.exp(-dt / satBassTau));
 
+      const targetAc1 = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+      const targetAc2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+      const fallbackBg = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
+      const targetBg = !isOverlay && activeScene ? activeScene.bgHex : fallbackBg;
+      const targetFg = isOverlay
+        ? overlayBackdropBright
+          ? "#14161a"
+          : "#f4f2ee"
+        : activeScene
+          ? activeScene.fgHex
+          : "#f4f2ee";
+      stepSurfacePalette(
+        dt,
+        targetBg,
+        targetFg,
+        targetAc1,
+        targetAc2,
+        isOverlay && overlayBackdropBright ? 1 : 0
+      );
+
       if (inkEnabled && inkBlob.isAvailable()) {
-        const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
-        const blobAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
         inkBlob.render(
           dt,
           width,
           height,
           { bass: sBass, mid: sMid, high: sHigh, rms: sRms },
-          blobAccent,
-          blobAccent2,
+          curAc1Hex,
+          curAc2Hex,
           blobZoomScale,
           blobCenterX,
           blobCenterY,
@@ -3178,7 +3362,6 @@ export function createKineticStage(
             lastZoomWord = "";
           }
         }
-        const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Longer grace period holding final verse completely still
           currentGapStage = "hold";
@@ -3204,15 +3387,13 @@ export function createKineticStage(
               if (isOverlay) {
                 ctx.clearRect(0, 0, width, height);
               } else {
-                ctx.fillStyle = bgHex;
+                ctx.fillStyle = curBgHex;
                 ctx.fillRect(0, 0, width, height);
               }
-              const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
-              const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
-              drawDropBacklight(ctx, meltAccent, bgHex);
+              drawDropBacklight(ctx, curAc1Hex, curBgHex);
               drawInkBackdrop(ctx, blobAlpha);
               if (iconsEnabled) {
-                paperIcons.draw(ctx, "#f4f2ee");
+                paperIcons.draw(ctx, curFgHex);
               }
               if (
                 blobMelt.render(
@@ -3220,8 +3401,8 @@ export function createKineticStage(
                   nowSec,
                   width,
                   height,
-                  meltAccent,
-                  meltAccent2,
+                  curAc1Hex,
+                  curAc2Hex,
                   moodSnapshot.saturationScale
                 )
               ) {
@@ -3265,17 +3446,13 @@ export function createKineticStage(
           if (isOverlay) {
             ctx.clearRect(0, 0, width, height);
           } else {
-            ctx.fillStyle = bgHex;
+            ctx.fillStyle = curBgHex;
             ctx.fillRect(0, 0, width, height);
           }
-          drawDropBacklight(
-            ctx,
-            presetId === "high-contrast" ? "#ffe600" : theme.accent,
-            bgHex
-          );
+          drawDropBacklight(ctx, curAc1Hex, curBgHex);
           drawInkBackdrop(ctx, blobAlpha);
           if (iconsEnabled) {
-            paperIcons.draw(ctx, "#f4f2ee");
+            paperIcons.draw(ctx, curFgHex);
           }
 
           if (meltActive) {
@@ -3283,15 +3460,13 @@ export function createKineticStage(
             if (meltT >= 1) {
               meltActive = false;
             } else {
-              const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
-              const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
               const rendered = blobMelt.render(
                 meltT,
                 nowSec,
                 width,
                 height,
-                meltAccent,
-                meltAccent2,
+                curAc1Hex,
+                curAc2Hex,
                 moodSnapshot.saturationScale
               );
               if (rendered) {
@@ -3480,6 +3655,13 @@ export function createKineticStage(
           const move = pickNextMove(presetId, lastMove, highEnergy, spokenActive);
           lastMove = move;
           activeScene = makeScene(ctx, move, segText, theme, nowSec, smoothedProgress, spokenActive);
+          applyPaletteTarget(
+            !isOverlay ? activeScene.bgHex : fallbackBg,
+            isOverlay ? (overlayBackdropBright ? "#14161a" : "#f4f2ee") : activeScene.fgHex,
+            targetAc1,
+            targetAc2,
+            isOverlay && overlayBackdropBright ? 1 : 0
+          );
 
           // Pre-compute at most 1 winning semantic icon match + exact (x, y) on its row
           const isCascade = move === "staggered-cascade";
@@ -3684,10 +3866,10 @@ export function createKineticStage(
           if (isOverlay) {
             // Keep overlay background transparent: draw backdrop once, clip outgoing & incoming text
             ctx.clearRect(0, 0, width, height);
-            drawDropBacklight(ctx, activeScene.accentHex, activeScene.bgHex);
+            drawDropBacklight(ctx, curAc1Hex, curBgHex);
             drawInkBackdrop(ctx, blobAlpha);
             if (iconsEnabled) {
-              paperIcons.draw(ctx, overlayBackdropBright ? "#14161a" : "#f4f2ee");
+              paperIcons.draw(ctx, curFgHex);
             }
             const invDir: WipeDir =
               wipeDir === "ltr"
@@ -3726,15 +3908,13 @@ export function createKineticStage(
             const incomingAlpha = easeOutCubic(Math.max(0, Math.min(1, (meltT - 0.20) / 0.55)));
             drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, incomingAlpha);
 
-            const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
-            const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
             const rendered = blobMelt.render(
               meltT,
               nowSec,
               width,
               height,
-              meltAccent,
-              meltAccent2,
+              curAc1Hex,
+              curAc2Hex,
               moodSnapshot.saturationScale
             );
             if (rendered) {

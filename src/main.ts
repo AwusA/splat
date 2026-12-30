@@ -50,7 +50,48 @@ void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
   setTheme(theme);
 });
 
+const START_IN_OVERLAY_KEY = "splat.startInOverlay";
+const TELEMETRY_KEY = "splat.telemetryEnabled";
+const OVERLAY_SCALE_KEY = "splat.overlayScale";
+const OVERLAY_INK_OPACITY_KEY = "splat.overlayInkOpacity";
+
+function loadNumPref(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = Number.parseFloat(raw);
+    if (Number.isNaN(parsed)) return fallback;
+    return Math.max(min, Math.min(max, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
+function loadBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePref(key: string, val: string): void {
+  try {
+    window.localStorage.setItem(key, val);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 if (isOverlay) {
+  stage.setOverlayPrefs(
+    loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4),
+    loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0)
+  );
+
   const dragFrame = document.createElement("div");
   dragFrame.setAttribute("data-tauri-drag-region", "");
   dragFrame.style.position = "fixed";
@@ -99,6 +140,10 @@ if (isOverlay) {
     stage.setOverlayBackdropBright(event.payload.isBright);
   });
 
+  void listen<{ scale: number; inkOpacity: number }>("overlay-prefs", (event) => {
+    stage.setOverlayPrefs(event.payload.scale, event.payload.inkOpacity);
+  });
+
   function tickOverlay(): void {
     try {
       const frame = getFrame();
@@ -115,9 +160,29 @@ if (isOverlay) {
 } else {
   let overlayEnabled = false;
   let overlayLocked = true;
+  let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, false);
+  let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
+  let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
   let lastKnownGlobalOffset = 0;
 
   const debugHud = createDebugHud(root);
+  if (loadBoolPref(TELEMETRY_KEY, false)) {
+    debugHud.setVisible(true);
+  }
+
+  const pushOverlayPrefs = () => {
+    void invoke("set_overlay_prefs", {
+      scale: overlayScale,
+      inkOpacity: overlayInkOpacity,
+    }).catch(() => {
+      // ignore if command fails while window closes
+    });
+  };
+
+  void listen<{ enabled: boolean; locked: boolean }>("overlay-state-changed", (event) => {
+    overlayEnabled = event.payload.enabled;
+    overlayLocked = event.payload.locked;
+  });
 
   const setStatus = (note: string) => {
     debugHud.setStatusNote(note);
@@ -170,6 +235,8 @@ if (isOverlay) {
           overlayEnabled = actual;
           if (!actual) {
             overlayLocked = true;
+          } else {
+            pushOverlayPrefs();
           }
           setStatus(`overlay: ${actual ? "on" : "off"}`);
         })
@@ -188,6 +255,21 @@ if (isOverlay) {
         .catch((err) => {
           setStatus(`overlay lock error: ${String(err)}`);
         });
+    },
+    onToggleStartInOverlay: () => {
+      startInOverlay = !startInOverlay;
+      savePref(START_IN_OVERLAY_KEY, String(startInOverlay));
+      setStatus(`start in overlay: ${startInOverlay ? "on" : "off"}`);
+    },
+    onChangeOverlayScale: (scale) => {
+      overlayScale = Math.max(0.7, Math.min(1.4, scale));
+      savePref(OVERLAY_SCALE_KEY, overlayScale.toFixed(2));
+      pushOverlayPrefs();
+    },
+    onChangeOverlayInkOpacity: (opacity) => {
+      overlayInkOpacity = Math.max(0, Math.min(1, opacity));
+      savePref(OVERLAY_INK_OPACITY_KEY, overlayInkOpacity.toFixed(2));
+      pushOverlayPrefs();
     },
     onSnapOverlay: (preset) => {
       if (!overlayEnabled) return;
@@ -225,20 +307,39 @@ if (isOverlay) {
       stage.setPresetMode(mode);
       setStatus(`preset: ${mode}`);
     },
+    onSelectFont: (id) => {
+      const next = stage.setFont(id);
+      setStatus(`font: ${next.label}`);
+    },
     onCycleFont: (step) => {
       const next = stage.cycleFont(step);
       setStatus(`font: ${next.label}`);
     },
     onToggleTelemetry: () => {
       const visible = debugHud.toggle();
+      savePref(TELEMETRY_KEY, String(visible));
       setStatus(`telemetry: ${visible ? "on" : "off"}`);
     },
     onReloadSample: reloadSample,
   });
 
+  if (startInOverlay) {
+    void invoke<boolean>("set_overlay_enabled", { enabled: true })
+      .then((actual) => {
+        overlayEnabled = actual;
+        if (actual) pushOverlayPrefs();
+      })
+      .catch((err) => setStatus(`overlay auto-start error: ${String(err)}`));
+  }
+
   window.addEventListener("keydown", (event) => {
     const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT")
+    ) {
       return;
     }
 
@@ -268,6 +369,7 @@ if (isOverlay) {
       setStatus(`preset: ${next}`);
     } else if (event.key === "d" || event.key === "D") {
       const visible = debugHud.toggle();
+      savePref(TELEMETRY_KEY, String(visible));
       setStatus(`telemetry: ${visible ? "on" : "off"}`);
     } else if (event.key === "f" || event.key === "F") {
       const next = stage.cycleFont(event.shiftKey ? -1 : 1);
@@ -297,12 +399,15 @@ if (isOverlay) {
       const telemetryVisible = debugHud.isVisible();
       const inkEnabled = stage.isInkEnabled();
       const iconsEnabled = stage.isIconsEnabled();
-      const fontLabel = stage.getActiveFont().label;
+      const activeFont = stage.getActiveFont();
       const presetMode = stage.getPresetMode();
 
       settingsSidebar.updateState({
         overlayEnabled,
         overlayLocked,
+        startInOverlay,
+        overlayScale,
+        overlayInkOpacity,
         offsetMs: frame.offsetMs,
         nsfwEnabled: stageInfo.nsfwEnabled,
         zoomEnabled: stageInfo.zoomEnabled,
@@ -310,7 +415,8 @@ if (isOverlay) {
         inkEnabled,
         iconsEnabled,
         presetMode,
-        fontLabel,
+        fontId: activeFont.id,
+        fontLabel: activeFont.label,
         telemetryEnabled: telemetryVisible,
       });
       if (telemetryVisible) {

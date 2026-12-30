@@ -1,3 +1,4 @@
+import { DISPLAY_FONTS, type DisplayFontId } from "../styles/fonts";
 import type { PresetMode } from "../styles/presets";
 
 export type OverlaySnapPreset = "top" | "mid" | "bot";
@@ -6,6 +7,9 @@ export type OffsetScope = "track" | "global";
 export interface SettingsSidebarCallbacks {
   onToggleOverlay(): void;
   onToggleOverlayLock(): void;
+  onToggleStartInOverlay(): void;
+  onChangeOverlayScale(scale: number): void;
+  onChangeOverlayInkOpacity(opacity: number): void;
   onSnapOverlay(preset: OverlaySnapPreset): void;
   onNudgeOffset(scope: OffsetScope, deltaMs: number): void;
   onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
@@ -15,6 +19,7 @@ export interface SettingsSidebarCallbacks {
   onToggleInk(): void;
   onToggleIcons(): void;
   onSelectPresetMode(mode: PresetMode): void;
+  onSelectFont(id: DisplayFontId): void;
   onCycleFont(step: 1 | -1): void;
   onToggleTelemetry(): void;
   onReloadSample(): void;
@@ -23,6 +28,9 @@ export interface SettingsSidebarCallbacks {
 export interface SettingsSidebarState {
   overlayEnabled: boolean;
   overlayLocked: boolean;
+  startInOverlay: boolean;
+  overlayScale: number;
+  overlayInkOpacity: number;
   offsetMs: number;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
@@ -30,6 +38,7 @@ export interface SettingsSidebarState {
   inkEnabled: boolean;
   iconsEnabled: boolean;
   presetMode: PresetMode;
+  fontId: DisplayFontId;
   fontLabel: string;
   telemetryEnabled: boolean;
 }
@@ -333,11 +342,99 @@ export function createSettingsSidebar(
   }
   snapGroup.append(snapTopBtn, snapMidBtn, snapBotBtn);
   snapRow.append(snapLbl, snapGroup);
+
+  const startOverlayRow = makeToggleRow(
+    "Start in Overlay",
+    cb.onToggleStartInOverlay,
+    "Automatically open the desktop overlay when Splat launches."
+  );
+
+  const makeOverlaySlider = (
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+    initial: number,
+    formatVal: (v: number) => string,
+    tooltip: string,
+    onChange: (v: number) => void
+  ) => {
+    const wrap = document.createElement("div");
+    wrap.title = tooltip;
+    Object.assign(wrap.style, {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3px",
+      marginTop: "2px",
+    });
+    const top = document.createElement("div");
+    Object.assign(top.style, {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      fontSize: "10.5px",
+    });
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    lbl.style.color = "rgba(239, 233, 220, 0.82)";
+    const val = document.createElement("span");
+    val.textContent = formatVal(initial);
+    val.style.color = CREAM;
+    val.style.fontVariantNumeric = "tabular-nums";
+    top.append(lbl, val);
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = String(min);
+    slider.max = String(max);
+    slider.step = String(step);
+    slider.value = String(initial);
+    Object.assign(slider.style, {
+      width: "100%",
+      accentColor: CREAM,
+      cursor: "pointer",
+      margin: "0",
+    });
+    slider.addEventListener("input", () => {
+      const parsed = Number.parseFloat(slider.value);
+      if (!Number.isNaN(parsed)) {
+        val.textContent = formatVal(parsed);
+        onChange(parsed);
+      }
+    });
+    wrap.append(top, slider);
+    return { wrap, slider, val, formatVal };
+  };
+
+  const scaleCtrl = makeOverlaySlider(
+    "Text Scale",
+    0.7,
+    1.4,
+    0.05,
+    1.0,
+    (v) => `${v.toFixed(2)}x`,
+    "Scale lyric text size inside the floating desktop overlay.",
+    cb.onChangeOverlayScale
+  );
+  const inkOpCtrl = makeOverlaySlider(
+    "Ink Opacity",
+    0,
+    1,
+    0.05,
+    0.78,
+    (v) => `${Math.round(v * 100)}%`,
+    "Adjust liquid ink blob transparency behind overlay lyrics.",
+    cb.onChangeOverlayInkOpacity
+  );
+
   overlaySec.append(
     overlayRow.row,
     dragRow.row,
-    makeHint("Unlock to drag position · Lock for click-through"),
-    snapRow
+    makeHint("Unlock to drag or resize · Lock for click-through (Ctrl+Shift+M)"),
+    snapRow,
+    startOverlayRow.row,
+    scaleCtrl.wrap,
+    inkOpCtrl.wrap
   );
 
   // --- Section 1b: Sync Offset ---
@@ -512,9 +609,9 @@ export function createSettingsSidebar(
   }
   presetWrap.append(presetLbl, presetGrid);
 
-  // Display font cycle row
+  // Display font selector (Caprasimo bundled default + curated Google Fonts)
   const fontWrap = document.createElement("div");
-  fontWrap.title = "Cycles through available display fonts (hotkey F).";
+  fontWrap.title = "Pick a font (Caprasimo bundled; others load from Google Fonts). Hotkey: F.";
   Object.assign(fontWrap.style, {
     display: "flex",
     flexDirection: "column",
@@ -534,28 +631,42 @@ export function createSettingsSidebar(
   });
   const fontPrevBtn = makeActionBtn("<", () => cb.onCycleFont(-1));
   fontPrevBtn.style.padding = "4px 0";
-  fontPrevBtn.title = "Cycles through available display fonts (hotkey F).";
+  fontPrevBtn.title = "Previous font";
 
-  const fontNameEl = document.createElement("span");
-  fontNameEl.textContent = "Default";
-  Object.assign(fontNameEl.style, {
-    textAlign: "center",
+  const fontSelect = document.createElement("select");
+  fontSelect.setAttribute("aria-label", "Display font");
+  Object.assign(fontSelect.style, {
+    width: "100%",
     fontSize: "10px",
+    fontFamily: MONO_FONT,
     color: CREAM,
+    background: "#18181b",
     padding: "5px 6px",
     borderRadius: "4px",
     border: `1px solid ${BORDER_SUBTLE}`,
-    background: "rgba(239, 233, 220, 0.03)",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
+    cursor: "pointer",
+    outline: "none",
+  });
+  for (const f of DISPLAY_FONTS) {
+    const opt = document.createElement("option");
+    opt.value = f.id;
+    opt.textContent = f.label;
+    opt.style.background = "#18181b";
+    opt.style.color = CREAM;
+    fontSelect.appendChild(opt);
+  }
+  fontSelect.addEventListener("change", (e) => {
+    e.stopPropagation();
+    const id = fontSelect.value as DisplayFontId;
+    fontSelect.blur();
+    cb.onSelectFont(id);
   });
 
   const fontNextBtn = makeActionBtn(">", () => cb.onCycleFont(1));
   fontNextBtn.style.padding = "4px 0";
-  fontNextBtn.title = "Cycles through available display fonts (hotkey F).";
+  fontNextBtn.title = "Next font (hotkey F)";
 
-  fontCycle.append(fontPrevBtn, fontNameEl, fontNextBtn);
+  fontCycle.append(fontPrevBtn, fontSelect, fontNextBtn);
   fontWrap.append(fontLbl, fontCycle);
 
   displaySec.append(
@@ -657,19 +768,28 @@ export function createSettingsSidebar(
       const nextKey = [
         s.overlayEnabled ? 1 : 0,
         s.overlayLocked ? 1 : 0,
+        s.startInOverlay ? 1 : 0,
+        s.overlayScale.toFixed(2),
+        s.overlayInkOpacity.toFixed(2),
         s.nsfwEnabled ? 1 : 0,
         s.zoomEnabled ? 1 : 0,
         s.pageWipeEnabled ? 1 : 0,
         s.inkEnabled ? 1 : 0,
         s.iconsEnabled ? 1 : 0,
         s.presetMode,
-        s.fontLabel,
+        s.fontId,
         s.telemetryEnabled ? 1 : 0,
       ].join("|");
       if (nextKey === cachedKey) return;
       cachedKey = nextKey;
 
       styleToggleBtn(overlayRow.btn, s.overlayEnabled, s.overlayEnabled ? "ON" : "OFF");
+      styleToggleBtn(startOverlayRow.btn, s.startInOverlay, s.startInOverlay ? "ON" : "OFF");
+
+      scaleCtrl.slider.value = s.overlayScale.toFixed(2);
+      scaleCtrl.val.textContent = scaleCtrl.formatVal(s.overlayScale);
+      inkOpCtrl.slider.value = s.overlayInkOpacity.toFixed(2);
+      inkOpCtrl.val.textContent = inkOpCtrl.formatVal(s.overlayInkOpacity);
 
       const moveMode = s.overlayEnabled && !s.overlayLocked;
       styleToggleBtn(
@@ -708,8 +828,10 @@ export function createSettingsSidebar(
         styleToggleBtn(btn, id === s.presetMode, btn.textContent || id);
       });
 
-      fontNameEl.textContent = s.fontLabel;
-      fontNameEl.title = s.fontLabel;
+      if (fontSelect.value !== s.fontId) {
+        fontSelect.value = s.fontId;
+      }
+      fontSelect.title = s.fontLabel;
     },
   };
 }

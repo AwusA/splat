@@ -10,6 +10,12 @@ import {
 import { matchBestWordInLayout, type IconWordMatch } from "../engine/iconMatcher";
 import { MoodEngine, type MoodSnapshot } from "../engine/moodEngine";
 import {
+  drawGraphiteUnderline,
+  findMotifSpanOnRow,
+  MotifTracker,
+  type MotifSpan,
+} from "../engine/motifTracker";
+import {
   buildTornBarPolygon,
   deformTornBarForPeel,
   isNsfwWord,
@@ -1096,6 +1102,7 @@ export function createKineticStage(
   const blobMelt = createBlobMelt();
   const paperIcons = new PaperIconSystem();
   const moodEngine = new MoodEngine();
+  const motifTracker = new MotifTracker();
 
   let width = 1;
   let height = 1;
@@ -2092,6 +2099,46 @@ export function createKineticStage(
       }
     };
 
+    const motifWinner = !layout.isRtl ? motifTracker.getWinner() : null;
+    const renderMotifForRow = (
+      row: RowMetric,
+      idx: number,
+      rowLeft: number,
+      drawY: number,
+      localP: number
+    ): void => {
+      if (!motifWinner || layout.isRtl) return;
+      c.save();
+      c.font = layout.fontCss;
+      setLetterSpacing(c, layout.letterSpacingCss);
+      const span: MotifSpan | null = findMotifSpanOnRow(
+        row.words,
+        motifWinner.tokens,
+        (str) => c.measureText(str).width
+      );
+      c.restore();
+      if (!span) return;
+      const safeRowW = Math.max(1, row.width);
+      const startFrac = Math.max(0, Math.min(1, span.startX / safeRowW));
+      const endFrac = Math.max(startFrac + 0.04, Math.min(1, span.endX / safeRowW));
+      // Tie underline draw-on to the feathered sweep crossing the matched word/phrase
+      const sweepEdgeNorm = -0.15 + localP * 1.3;
+      const drawP = easeOutCubic(
+        Math.max(0, Math.min(1, (sweepEdgeNorm - startFrac) / Math.max(0.08, endFrac - startFrac)))
+      );
+      if (drawP <= 0.01) return;
+      drawGraphiteUnderline(
+        c,
+        rowLeft + span.startX,
+        rowLeft + span.endX,
+        drawY + layout.fontSize * 0.41,
+        layout.fontSize,
+        fgHex,
+        drawP,
+        s.rowParity * 31 + idx * 7 + span.startWordIdx
+      );
+    };
+
     if (s.move === "staggered-cascade") {
       // Clean Staggered Cascade: zero margin bars, zero progress bars.
       // Feathered sweep is the sole progress indicator.
@@ -2114,13 +2161,18 @@ export function createKineticStage(
             : fadeSettleY;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-        const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx || row.hasAirQuote ? 28 : 8;
+        const clipPad = row.hasNsfwWord
+          ? 44
+          : row.trailingPunct || rowHasFx || row.hasAirQuote || motifWinner
+            ? 28
+            : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
         c.clip();
 
         drawSweptRow(row, idx, rowLeft, rowCenterY + riseY, localP);
+        renderMotifForRow(row, idx, rowLeft, rowCenterY + riseY, localP);
         c.restore();
       });
 
@@ -2150,7 +2202,11 @@ export function createKineticStage(
       const drawY = rowCenterY + riseY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-      const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx || row.hasAirQuote ? 28 : 8;
+      const clipPad = row.hasNsfwWord
+        ? 44
+        : row.trailingPunct || rowHasFx || row.hasAirQuote || motifWinner
+          ? 28
+          : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -2158,6 +2214,7 @@ export function createKineticStage(
 
       const rowLeft = centerX - row.width * 0.5;
       drawSweptRow(row, idx, rowLeft, drawY, localP);
+      renderMotifForRow(row, idx, rowLeft, drawY, localP);
       c.restore();
     });
     drawWordEffectCrumbs(c, s.wordFx, fgHex);
@@ -2514,6 +2571,7 @@ export function createKineticStage(
         camRelease = null;
         lastZoomWord = "";
         moodEngine.resetForTrack();
+        motifTracker.reset();
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
           layoutDirty = true;
@@ -2952,6 +3010,7 @@ export function createKineticStage(
           // Score lyric valence & pacing ONCE per new raw line (never per frame)
           if (rawLineChanged) {
             moodEngine.onNewLine(frame.currentLine, prevGapElapsedMs);
+            motifTracker.observeLine(frame.currentLine);
           }
 
           const highEnergy = sRms > 0.32 || sBass > 0.5;

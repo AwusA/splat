@@ -10,12 +10,20 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 
 ## Screenshots
 
-<!-- Drop screenshots or GIFs here, e.g.:
-![Splat Main Stage](docs/screenshots/main-stage.png)
-![Splat Overlay Mode](docs/screenshots/overlay-mode.png)
--->
+![Splat full-frame poster typography with High-Contrast leading sweep](docs/screenshots/hero-high-contrast.png)
+*Full-frame poster typography with High-Contrast leading sweep over swirling WebGL2 ink blobs.*
 
-*Screenshots and demo GIFs coming soon.*
+![Splat Staggered Cascade layout with falling cardstock icon](docs/screenshots/staggered-cascade.png)
+*Staggered Cascade layout with vibrant album-art liquid ink and a falling cardstock cutout icon.*
+
+![Splat inverted light cardstock surface with dim parenthetical ad-libs](docs/screenshots/light-editorial.png)
+*Inverted light cardstock surface with 50%-scale dim parenthetical ad-libs.*
+
+![Splat floating cardstock Settings card](docs/screenshots/settings-card.png)
+*Floating cardstock **Settings** card (`S`) over live playback.*
+
+![Splat 4-column cardstock Telemetry dock](docs/screenshots/telemetry-dock.png)
+*Floating 4-column **Telemetry** dock (`D`) with live sync, icon match, mood signals, audio meters, and palette swatches.*
 
 ## Features
 

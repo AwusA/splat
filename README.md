@@ -73,3 +73,7 @@ npm run tauri build    # Build release .exe, .msi, and NSIS installers
 - Source code is licensed under the [MIT License](LICENSE).
 - Bundled font (**Caprasimo**, SIL OFL 1.1) and icon pack attributions (**Material Design Icons**, **Game Icons**) are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 - Optional proprietary local fonts in `public/fonts/` are gitignored and not redistributed in this repository.
+
+## AI Disclosure
+
+AI tools were used to assist in the design and development of this project.

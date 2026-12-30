@@ -2073,7 +2073,7 @@ export function createKineticStage(
 
         const cosA = Math.cos(fx.spinAngleRad);
         const mainSx = clampEdge(cosA);
-        const shade = cosA < 0 ? 0.78 : 0.88 + 0.12 * Math.abs(cosA);
+        const shade = 0.82 + 0.18 * Math.abs(cosA);
         c.save();
         c.globalAlpha *= shade;
         c.translate(cx, drawY);

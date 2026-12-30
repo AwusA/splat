@@ -763,12 +763,12 @@ export function advanceWordEffect(
     case "spin-dizzy": {
       const dur = 1.35;
       if (t >= dur) {
-        fx.spinAngleRad = 0;
+        fx.spinAngleRad = Math.PI;
         fx.spinSpeed = 0;
       } else {
         const u = t / dur;
         const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
-        const totalRad = Math.PI * 2; // single deliberate 360 deg vertical-pole turn
+        const totalRad = Math.PI; // single slow 180 deg vertical-pole turn landing inverted
         fx.spinAngleRad = totalRad * eased;
         fx.spinSpeed = Math.pow(Math.sin(Math.PI * u), 1.6);
       }

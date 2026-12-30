@@ -81,6 +81,14 @@ float fbm(vec2 p) {
 }
 
 void main() {
+  // Exact identity no-op on the handoff frame (progress = 0)
+  if (u_progress <= 0.0005) {
+    fragColor = texture(u_textTex, v_uv);
+    return;
+  }
+
+  float meltOn = smoothstep(0.0, 0.10, u_progress);
+
   vec2 aspect = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
   vec2 p = (v_uv - 0.5) * aspect;
 
@@ -104,28 +112,28 @@ void main() {
   float stagger = v_uv.x * 0.22;
   float noiseField = f * 0.78 + stagger;
 
-  // Sweep threshold across [0..1] with generous margin so glyphs start crisp and finish gone
-  float threshold = u_progress * 1.38 - 0.16;
+  // Sweep threshold cleanly from well below minimum noise so glyphs start untouched
+  float threshold = mix(-0.32, 1.24, u_progress);
   float dist = noiseField - threshold;
 
   // Narrow liquid erosion band right along the eating edge
   float meltBand = 1.0 - smoothstep(0.0, 0.26, dist);
 
-  // Subtle organic UV wobble + gooey downward pull/drip inside the melt band
+  // Subtle organic UV wobble + gooey downward pull/drip ramped smoothly in from progress = 0
   vec2 flowOffset = (q - 0.5) * 0.042 + vec2(0.0, -0.048 * u_progress);
   vec2 dripOffset = vec2(r.x - 0.5, -abs(r.y) * 0.9 - 0.18) * 0.036;
-  vec2 warpedUv = v_uv + (flowOffset + dripOffset) * meltBand * meltBand;
+  vec2 warpedUv = v_uv + (flowOffset + dripOffset) * meltBand * meltBand * meltOn;
 
   vec4 tex = texture(u_textTex, clamp(warpedUv, 0.0, 1.0));
-  if (tex.a <= 0.002) {
+  if (tex.a <= 0.0001) {
     fragColor = vec4(0.0);
     return;
   }
 
   // Smooth erosion alpha cut (wet organic edge, never hard-pixelated)
-  float erodeAlpha = smoothstep(-0.02, 0.06, dist);
-  float finalA = tex.a * erodeAlpha;
-  if (finalA <= 0.002) {
+  float erodeAlpha = mix(1.0, smoothstep(-0.02, 0.06, dist), meltOn);
+  float finalA = clamp(tex.a * erodeAlpha, 0.0, 1.0);
+  if (finalA <= 0.0001) {
     fragColor = vec4(0.0);
     return;
   }
@@ -138,9 +146,9 @@ void main() {
   float luma = dot(blobCol, vec3(0.2126, 0.7152, 0.0722));
   blobCol = clamp(mix(vec3(luma), blobCol, u_saturation), 0.0, 1.0);
 
-  // Un-premultiply glyph RGB before cross-fading into blob pigment
-  vec3 glyphRgb = tex.rgb / max(0.001, tex.a);
-  float pigmentMix = smoothstep(0.24, 0.03, dist);
+  // Un-premultiply safely (texture is uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL = 1)
+  vec3 glyphRgb = clamp(tex.rgb / max(1e-4, tex.a), 0.0, 1.0);
+  float pigmentMix = smoothstep(0.24, 0.03, dist) * meltOn;
   vec3 finalRgb = mix(glyphRgb, blobCol, pigmentMix);
 
   // Premultiplied output for clean transparent compositing on dark & bright overlays
@@ -285,6 +293,7 @@ export function createBlobMelt(): BlobMeltRenderer {
       if (!available || !gl || !tex || !hasSnapshot) return;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
@@ -293,6 +302,7 @@ export function createBlobMelt(): BlobMeltRenderer {
         gl.UNSIGNED_BYTE,
         snapshotCanvas
       );
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     },
     render(

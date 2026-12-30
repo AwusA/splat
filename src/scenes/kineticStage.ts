@@ -2884,6 +2884,34 @@ export function createKineticStage(
               blobMelt.uploadSnapshot();
               meltActive = true;
               meltStartSec = nowSec;
+              if (isOverlay) {
+                ctx.clearRect(0, 0, width, height);
+              } else {
+                ctx.fillStyle = bgHex;
+                ctx.fillRect(0, 0, width, height);
+              }
+              const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+              const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+              drawDropBacklight(ctx, meltAccent, bgHex);
+              drawInkBackdrop(ctx, blobAlpha);
+              if (iconsEnabled) {
+                paperIcons.draw(ctx, "#f4f2ee");
+              }
+              if (
+                blobMelt.render(
+                  0,
+                  nowSec,
+                  width,
+                  height,
+                  meltAccent,
+                  meltAccent2,
+                  moodSnapshot.saturationScale
+                )
+              ) {
+                ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+              } else {
+                ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
+              }
             } else {
               meltActive = false;
             }

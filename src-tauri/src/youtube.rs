@@ -93,7 +93,19 @@ fn score_candidate(
         _ => 0.0,
     };
 
-    title_score * 1.4 + artist_score * 0.55 + dur_bonus
+    let dur_close = duration_secs > 0
+        && cand
+            .length_secs
+            .map(|l| l.abs_diff(duration_secs) <= 15)
+            .unwrap_or(false);
+    // Boost when channel and duration both match closely (handles YouTube A/B-tested titles)
+    let ab_synergy = if artist_score >= 0.85 && dur_close {
+        0.35
+    } else {
+        0.0
+    };
+
+    title_score * 1.4 + artist_score * 0.55 + dur_bonus + ab_synergy
 }
 
 fn extract_runs_text(val: &Value) -> String {
@@ -160,7 +172,7 @@ fn pick_best_candidate(
     target_title: &str,
     target_artist: &str,
     duration_secs: u64,
-) -> Option<String> {
+) -> Option<(VideoCandidate, f64)> {
     let mut best: Option<(&VideoCandidate, f64)> = None;
     for cand in candidates {
         let s = score_candidate(cand, target_title, target_artist, duration_secs);
@@ -169,10 +181,36 @@ fn pick_best_candidate(
         }
     }
     let (winner, score) = best?;
-    if score >= 0.75 {
-        Some(winner.video_id.clone())
+    Some((winner.clone(), score))
+}
+
+const MIN_CANDIDATE_SCORE: f64 = 0.75;
+
+pub fn replace_or_append_fmt_json3(base_url: &str) -> String {
+    if let Some(q_idx) = base_url.find('?') {
+        let (path, rest) = base_url.split_at(q_idx + 1);
+        let mut found = false;
+        let parts: Vec<String> = rest
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|part| {
+                if part.starts_with("fmt=") {
+                    found = true;
+                    "fmt=json3".to_string()
+                } else {
+                    part.to_string()
+                }
+            })
+            .collect();
+        if found {
+            return format!("{path}{}", parts.join("&"));
+        }
+        if parts.is_empty() {
+            return format!("{path}fmt=json3");
+        }
+        format!("{path}{}&fmt=json3", parts.join("&"))
     } else {
-        None
+        format!("{base_url}?fmt=json3")
     }
 }
 
@@ -388,16 +426,23 @@ pub fn json3_to_enhanced_lrc(raw_json: &str) -> Option<String> {
 
 async fn resolve_video_id(
     client: &reqwest::Client,
+    req_id: u64,
     artist: &str,
     title: &str,
     duration_secs: u64,
 ) -> Option<String> {
+    let clean_title = title
+        .replace(['"', '“', '”'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let query = if artist.trim().is_empty() {
-        title.trim().to_string()
+        clean_title
     } else {
-        format!("{} {}", title.trim(), artist.trim())
+        format!("{} {}", clean_title, artist.trim())
     };
     if query.is_empty() {
+        eprintln!("[youtube] req_id={req_id} empty search query");
         return None;
     }
 
@@ -413,14 +458,55 @@ async fn resolve_video_id(
         "query": query
     });
 
-    let resp = client.post(SEARCH_URL).json(&body).send().await.ok()?;
-    if !resp.status().is_success() {
+    let resp = match client.post(SEARCH_URL).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} search request failed: {e}");
+            return None;
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        eprintln!("[youtube] req_id={req_id} search HTTP {status} for query=\"{query}\"");
         return None;
     }
-    let json: Value = resp.json().await.ok()?;
+    let json: Value = match resp.json().await {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} search JSON parse error: {e}");
+            return None;
+        }
+    };
     let mut candidates = Vec::new();
     collect_video_renderers(&json, &mut candidates);
-    pick_best_candidate(&candidates, title, artist, duration_secs)
+    let Some((winner, score)) = pick_best_candidate(&candidates, title, artist, duration_secs)
+    else {
+        eprintln!(
+            "[youtube] req_id={req_id} search query=\"{query}\" -> {} candidates, none scored",
+            candidates.len()
+        );
+        return None;
+    };
+    if score < MIN_CANDIDATE_SCORE {
+        eprintln!(
+            "[youtube] req_id={req_id} search query=\"{query}\" -> {} candidates; REJECTED top id={} title=\"{}\" channel=\"{}\" len={:?}s score={score:.2} (< {MIN_CANDIDATE_SCORE:.2})",
+            candidates.len(),
+            winner.video_id,
+            winner.title,
+            winner.channel,
+            winner.length_secs
+        );
+        return None;
+    }
+    eprintln!(
+        "[youtube] req_id={req_id} search query=\"{query}\" -> {} candidates; SELECTED id={} title=\"{}\" channel=\"{}\" len={:?}s score={score:.2}",
+        candidates.len(),
+        winner.video_id,
+        winner.title,
+        winner.channel,
+        winner.length_secs
+    );
+    Some(winner.video_id)
 }
 
 fn pick_best_caption_track(tracks: &[Value]) -> Option<String> {
@@ -447,7 +533,11 @@ fn pick_best_caption_track(tracks: &[Value]) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-async fn fetch_caption_track_url(client: &reqwest::Client, video_id: &str) -> Option<String> {
+async fn fetch_caption_track_url(
+    client: &reqwest::Client,
+    req_id: u64,
+    video_id: &str,
+) -> Option<String> {
     let body = json!({
         "context": {
             "client": {
@@ -460,36 +550,106 @@ async fn fetch_caption_track_url(client: &reqwest::Client, video_id: &str) -> Op
         "videoId": video_id
     });
 
-    let resp = client.post(PLAYER_URL).json(&body).send().await.ok()?;
-    if !resp.status().is_success() {
+    let resp = match client.post(PLAYER_URL).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} player request failed for id={video_id}: {e}");
+            return None;
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        eprintln!("[youtube] req_id={req_id} player HTTP {status} for id={video_id}");
         return None;
     }
-    let json: Value = resp.json().await.ok()?;
-    let tracks = json
-        .get("captions")?
-        .get("playerCaptionsTracklistRenderer")?
-        .get("captionTracks")?
-        .as_array()?;
+    let json: Value = match resp.json().await {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} player JSON parse error for id={video_id}: {e}");
+            return None;
+        }
+    };
+    let playability = json
+        .get("playabilityStatus")
+        .and_then(|p| p.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let Some(tracks) = json
+        .get("captions")
+        .and_then(|c| c.get("playerCaptionsTracklistRenderer"))
+        .and_then(|r| r.get("captionTracks"))
+        .and_then(Value::as_array)
+    else {
+        eprintln!(
+            "[youtube] req_id={req_id} player HTTP {status} playability={playability} tracks=0 (no captionTracks) for id={video_id}"
+        );
+        return None;
+    };
+    let summary: Vec<String> = tracks
+        .iter()
+        .take(10)
+        .map(|t| {
+            let lang = t.get("languageCode").and_then(Value::as_str).unwrap_or("?");
+            let kind = t.get("kind").and_then(Value::as_str).unwrap_or("manual");
+            let has_url = t.get("baseUrl").and_then(Value::as_str).is_some();
+            format!("{lang}:{kind}:url={has_url}")
+        })
+        .collect();
+    eprintln!(
+        "[youtube] req_id={req_id} player HTTP {status} playability={playability} tracks={} [{}]",
+        tracks.len(),
+        summary.join(", ")
+    );
     pick_best_caption_track(tracks)
 }
 
 pub async fn fetch_youtube_transcript_lrc(
     client: &reqwest::Client,
+    req_id: u64,
     artist: &str,
     title: &str,
     duration_secs: u64,
 ) -> Option<String> {
-    let video_id = resolve_video_id(client, artist, title, duration_secs).await?;
-    let base_url = fetch_caption_track_url(client, &video_id).await?;
-    let sep = if base_url.contains('?') { '&' } else { '?' };
-    let url = format!("{base_url}{sep}fmt=json3");
+    let video_id = resolve_video_id(client, req_id, artist, title, duration_secs).await?;
+    let base_url = fetch_caption_track_url(client, req_id, &video_id).await?;
+    let url = replace_or_append_fmt_json3(&base_url);
 
-    let resp = client.get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} timedtext request failed: {e}");
+            return None;
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        eprintln!("[youtube] req_id={req_id} timedtext HTTP {status}");
         return None;
     }
-    let raw_json = resp.text().await.ok()?;
-    json3_to_enhanced_lrc(&raw_json)
+    let raw_json = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("[youtube] req_id={req_id} timedtext body read error: {e}");
+            return None;
+        }
+    };
+    let bytes = raw_json.len();
+    match json3_to_enhanced_lrc(&raw_json) {
+        Some(lrc) => {
+            let lines = lrc.lines().count();
+            eprintln!(
+                "[youtube] req_id={req_id} timedtext HTTP {status} bytes={bytes} -> {lines} LRC lines"
+            );
+            Some(lrc)
+        }
+        None => {
+            let preview: String = raw_json.chars().take(120).collect();
+            eprintln!(
+                "[youtube] req_id={req_id} timedtext HTTP {status} bytes={bytes} -> parse returned None (head={preview:?})"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -522,10 +682,61 @@ mod tests {
                 length_secs: Some(3612),
             },
         ];
+        let winner =
+            pick_best_candidate(&cands, "Deep Tech Podcast Episode 42", "Deep Tech", 3610)
+                .expect("expected candidate");
+        assert_eq!(winner.0.video_id, "right456");
+    }
+
+    #[test]
+    fn ab_tested_title_matches_on_channel_and_duration_synergy() {
+        let cands = vec![VideoCandidate {
+            video_id: "H3rlLIcQpyE".to_string(),
+            title: "Again...".to_string(),
+            channel: "Geopold".to_string(),
+            length_secs: Some(813),
+        }];
+        let (winner, score) =
+            pick_best_candidate(&cands, "Make Cuba \"Great\" Again", "Geopold", 813)
+                .expect("expected candidate");
+        assert_eq!(winner.video_id, "H3rlLIcQpyE");
+        assert!(score >= MIN_CANDIDATE_SCORE, "expected score >= {MIN_CANDIDATE_SCORE}, got {score}");
+    }
+
+    #[test]
+    fn replaces_existing_fmt_srv3_with_fmt_json3() {
+        let url = "https://www.youtube.com/api/timedtext?v=H3rlLIcQpyE&fmt=srv3&lang=en";
         assert_eq!(
-            pick_best_candidate(&cands, "Deep Tech Podcast Episode 42", "Deep Tech", 3610),
-            Some("right456".to_string())
+            replace_or_append_fmt_json3(url),
+            "https://www.youtube.com/api/timedtext?v=H3rlLIcQpyE&fmt=json3&lang=en"
         );
+        let url_no_fmt = "https://www.youtube.com/api/timedtext?v=abc&lang=en";
+        assert_eq!(
+            replace_or_append_fmt_json3(url_no_fmt),
+            "https://www.youtube.com/api/timedtext?v=abc&lang=en&fmt=json3"
+        );
+        let url_bare = "https://www.youtube.com/api/timedtext";
+        assert_eq!(
+            replace_or_append_fmt_json3(url_bare),
+            "https://www.youtube.com/api/timedtext?fmt=json3"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_geopold_transcript_fetch() {
+        let client = crate::lrclib::build_http_client();
+        let lrc = fetch_youtube_transcript_lrc(
+            &client,
+            999,
+            "Geopold",
+            "Make Cuba \"Great\" Again",
+            813,
+        )
+        .await
+        .expect("expected live YouTube transcript");
+        let parsed = parse_lrc(&lrc);
+        assert!(parsed.lines.len() > 20, "expected >20 lines, got {}", parsed.lines.len());
     }
 
     #[test]

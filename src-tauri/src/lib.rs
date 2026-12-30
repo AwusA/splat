@@ -928,22 +928,23 @@ pub fn run() {
                         .await;
                         let mut from_youtube = false;
 
-                        if fetched.is_none()
-                            && clock::is_browser_source(&info.source_app_id)
-                            && guard_ref.is_current(req_id)
-                        {
+                        if fetched.is_none() {
+                            let is_browser = clock::is_browser_source(&info.source_app_id);
                             eprintln!(
-                                "[youtube] req_id={req_id} LRCLIB missed for browser source \"{}\", trying transcript fallback for \"{} - {}\"",
-                                info.source_app_id, info.artist, info.title
+                                "[lyrics] req_id={req_id} lrclib miss for \"{} - {}\" (source_app_id=\"{}\" is_browser={is_browser})",
+                                info.artist, info.title, info.source_app_id
                             );
-                            fetched = youtube::fetch_youtube_transcript_lrc(
-                                &client,
-                                &info.artist,
-                                &info.title,
-                                duration_secs,
-                            )
-                            .await;
-                            from_youtube = fetched.is_some();
+                            if is_browser && guard_ref.is_current(req_id) {
+                                fetched = youtube::fetch_youtube_transcript_lrc(
+                                    &client,
+                                    req_id,
+                                    &info.artist,
+                                    &info.title,
+                                    duration_secs,
+                                )
+                                .await;
+                                from_youtube = fetched.is_some();
+                            }
                         }
 
                         if !guard_ref.is_current(req_id) {

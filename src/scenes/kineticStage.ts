@@ -219,9 +219,9 @@ const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
 const INK_STORAGE_KEY = "splat.inkEnabled";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
 const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
-const GAP_HOLD_MS = 1_500;
-const GAP_EXIT_DUR_MS = 800;
-const GAP_INTERLUDE_MS = 5_500;
+const GAP_HOLD_MS = 3_200;
+const GAP_FADE_EXIT_MS = 480;
+const GAP_INTERLUDE_MS = 6_500;
 const INTRO_TITLE_DELAY_MS = 1_500;
 const ICON_COOLDOWN_SEC = 3.0;
 const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
@@ -948,6 +948,41 @@ export function createKineticStage(
   resize();
   window.addEventListener("resize", resize);
 
+  // Sync settings changes live across the main window and secondary overlay window
+  const onStorage = (e: StorageEvent) => {
+    if (!e.key) return;
+    if (e.key === TRANSITION_MODE_STORAGE_KEY) {
+      const next = loadTransitionMode();
+      transitionMode = next;
+      if (next !== "wipe") outgoingScene = null;
+      if (next !== "blob-melt") meltActive = false;
+    } else if (e.key === NSFW_STORAGE_KEY) {
+      nsfwEnabled = loadNsfwEnabled();
+    } else if (e.key === ZOOM_STORAGE_KEY) {
+      zoomEnabled = loadZoomEnabled();
+      if (!zoomEnabled) startCameraRelease();
+    } else if (e.key === INK_STORAGE_KEY) {
+      inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
+    } else if (e.key === ICONS_STORAGE_KEY) {
+      iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
+      if (!iconsEnabled) paperIcons.clear();
+    } else if (e.key === PRESET_MODE_STORAGE_KEY) {
+      presetMode = loadPresetMode();
+      if (presetMode !== "auto") {
+        presetId = presetMode;
+        layoutDirty = true;
+      }
+    } else if (e.key === "splat:display-font") {
+      const next = getSavedDisplayFont();
+      activeFont = next;
+      layoutDirty = true;
+      void loadDisplayFont(next).then(() => {
+        if (activeFont.id === next.id) layoutDirty = true;
+      });
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
   // Smoothed audio envelopes (attack ~0.22, release ~0.06 per frame)
   let sBass = 0;
   let sMid = 0;
@@ -958,6 +993,7 @@ export function createKineticStage(
   let transitionMode: TransitionMode = loadTransitionMode();
   let meltActive = false;
   let meltStartSec = -BLOB_MELT_DUR_SEC * 2;
+  let gapExitStarted = false;
   let nsfwEnabled = loadNsfwEnabled();
   let zoomEnabled = loadZoomEnabled();
   let overlayBackdropBright = false;
@@ -1197,19 +1233,13 @@ export function createKineticStage(
     if (textAlpha <= 0.005) return;
 
     const ageSec = Math.max(0, nowSec - s.enteredAtSec);
-    const useCalmFade = isOverlay || transitionMode === "fade";
+    const useCalmFade = transitionMode === "fade";
     const fadeEase = textOnly
       ? 1
       : useCalmFade
         ? easeOutCubic(Math.min(1, ageSec / LINE_FADE_IN_SEC))
         : 1;
-    const fadeSettleY = textOnly
-      ? 0
-      : useCalmFade
-        ? (1 - fadeEase) * 6
-        : transitionMode === "blob-melt" && meltActive
-          ? (1 - alphaOverride) * 6
-          : 0;
+    const fadeSettleY = 0;
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
     if (isOverlay) {
@@ -1823,10 +1853,9 @@ export function createKineticStage(
         // Feathered horizontal gradient sweep stays active in both modes.
         const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
         const riseY =
-          transitionMode === "wipe" && !isOverlay
+          transitionMode === "wipe"
             ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05
             : fadeSettleY;
-        const sinkY = exitEase * layout.lineHeightPx * 0.92;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
         const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
@@ -1835,7 +1864,7 @@ export function createKineticStage(
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
         c.clip();
 
-        drawSweptRow(row, idx, rowLeft, rowCenterY + riseY + sinkY, localP);
+        drawSweptRow(row, idx, rowLeft, rowCenterY + riseY, localP);
         c.restore();
       });
 
@@ -1859,11 +1888,10 @@ export function createKineticStage(
       // Feathered horizontal gradient sweep stays active in both modes.
       const riseT = Math.max(0, Math.min(1, (ageSec - idx * 0.045) / CHUNK_RISE_SEC));
       const riseY =
-        transitionMode === "wipe" && !isOverlay
+        transitionMode === "wipe"
           ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.08
           : fadeSettleY;
-      const sinkY = exitEase * layout.lineHeightPx * 0.92;
-      const drawY = rowCenterY + riseY + sinkY;
+      const drawY = rowCenterY + riseY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
       const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
@@ -2208,6 +2236,7 @@ export function createKineticStage(
         activeScene = null;
         outgoingScene = null;
         meltActive = false;
+        gapExitStarted = false;
         pendingIcon = null;
         lastLineText = "";
         lastSegmentKey = "";
@@ -2238,6 +2267,7 @@ export function createKineticStage(
         gapElapsedMs = 0;
         instrumentalGapSec = 0;
         trackHasHadLyrics = true;
+        gapExitStarted = false;
       } else {
         gapElapsedMs += dt * 1000;
         instrumentalGapSec = gapElapsedMs / 1000;
@@ -2448,7 +2478,7 @@ export function createKineticStage(
         }
         const bgHex = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
-          // Stage 1 — Breath / Hold (< 1500ms): keep finished line visible with gentle settle
+          // Stage 1 — Longer grace period holding final verse completely still
           currentGapStage = "hold";
           if (frame.isPlaying) activeScene.playAgeSec += dt;
           advanceSceneDrift(activeScene);
@@ -2456,18 +2486,45 @@ export function createKineticStage(
           stepSceneWordFx(activeScene);
           activeScene.progress = 1.0;
           drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
-        } else if (activeScene && gapElapsedMs < GAP_HOLD_MS + GAP_EXIT_DUR_MS) {
-          // Stage 2 (exit phase) — Weighted ease-out sink into baseline mask (~800ms)
+        } else if (activeScene && !gapExitStarted) {
+          // Kick off the user's selected transition into blob-only instrumental mode
+          gapExitStarted = true;
           currentGapStage = "exit";
           activeScene.progress = 1.0;
-          const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_EXIT_DUR_MS);
+          if (transitionMode === "blob-melt") {
+            const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
+            if (snapCtx) {
+              drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+              blobMelt.uploadSnapshot();
+              meltActive = true;
+              meltStartSec = nowSec;
+            } else {
+              meltActive = false;
+            }
+            outgoingScene = null;
+            activeScene = null;
+          } else if (transitionMode === "wipe") {
+            outgoingScene = activeScene;
+            meltActive = false;
+            wipeStartSec = nowSec;
+            wipeDir = WIPE_DIRS[lineCounter % WIPE_DIRS.length];
+            wipeColor = lineCounter % 2 === 0 ? theme.accent : "#f4f2ee";
+            activeScene = null;
+          } else {
+            // Clean fade exit — keep activeScene for GAP_FADE_EXIT_MS with pure opacity fade
+            outgoingScene = null;
+            meltActive = false;
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+          }
+        } else if (activeScene && transitionMode === "fade" && gapElapsedMs < GAP_HOLD_MS + GAP_FADE_EXIT_MS) {
+          currentGapStage = "exit";
+          activeScene.progress = 1.0;
+          const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_FADE_EXIT_MS);
           drawScene(ctx, activeScene, nowSec, 0, 1, exitT, true);
         } else {
-          // Stage 2 (ambient ink) & Stage 3 (instrumental interlude >= 5500ms)
+          // Stage 2 (ambient ink) & Stage 3 (instrumental interlude)
           currentGapStage = inStage3 ? "interlude" : "exit";
           activeScene = null;
-          outgoingScene = null;
-          meltActive = false;
           pendingIcon = null;
           lastLineText = "";
           lastMove = inStage3 ? "instrumental-poster" : lastMove;
@@ -2482,6 +2539,56 @@ export function createKineticStage(
           if (iconsEnabled) {
             paperIcons.draw(ctx, "#f4f2ee");
           }
+
+          if (meltActive) {
+            const meltT = Math.max(0, (nowSec - meltStartSec) / BLOB_MELT_DUR_SEC);
+            if (meltT >= 1) {
+              meltActive = false;
+            } else {
+              const meltAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
+              const meltAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+              const rendered = blobMelt.render(
+                meltT,
+                nowSec,
+                width,
+                height,
+                meltAccent,
+                meltAccent2,
+                moodSnapshot.saturationScale
+              );
+              if (rendered) {
+                ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+              } else {
+                ctx.save();
+                ctx.globalAlpha = Math.max(0, 1 - easeOutCubic(meltT));
+                ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
+                ctx.restore();
+              }
+            }
+          } else if (outgoingScene) {
+            const wipeT = Math.max(0, Math.min(1, (nowSec - wipeStartSec) / SHUTTER_WIPE_SEC));
+            if (wipeT >= 1) {
+              outgoingScene = null;
+            } else {
+              const eased = easeOutExpo(wipeT);
+              ctx.save();
+              const invDir: WipeDir =
+                wipeDir === "ltr"
+                  ? "rtl"
+                  : wipeDir === "rtl"
+                    ? "ltr"
+                    : wipeDir === "ttb"
+                      ? "btt"
+                      : "ttb";
+              applyClipForWipe(ctx, invDir, 1 - eased);
+              drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, true, true, 1);
+              ctx.restore();
+              if (!isOverlay) {
+                drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
+              }
+            }
+          }
+
           if (titleCardAlpha > 0.005) {
             drawInstrumentalPoster(ctx, theme, frame, titleCardAlpha);
           }
@@ -2527,7 +2634,7 @@ export function createKineticStage(
                 meltActive = false;
               }
               outgoingScene = null;
-            } else if (!isOverlay && transitionMode === "wipe") {
+            } else if (transitionMode === "wipe") {
               outgoingScene = activeScene;
               meltActive = false;
               wipeStartSec = nowSec;
@@ -2766,14 +2873,40 @@ export function createKineticStage(
         if (outgoingScene && wipeT < 1) {
           // Fast 260ms geometric shutter wipe cleanly swapping outgoing -> incoming
           const eased = easeOutExpo(wipeT);
-          drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false);
+          if (isOverlay) {
+            // Keep overlay background transparent: draw backdrop once, clip outgoing & incoming text
+            ctx.clearRect(0, 0, width, height);
+            drawInkBackdrop(ctx, blobAlpha);
+            if (iconsEnabled) {
+              paperIcons.draw(ctx, overlayBackdropBright ? "#14161a" : "#f4f2ee");
+            }
+            const invDir: WipeDir =
+              wipeDir === "ltr"
+                ? "rtl"
+                : wipeDir === "rtl"
+                  ? "ltr"
+                  : wipeDir === "ttb"
+                    ? "btt"
+                    : "ttb";
+            ctx.save();
+            applyClipForWipe(ctx, invDir, 1 - eased);
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, true, 1);
+            ctx.restore();
 
-          ctx.save();
-          applyClipForWipe(ctx, wipeDir, eased);
-          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
-          ctx.restore();
+            ctx.save();
+            applyClipForWipe(ctx, wipeDir, eased);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+            ctx.restore();
+          } else {
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false);
 
-          drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
+            ctx.save();
+            applyClipForWipe(ctx, wipeDir, eased);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+            ctx.restore();
+
+            drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
+          }
         } else if (meltActive) {
           const meltT = Math.max(0, (nowSec - meltStartSec) / BLOB_MELT_DUR_SEC);
           if (meltT >= 1) {
@@ -2827,6 +2960,7 @@ export function createKineticStage(
     },
     destroy(): void {
       window.removeEventListener("resize", resize);
+      window.removeEventListener("storage", onStorage);
       blobMelt.destroy();
       inkBlob.destroy();
     },

@@ -1490,36 +1490,48 @@ export function createKineticStage(
         return;
       }
 
-      // Springy per-character letter-spacing breathe (or float-drift widened spacing)
-      if (
-        (fx.kind === "spacing-expand" || fx.kind === "spacing-tighten" || fx.kind === "float-drift") &&
-        Math.abs(fx.kind === "float-drift" ? fx.floatSpacingPx : fx.spacingOffsetPx) > 0.04 &&
-        wm.text.length > 1
-      ) {
-        const rawTrack = fx.kind === "float-drift" ? fx.floatSpacingPx : fx.spacingOffsetPx;
-        const chars = Array.from(wm.text);
-        const charCount = chars.length;
-        let maxExpand = 5;
-        const prevWm = wi > 0 ? row.words[wi - 1] : null;
-        const nextWm = wi < row.words.length - 1 ? row.words[wi + 1] : null;
-        const leftGap = prevWm
-          ? (wm.xOffset - (prevWm.xOffset + prevWm.width)) * 0.42
-          : Math.max(0, baseDrawX - 18);
-        const rightGap = nextWm
-          ? (nextWm.xOffset - (wm.xOffset + wm.width)) * 0.42
-          : Math.max(0, width - (baseDrawX + wm.width) - 18);
-        const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
-        maxExpand = Math.min(5, (safeHalfExtra * 2) / Math.max(1, charCount - 1));
-        const track = Math.max(-2.6, Math.min(maxExpand, rawTrack));
-        const extraTotal = track * (charCount - 1);
-        const floatY = fx.kind === "float-drift" ? fx.floatLiftPx : 0;
-        let cx = baseDrawX - extraTotal * 0.5;
-        c.fillStyle = wordStyle;
-        for (let ci = 0; ci < charCount; ci++) {
-          const ch = chars[ci];
-          c.fillText(ch, cx, drawY + floatY);
-          cx += c.measureText(ch).width + track;
+      // Stretch / Squeeze / Float: kerning-safe transform pivoted around the word's exact center & baseline
+      if (fx.kind === "spacing-expand" || fx.kind === "spacing-tighten") {
+        const rawSx = Number.isFinite(fx.scaleX) ? fx.scaleX : 1;
+        const rawSy = Number.isFinite(fx.scaleY) ? fx.scaleY : 1;
+        let sx = Math.max(0.78, Math.min(1.26, rawSx));
+        const sy = Math.max(0.90, Math.min(1.10, rawSy));
+
+        if (fx.kind === "spacing-expand" && wm.width > 0) {
+          const prevWm = wi > 0 ? row.words[wi - 1] : null;
+          const nextWm = wi < row.words.length - 1 ? row.words[wi + 1] : null;
+          const leftGap = prevWm
+            ? Math.max(0, (wm.xOffset - (prevWm.xOffset + prevWm.width)) * 0.45)
+            : Math.max(0, baseDrawX - 18);
+          const rightGap = nextWm
+            ? Math.max(0, (nextWm.xOffset - (wm.xOffset + wm.width)) * 0.45)
+            : Math.max(0, width - (baseDrawX + wm.width) - 18);
+          const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
+          const maxScaleX = Math.max(1.06, Math.min(1.24, 1 + (safeHalfExtra * 2) / Math.max(1, wm.width)));
+          sx = Math.min(sx, maxScaleX);
         }
+
+        const cx = baseDrawX + wm.width * 0.5;
+        c.save();
+        c.translate(cx, drawY);
+        c.scale(sx, sy);
+        c.translate(-cx, -drawY);
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "float-drift") {
+        const cx = baseDrawX + wm.width * 0.5;
+        const gentleSx = 1 + Math.min(0.05, Math.max(0, fx.floatSpacingPx * 0.018));
+        c.save();
+        c.translate(cx, drawY + fx.floatLiftPx);
+        c.scale(gentleSx, 1);
+        c.translate(-cx, -drawY);
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
         return;
       }
 
@@ -1547,9 +1559,6 @@ export function createKineticStage(
       }
       if (fx.kind === "electric") {
         c.translate(fx.electricJitterX, fx.electricJitterY);
-      }
-      if (fx.kind === "float-drift") {
-        c.translate(0, fx.floatLiftPx);
       }
       if (fx.kind === "soft-whisper" && fx.wordAlpha < 0.999) {
         c.globalAlpha *= Math.max(0.15, fx.wordAlpha);

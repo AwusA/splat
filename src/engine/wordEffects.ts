@@ -96,6 +96,8 @@ export interface WordEffectState {
   // Spring / envelope live outputs
   spacingOffsetPx: number;
   spacingVel: number;
+  scaleX: number;
+  scaleY: number;
   wordAlpha: number;
   echoOffsetPx: number;
   echoAlpha: number;
@@ -169,15 +171,27 @@ const WORD_RULES: Record<string, EffectRule> = {
   shadow: { kind: "echo", priority: 8 },
   mirror: { kind: "echo", priority: 8 },
   double: { kind: "echo", priority: 8 },
-  // Springy letter-spacing
-  slow: { kind: "spacing-expand", priority: 7 },
-  wide: { kind: "spacing-expand", priority: 7 },
-  far: { kind: "spacing-expand", priority: 6 },
-  alone: { kind: "spacing-expand", priority: 7 },
-  close: { kind: "spacing-tighten", priority: 6 },
-  tight: { kind: "spacing-tighten", priority: 7 },
-  together: { kind: "spacing-tighten", priority: 6 },
-  trapped: { kind: "spacing-tighten", priority: 7 },
+  // Stretch / squeeze (volume-preserving centered scale)
+  slow: { kind: "spacing-expand", priority: 8 },
+  slower: { kind: "spacing-expand", priority: 8 },
+  stretch: { kind: "spacing-expand", priority: 8 },
+  stretched: { kind: "spacing-expand", priority: 8 },
+  long: { kind: "spacing-expand", priority: 8 },
+  longer: { kind: "spacing-expand", priority: 8 },
+  wide: { kind: "spacing-expand", priority: 8 },
+  wider: { kind: "spacing-expand", priority: 8 },
+  far: { kind: "spacing-expand", priority: 8 },
+  alone: { kind: "spacing-expand", priority: 8 },
+  close: { kind: "spacing-tighten", priority: 8 },
+  closer: { kind: "spacing-tighten", priority: 8 },
+  tight: { kind: "spacing-tighten", priority: 8 },
+  tighten: { kind: "spacing-tighten", priority: 8 },
+  tighter: { kind: "spacing-tighten", priority: 8 },
+  squeeze: { kind: "spacing-tighten", priority: 8 },
+  squeezed: { kind: "spacing-tighten", priority: 8 },
+  narrow: { kind: "spacing-tighten", priority: 8 },
+  together: { kind: "spacing-tighten", priority: 8 },
+  trapped: { kind: "spacing-tighten", priority: 8 },
   // Volume words
   tiny: { kind: "soft-whisper", priority: 6 },
   little: { kind: "soft-whisper", priority: 5 },
@@ -492,6 +506,8 @@ export function matchLineWordEffect(
     echoDir: chosen.echoDir,
     spacingOffsetPx: 0,
     spacingVel: 0,
+    scaleX: 1,
+    scaleY: 1,
     wordAlpha: 1,
     echoOffsetPx: 0,
     echoAlpha: 0,
@@ -565,13 +581,7 @@ export function advanceWordEffect(
     if (progress < fx.triggerProgress) return;
     fx.triggered = true;
     fx.elapsedSec = 0;
-    if (fx.kind === "spacing-expand") {
-      fx.spacingOffsetPx = 4.2;
-      fx.spacingVel = 0;
-    } else if (fx.kind === "spacing-tighten") {
-      fx.spacingOffsetPx = -2.4;
-      fx.spacingVel = 0;
-    } else if (fx.kind === "snap-split") {
+    if (fx.kind === "snap-split") {
       fx.splitOffsetPx = 4.0;
       fx.splitAngleRad = 0.072; // ~4.1 deg
       fx.crumbs = spawnCrumbs(seamX, seamY);
@@ -600,11 +610,20 @@ export function advanceWordEffect(
   const t = fx.elapsedSec;
 
   switch (fx.kind) {
-    case "spacing-expand":
+    case "spacing-expand": {
+      const e = easeOutCubic(t / 0.42);
+      fx.scaleX = 1.0 + 0.22 * e;
+      fx.scaleY = 1.0 - 0.05 * e;
+      fx.spacingOffsetPx = 0;
+      fx.spacingVel = 0;
+      break;
+    }
     case "spacing-tighten": {
-      const [x, v] = stepSpring(fx.spacingOffsetPx, fx.spacingVel, 0, 18.0, 0.36, dt);
-      fx.spacingOffsetPx = Math.abs(x) < 0.03 && Math.abs(v) < 0.15 ? 0 : x;
-      fx.spacingVel = fx.spacingOffsetPx === 0 ? 0 : v;
+      const e = easeOutCubic(t / 0.36);
+      fx.scaleX = 1.0 - 0.16 * e;
+      fx.scaleY = 1.0 + 0.06 * e;
+      fx.spacingOffsetPx = 0;
+      fx.spacingVel = 0;
       break;
     }
     case "fade-ghost": {

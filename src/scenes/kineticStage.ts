@@ -1379,29 +1379,39 @@ export function createKineticStage(
         c.restore();
       }
 
-      // Spin / Dizzy: fast multi-rotation expo-out spin with rotational motion-blur ghosts
+      // Spin / Dizzy: high-speed vertical-axis (Y-axis / pole) helicopter-blade spin with motion-blur ghosts
       if (fx.kind === "spin-dizzy") {
         const cx = baseDrawX + wm.width * 0.5;
+        const clampEdge = (cosVal: number) =>
+          Math.abs(cosVal) < 0.04 ? (cosVal < 0 ? -0.04 : 0.04) : cosVal;
+
         if (fx.spinSpeed > 0.02) {
-          const ghosts = 4;
+          const ghosts = 6;
           for (let g = ghosts; g >= 1; g--) {
-            const lagAngle = fx.spinAngleRad - g * 0.14 * fx.spinSpeed;
+            const lagAngle = fx.spinAngleRad - g * 0.30 * fx.spinSpeed;
+            const gSx = clampEdge(Math.cos(lagAngle));
             c.save();
-            c.globalAlpha *= (0.28 / g) * fx.spinSpeed;
+            c.globalAlpha *= (0.30 / (g * 0.65 + 0.5)) * fx.spinSpeed;
             c.translate(cx, drawY);
-            c.rotate(lagAngle);
+            c.scale(gSx, 1);
             c.translate(-cx, -drawY);
             c.fillStyle = wordStyle;
             c.fillText(wm.text, baseDrawX, drawY);
             c.restore();
           }
         }
+
+        const cosA = Math.cos(fx.spinAngleRad);
+        const mainSx = clampEdge(cosA);
         c.save();
-        if (fx.spinSpeed > 0.15 && "filter" in c) {
-          c.filter = `blur(${(fx.spinSpeed * 1.6).toFixed(2)}px)`;
+        if (cosA < 0) {
+          c.globalAlpha *= 0.84;
+        }
+        if (fx.spinSpeed > 0.12 && "filter" in c) {
+          c.filter = `blur(${(fx.spinSpeed * 2.2).toFixed(2)}px)`;
         }
         c.translate(cx, drawY);
-        c.rotate(fx.spinAngleRad);
+        c.scale(mainSx, 1);
         c.translate(-cx, -drawY);
         c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);

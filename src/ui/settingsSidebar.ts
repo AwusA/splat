@@ -898,13 +898,14 @@ export function createSettingsSidebar(
   scopeTrackBtn.classList.add("is-active");
   scopeSeg.append(scopeTrackBtn, scopeGlobalBtn);
 
+  const DEFAULT_OFFSET_MS = 1000;
   const resetBtn = makeBtn("Reset", () => {
-    offsetHero.textContent = "+0ms";
-    offsetSlider.value = "0";
-    lastRenderedOffset = 0;
-    cb.onSetOffsetAbsolute(offsetScope, 0);
+    offsetHero.textContent = `+${DEFAULT_OFFSET_MS}ms`;
+    offsetSlider.value = String(DEFAULT_OFFSET_MS);
+    lastRenderedOffset = DEFAULT_OFFSET_MS;
+    cb.onSetOffsetAbsolute(offsetScope, DEFAULT_OFFSET_MS);
   });
-  resetBtn.title = "Reset active scope offset to 0ms.";
+  resetBtn.title = "Reset offset to default (+1000ms).";
   resetBtn.style.padding = "4px 10px";
   scopeRow.append(scopeSeg, resetBtn);
 
@@ -913,7 +914,7 @@ export function createSettingsSidebar(
 
   const offsetHero = document.createElement("div");
   offsetHero.className = "sp-offset-hero";
-  offsetHero.textContent = "+0ms";
+  offsetHero.textContent = `+${DEFAULT_OFFSET_MS}ms`;
 
   const offsetSlider = document.createElement("input");
   offsetSlider.type = "range";

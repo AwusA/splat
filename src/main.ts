@@ -248,7 +248,7 @@ if (isOverlay) {
   let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, false);
   let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
   let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
-  let lastKnownGlobalOffset = 0;
+  let lastKnownGlobalOffset = 1000;
 
   const debugHud = createDebugHud(root);
   if (loadBoolPref(TELEMETRY_KEY, false)) {

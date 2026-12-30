@@ -23,7 +23,7 @@ use clock::{spawn_gsmtc_watcher, InterpolatedClock, TrackInfo};
 use lrclib::{
     build_http_client, cache_dir, cache_key, config_file_path, fetch_lrclib, load_from_cache,
     load_global_offset, load_track_offset, offsets_file_path, save_global_offset, save_to_cache,
-    save_track_offset, RequestGuard,
+    save_track_offset, RequestGuard, DEFAULT_GLOBAL_OFFSET_MS,
 };
 use lyrics::{parse_lrc, ParsedLyrics};
 use models::{AudioBands, LyricSource, SyncFrame, ThemeProfile, WordSource};
@@ -45,9 +45,9 @@ impl Default for LyricState {
         Self {
             lyrics: ParsedLyrics::default(),
             source: LyricSource::None,
-            offset_ms: 0,
+            offset_ms: DEFAULT_GLOBAL_OFFSET_MS,
             track_offset_ms: 0,
-            global_offset_ms: 0,
+            global_offset_ms: DEFAULT_GLOBAL_OFFSET_MS,
             active_cache_key: None,
             active_track: None,
             dirty_cache: false,

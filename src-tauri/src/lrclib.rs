@@ -56,19 +56,33 @@ pub fn config_file_path() -> PathBuf {
     app_cache_root().join("config.json")
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub const DEFAULT_GLOBAL_OFFSET_MS: i64 = 1000;
+
+fn default_global_offset_ms() -> i64 {
+    DEFAULT_GLOBAL_OFFSET_MS
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VisualizerConfig {
-    #[serde(default)]
+    #[serde(default = "default_global_offset_ms")]
     global_offset_ms: i64,
+}
+
+impl Default for VisualizerConfig {
+    fn default() -> Self {
+        Self {
+            global_offset_ms: DEFAULT_GLOBAL_OFFSET_MS,
+        }
+    }
 }
 
 pub fn load_global_offset(path: &Path) -> i64 {
     let Ok(raw) = std::fs::read_to_string(path) else {
-        return 0;
+        return DEFAULT_GLOBAL_OFFSET_MS;
     };
     let Ok(cfg) = serde_json::from_str::<VisualizerConfig>(&raw) else {
-        return 0;
+        return DEFAULT_GLOBAL_OFFSET_MS;
     };
     cfg.global_offset_ms.clamp(-2000, 2000)
 }
@@ -284,7 +298,7 @@ mod tests {
         assert_eq!(load_track_offset(&offsets_path, &key), 150);
 
         let config_path = dir.join("config.json");
-        assert_eq!(load_global_offset(&config_path), 0);
+        assert_eq!(load_global_offset(&config_path), DEFAULT_GLOBAL_OFFSET_MS);
         save_global_offset(&config_path, -350).unwrap();
         assert_eq!(load_global_offset(&config_path), -350);
 

@@ -114,6 +114,11 @@ float blobSignedDist(vec2 lp, float baseRad, float scale, float phase, out float
   return dist - outRadius;
 }
 
+// Lightweight Interleaved Gradient Noise (IGN) for band-free 8-bit dithering
+float ign(vec2 coord) {
+  return fract(52.9829189 * fract(dot(coord, vec2(0.06711056, 0.00583715))));
+}
+
 void main() {
   vec2 aspect = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
   vec2 p = (v_uv - u_center) * aspect;
@@ -138,9 +143,11 @@ void main() {
   float aa = max(0.008, 2.2 / max(1.0, min(u_resolution.x, u_resolution.y)));
   float mask = 1.0 - smoothstep(-aa * 1.4, aa * 1.4, edgeDist);
 
-  // Soft outer aura when highs lift
-  float aura = exp(-max(0.0, edgeDist) * 14.0) * (0.08 + u_high * 0.18);
-  if (mask <= 0.001 && aura <= 0.002) {
+  // Continuous finite-support outer aura falloff (tapers smoothly all the way to 0.0)
+  float dOut = max(0.0, edgeDist);
+  float auraWindow = smoothstep(0.38, 0.0, dOut);
+  float aura = exp(-dOut * 11.5) * auraWindow * auraWindow * (0.09 + u_high * 0.18);
+  if (mask <= 0.0 && aura <= 0.0) {
     fragColor = vec4(0.0);
     return;
   }
@@ -191,10 +198,31 @@ void main() {
 
   // Subtle vignette fade near outer rim of silhouette
   float alpha = clamp(mask, 0.0, 1.0);
-  vec3 finalRgb = col * alpha + auraCol * aura * (1.0 - alpha);
+  vec3 premulRgb = col * alpha + auraCol * aura * (1.0 - alpha);
   float finalA = clamp(alpha + aura * (1.0 - alpha), 0.0, 1.0);
 
-  fragColor = vec4(finalRgb, finalA);
+  // Never dither truly transparent pixels so empty overlay stays 100% clear
+  if (finalA <= 0.0004) {
+    fragColor = vec4(0.0);
+    return;
+  }
+
+  // Triangular-PDF Interleaved Gradient Noise dithering in straight RGB & alpha
+  // to break up 8-bit contour banding on secondary / lower-bit-depth displays
+  vec3 straightRgb = clamp(premulRgb / finalA, 0.0, 1.0);
+  float ditherA = ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + vec2(47.0, 17.0)) - 1.0;
+  vec3 ditherRgb = vec3(
+    ign(gl_FragCoord.xy + vec2(11.3, 29.1)) + ign(gl_FragCoord.xy + vec2(71.7, 5.3)) - 1.0,
+    ign(gl_FragCoord.xy + vec2(23.7, 61.9)) + ign(gl_FragCoord.xy + vec2(3.1, 41.7)) - 1.0,
+    ign(gl_FragCoord.xy + vec2(53.9, 13.7)) + ign(gl_FragCoord.xy + vec2(37.3, 83.1)) - 1.0
+  );
+
+  float alphaAmp = mix(1.35, 0.85, smoothstep(0.0, 0.25, finalA)) / 255.0;
+  float ditheredA = clamp(finalA + ditherA * alphaAmp, 0.0, 1.0);
+  vec3 ditheredRgb = clamp(straightRgb + ditherRgb * (0.85 / 255.0), 0.0, 1.0);
+
+  // Re-premultiply consistently after dithering (guarantees rgb <= alpha, no dark halo)
+  fragColor = vec4(ditheredRgb * ditheredA, ditheredA);
 }
 `;
 

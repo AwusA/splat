@@ -783,7 +783,7 @@ export function createSettingsSidebar(
     0.35,
     2.0,
     0.05,
-    1.0,
+    0.8,
     (v) => `${v.toFixed(2)}x`,
     "Adjust how strongly visuals and meters react to audio.",
     cb.onChangeAudioSensitivity

@@ -236,10 +236,10 @@ if (isOverlay) {
   });
 
   const audioAgc = createAudioAgc();
-  audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0));
+  audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0));
   window.addEventListener("storage", (e) => {
     if (e.key === AUDIO_SENSITIVITY_KEY) {
-      audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0));
+      audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0));
     }
   });
   let lastOverlayTickMs = performance.now();
@@ -272,7 +272,7 @@ if (isOverlay) {
   let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, false);
   let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
   let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
-  let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0);
+  let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0);
   let lastKnownGlobalOffset = 1000;
 
   const debugHud = createDebugHud(root);
@@ -566,7 +566,7 @@ if (isOverlay) {
         telemetryEnabled: telemetryVisible,
       });
       if (telemetryVisible) {
-        debugHud.render(frame, normBands, theme, normBeat, stageInfo);
+        debugHud.render(frame, normBands, theme, normBeat, stageInfo, audioSensitivity);
       }
     } catch (err) {
       console.error("[render] frame error:", err);

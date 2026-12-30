@@ -28,6 +28,8 @@ export const HEADROOM_MID = 0.88;
 export const HEADROOM_HIGH = 0.86;
 export const HEADROOM_RMS = 0.88;
 
+export const DEFAULT_AUDIO_SENSITIVITY = 0.8;
+
 // Quiet-source beat fallback on normalized bass when raw WASAPI misses Rust's 0.04 floor
 export const BEAT_AVG_TAU_SEC = 0.45;
 export const BEAT_COOLDOWN_SEC = 0.16;
@@ -103,7 +105,7 @@ export function createAudioAgc(): AudioAgc {
 
   let normBassAvg = 0;
   let beatCooldown = 0;
-  let sensitivity = 1.0;
+  let sensitivity = DEFAULT_AUDIO_SENSITIVITY;
 
   return {
     reset(): void {

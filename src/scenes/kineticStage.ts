@@ -325,17 +325,24 @@ interface CameraRelease {
 
 function computeCascadeRowLeft(
   rowIdx: number,
-  rowCount: number,
-  rowWidth: number,
+  rows: readonly RowMetric[],
   canvasWidth: number
 ): number {
-  const marginX = Math.max(36, canvasWidth * 0.08);
+  const rowCount = rows.length;
+  const rowWidth = rows[rowIdx]?.width ?? 0;
+  const marginX = Math.max(36, canvasWidth * 0.06);
   const maxLeft = Math.max(marginX, canvasWidth - marginX - rowWidth);
   if (rowCount <= 1) {
     return (canvasWidth - rowWidth) * 0.5;
   }
-  const stepFrac = rowCount === 2 ? 0.1 : 0.08;
-  const rawLeft = marginX + rowIdx * canvasWidth * stepFrac;
+  const stepPx = canvasWidth * (rowCount === 2 ? 0.08 : 0.06);
+  let maxRight = 0;
+  for (let i = 0; i < rowCount; i++) {
+    maxRight = Math.max(maxRight, i * stepPx + rows[i].width);
+  }
+  // Center the entire staggered block around canvasWidth * 0.5
+  const groupLeft = (canvasWidth - maxRight) * 0.5;
+  const rawLeft = groupLeft + rowIdx * stepPx;
   return Math.max(marginX, Math.min(maxLeft, rawLeft));
 }
 
@@ -2290,10 +2297,9 @@ export function createKineticStage(
       // Clean Staggered Cascade: zero margin bars, zero progress bars.
       // Feathered sweep is the sole progress indicator.
       const topY = height * 0.5 - layout.totalHeight * 0.5 + holdSettleY;
-      const rowCount = layout.rows.length;
 
       layout.rows.forEach((row, idx) => {
-        const rowLeft = computeCascadeRowLeft(idx, rowCount, row.width, width);
+        const rowLeft = computeCascadeRowLeft(idx, layout.rows, width);
         const rowTop = topY + idx * layout.lineHeightPx;
         const rowCenterY = rowTop + layout.lineHeightPx * 0.5;
         const rStart = row.charStart / layout.totalChars;
@@ -2701,7 +2707,8 @@ export function createKineticStage(
 
       const winW = Math.floor(window.innerWidth);
       const winH = Math.floor(window.innerHeight);
-      if (winW > 0 && winH > 0 && (winW !== width || winH !== height)) {
+      const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (winW > 0 && winH > 0 && (winW !== width || winH !== height || curDpr !== dpr)) {
         resize();
       }
 
@@ -3012,7 +3019,7 @@ export function createKineticStage(
           if (row && wm) {
             const isCascade = s.move === "staggered-cascade";
             const rowLeft = isCascade
-              ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows.length, row.width, width)
+              ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows, width)
               : width * 0.5 - row.width * 0.5;
             const topY = height * 0.5 - s.layout.totalHeight * 0.5;
             seamX = rowLeft + wm.xOffset + wm.width * 0.5;
@@ -3368,7 +3375,7 @@ export function createKineticStage(
               if (Math.abs(rowY - bestMatch.y) < 1) {
                 const wm = row.words.find((w) => w.text === bestMatch.word);
                 if (wm) {
-                  const rowLeft = computeCascadeRowLeft(rIdx, rowCount, row.width, width);
+                  const rowLeft = computeCascadeRowLeft(rIdx, activeScene.layout.rows, width);
                   bestMatch.x = rowLeft + wm.xOffset + wm.width * 0.5;
                 }
                 break;
@@ -3390,9 +3397,10 @@ export function createKineticStage(
             let bestSent: FocalZoomTarget | null = null;
             let bestMag = 0;
 
-            activeScene.layout.rows.forEach((row, rIdx) => {
+            const sceneRows = activeScene.layout.rows;
+            sceneRows.forEach((row, rIdx) => {
               const rowLeft = isCascade
-                ? computeCascadeRowLeft(rIdx, rowCount, row.width, width)
+                ? computeCascadeRowLeft(rIdx, sceneRows, width)
                 : centerX - row.width * 0.5;
               const rowY = topY + rIdx * lineH + lineH * 0.5;
               const rStart = row.charStart / totalChars;

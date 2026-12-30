@@ -109,8 +109,8 @@ float blobSignedDist(vec2 lp, float baseRad, float scale, float phase, out float
   float breath = 1.0 + u_bass * 0.14 + u_rms * 0.05;
   float radScale = baseRad / 0.34;
   float baseRadius = baseRad * scale * breath;
-  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * scale * (0.35 + 0.65 * radScale);
-  outRadius = max(0.012, baseRadius + lobePush);
+  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * scale * radScale;
+  outRadius = max(baseRad * 0.25 * scale, baseRadius + lobePush);
   return dist - outRadius;
 }
 
@@ -122,11 +122,11 @@ void main() {
   float rMain, rTL, rBR, rTR;
   float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, rMain);
 
-  vec2 cTL = vec2(-0.46, 0.26) * u_scale * (1.0 + u_bass * 0.06)
+  vec2 cTL = vec2(-0.48, 0.27) * u_scale * (1.0 + u_bass * 0.06)
            + vec2(sin(u_time * 0.38 + 1.1), cos(u_time * 0.31 + 0.4)) * 0.018 * u_scale;
   float dTL = blobSignedDist(p - cTL, 0.072, u_scale, 2.1, rTL);
 
-  vec2 cBR = vec2(0.45, -0.24) * u_scale * (1.0 + u_bass * 0.06)
+  vec2 cBR = vec2(0.50, -0.26) * u_scale * (1.0 + u_bass * 0.06)
            + vec2(cos(u_time * 0.35 + 2.4), sin(u_time * 0.42 + 1.7)) * 0.018 * u_scale;
   float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, rBR);
 

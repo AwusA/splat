@@ -93,7 +93,6 @@ if (isOverlay) {
   );
 
   const dragFrame = document.createElement("div");
-  dragFrame.setAttribute("data-tauri-drag-region", "");
   dragFrame.style.position = "fixed";
   dragFrame.style.inset = "0";
   dragFrame.style.zIndex = "100";
@@ -105,24 +104,107 @@ if (isOverlay) {
   dragFrame.style.cursor = "grab";
 
   const dragBadge = document.createElement("span");
-  dragBadge.setAttribute("data-tauri-drag-region", "");
-  dragBadge.textContent = "Drag to move";
+  const updateDragBadge = () => {
+    dragBadge.textContent = `Drag to move · Resize edges · ${window.innerWidth}×${window.innerHeight}`;
+  };
+  updateDragBadge();
   dragBadge.style.position = "absolute";
-  dragBadge.style.top = "8px";
-  dragBadge.style.left = "10px";
-  dragBadge.style.padding = "2px 8px";
+  dragBadge.style.top = "10px";
+  dragBadge.style.left = "12px";
+  dragBadge.style.padding = "3px 9px";
   dragBadge.style.borderRadius = "4px";
-  dragBadge.style.background = "rgba(0, 0, 0, 0.55)";
+  dragBadge.style.background = "rgba(0, 0, 0, 0.62)";
   dragBadge.style.color = "#f4f2ee";
   dragBadge.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
   dragBadge.style.fontSize = "11px";
   dragBadge.style.letterSpacing = "0.04em";
   dragBadge.style.pointerEvents = "none";
   dragFrame.appendChild(dragBadge);
+
+  // 8-way resize handles so the overlay bounding box can be stretched cleanly from any edge/corner
+  type ResizeDir =
+    | "North"
+    | "South"
+    | "East"
+    | "West"
+    | "NorthWest"
+    | "NorthEast"
+    | "SouthWest"
+    | "SouthEast";
+
+  const makeResizeHandle = (
+    dir: ResizeDir,
+    cursor: string,
+    styles: Partial<CSSStyleDeclaration>,
+    cornerBracket?: Partial<CSSStyleDeclaration>
+  ) => {
+    const h = document.createElement("div");
+    Object.assign(h.style, {
+      position: "absolute",
+      cursor,
+      zIndex: "102",
+      ...styles,
+    });
+    if (cornerBracket) {
+      const bracket = document.createElement("div");
+      Object.assign(bracket.style, {
+        position: "absolute",
+        width: "10px",
+        height: "10px",
+        pointerEvents: "none",
+        borderColor: "#f4f2ee",
+        borderStyle: "solid",
+        borderWidth: "0",
+        ...cornerBracket,
+      });
+      h.appendChild(bracket);
+    }
+    h.addEventListener("mousedown", (e) => {
+      if (e.button === 0) {
+        e.stopPropagation();
+        e.preventDefault();
+        void getCurrentWindow().startResizeDragging(dir);
+      }
+    });
+    dragFrame.appendChild(h);
+  };
+
+  // Edge strips (10px thick)
+  makeResizeHandle("North", "ns-resize", { top: "0", left: "18px", right: "18px", height: "10px" });
+  makeResizeHandle("South", "ns-resize", { bottom: "0", left: "18px", right: "18px", height: "10px" });
+  makeResizeHandle("West", "ew-resize", { left: "0", top: "18px", bottom: "18px", width: "10px" });
+  makeResizeHandle("East", "ew-resize", { right: "0", top: "18px", bottom: "18px", width: "10px" });
+
+  // Corner grips (18×18 hit targets with crisp cream L-brackets)
+  makeResizeHandle(
+    "NorthWest",
+    "nwse-resize",
+    { top: "0", left: "0", width: "18px", height: "18px" },
+    { top: "2px", left: "2px", borderTopWidth: "3px", borderLeftWidth: "3px", borderTopLeftRadius: "4px" }
+  );
+  makeResizeHandle(
+    "NorthEast",
+    "nesw-resize",
+    { top: "0", right: "0", width: "18px", height: "18px" },
+    { top: "2px", right: "2px", borderTopWidth: "3px", borderRightWidth: "3px", borderTopRightRadius: "4px" }
+  );
+  makeResizeHandle(
+    "SouthWest",
+    "nesw-resize",
+    { bottom: "0", left: "0", width: "18px", height: "18px" },
+    { bottom: "2px", left: "2px", borderBottomWidth: "3px", borderLeftWidth: "3px", borderBottomLeftRadius: "4px" }
+  );
+  makeResizeHandle(
+    "SouthEast",
+    "nwse-resize",
+    { bottom: "0", right: "0", width: "18px", height: "18px" },
+    { bottom: "2px", right: "2px", borderBottomWidth: "3px", borderRightWidth: "3px", borderBottomRightRadius: "4px" }
+  );
+
   root.appendChild(dragFrame);
 
   dragFrame.addEventListener("mousedown", (e) => {
-    if (e.button === 0) {
+    if (e.button === 0 && e.target === dragFrame) {
       dragFrame.style.cursor = "grabbing";
       void getCurrentWindow()
         .startDragging()
@@ -132,7 +214,10 @@ if (isOverlay) {
     }
   });
 
+  window.addEventListener("resize", updateDragBadge);
+
   void listen<boolean>("overlay-move-mode", (event) => {
+    if (event.payload) updateDragBadge();
     dragFrame.style.display = event.payload ? "block" : "none";
   });
 

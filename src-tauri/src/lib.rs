@@ -86,12 +86,12 @@ fn flush_dirty_cache(lyrics: &Arc<Mutex<LyricState>>) {
     }
 }
 
-const OVERLAY_WIDTH_LOGICAL: f64 = 800.0;
-const OVERLAY_HEIGHT_LOGICAL: f64 = 280.0;
+const OVERLAY_WIDTH_LOGICAL: f64 = 960.0;
+const OVERLAY_HEIGHT_LOGICAL: f64 = 380.0;
 const OVERLAY_MIN_W: f64 = 360.0;
-const OVERLAY_MAX_W: f64 = 1920.0;
+const OVERLAY_MAX_W: f64 = 2560.0;
 const OVERLAY_MIN_H: f64 = 140.0;
-const OVERLAY_MAX_H: f64 = 720.0;
+const OVERLAY_MAX_H: f64 = 1080.0;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 struct SavedOverlayBounds {
@@ -714,6 +714,14 @@ pub fn run() {
                             if let Some(ref mut b) = *guard {
                                 b.width = Some(cw);
                                 b.height = Some(ch);
+                            } else {
+                                let pos = window.outer_position().unwrap_or_default();
+                                *guard = Some(SavedOverlayBounds {
+                                    x: pos.x,
+                                    y: pos.y,
+                                    width: Some(cw),
+                                    height: Some(ch),
+                                });
                             }
                         }
                     }

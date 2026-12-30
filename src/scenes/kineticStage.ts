@@ -1064,8 +1064,12 @@ export function createKineticStage(
   ): SceneSnapshot => {
     const isCascade = move === "staggered-cascade";
     const scaleMult = isOverlay ? overlayTextScale : 1.0;
-    const targetW = width * (isCascade ? 0.72 : 0.84) * Math.min(1.12, scaleMult);
-    const maxH = height * 0.74 * Math.min(1.18, scaleMult);
+    const targetW = isOverlay
+      ? Math.min(width * 0.88, width * 0.80 * scaleMult)
+      : width * (isCascade ? 0.72 : 0.84);
+    const maxH = isOverlay
+      ? Math.min(height * 0.72, height * 0.66 * scaleMult)
+      : height * 0.74;
     if (detectScript(rawLine) === "arabic") {
       void ensureArabicFontLoaded().then(() => {
         layoutDirty = true;
@@ -2079,7 +2083,9 @@ export function createKineticStage(
       );
 
       // Subtle focal-zoom parallax (35% of zoom delta + light center shift)
-      const blobZoomScale = blobScale * (1 + (camScale - 1) * 0.35);
+      // Give overlay mode extra margin so organic blob lobes stay inside the bounding box.
+      const blobZoomScale =
+        blobScale * (1 + (camScale - 1) * 0.35) * (isOverlay ? 0.84 : 1.0);
       const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
       const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
 

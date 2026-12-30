@@ -12,7 +12,13 @@ export type WordEffectKind =
   | "soft-blur"
   | "warm-glow"
   | "heat"
-  | "freeze";
+  | "freeze"
+  | "heavy"
+  | "electric"
+  | "wet-drip"
+  | "float-drift"
+  | "spin-dizzy"
+  | "sharp-cut";
 
 export type EchoDirection = "left" | "right" | "up" | "down";
 
@@ -60,6 +66,24 @@ interface IceFleck {
   life: number;
 }
 
+interface SparkTick {
+  x: number;
+  y: number;
+  angle: number;
+  len: number;
+  age: number;
+  life: number;
+}
+
+interface InkRunner {
+  x: number;
+  topY: number;
+  maxLen: number;
+  width: number;
+  age: number;
+  dur: number;
+}
+
 export interface WordEffectState {
   kind: WordEffectKind;
   word: string;
@@ -89,9 +113,22 @@ export interface WordEffectState {
   freezeJitterX: number;
   freezeJitterY: number;
   freezeLocked: boolean;
+  heavyDropPx: number;
+  heavyDropVel: number;
+  heavyTiltRad: number;
+  electricJitterX: number;
+  electricJitterY: number;
+  floatLiftPx: number;
+  floatSpacingPx: number;
+  spinAngleRad: number;
+  spinSpeed: number;
+  cutShiftPx: number;
+  cutFlashAlpha: number;
   crumbs: CrumbParticle[];
   smokeWisps: SmokeWisp[];
   iceFlecks: IceFleck[];
+  sparkTicks: SparkTick[];
+  inkRunners: InkRunner[];
 }
 
 interface EffectRule {
@@ -115,14 +152,23 @@ const WORD_RULES: Record<string, EffectRule> = {
   // Fade / ghost
   fade: { kind: "fade-ghost", priority: 8 },
   vanish: { kind: "fade-ghost", priority: 8 },
-  gone: { kind: "fade-ghost", priority: 7 },
+  gone: { kind: "fade-ghost", priority: 8 },
   disappear: { kind: "fade-ghost", priority: 8 },
   ghost: { kind: "fade-ghost", priority: 8 },
-  // Echo
+  quiet: { kind: "fade-ghost", priority: 8 },
+  silence: { kind: "fade-ghost", priority: 8 },
+  whisper: { kind: "fade-ghost", priority: 8 },
+  empty: { kind: "fade-ghost", priority: 8 },
+  blur: { kind: "fade-ghost", priority: 8 },
+  // Echo / repeat (misregistered print ghost)
   echo: { kind: "echo", priority: 8 },
-  again: { kind: "echo", priority: 6 },
+  again: { kind: "echo", priority: 8 },
   repeat: { kind: "echo", priority: 8 },
-  twice: { kind: "echo", priority: 7 },
+  twice: { kind: "echo", priority: 8 },
+  memory: { kind: "echo", priority: 8 },
+  shadow: { kind: "echo", priority: 8 },
+  mirror: { kind: "echo", priority: 8 },
+  double: { kind: "echo", priority: 8 },
   // Springy letter-spacing
   slow: { kind: "spacing-expand", priority: 7 },
   wide: { kind: "spacing-expand", priority: 7 },
@@ -133,8 +179,6 @@ const WORD_RULES: Record<string, EffectRule> = {
   together: { kind: "spacing-tighten", priority: 6 },
   trapped: { kind: "spacing-tighten", priority: 7 },
   // Volume words
-  whisper: { kind: "soft-whisper", priority: 8 },
-  quiet: { kind: "soft-whisper", priority: 7 },
   tiny: { kind: "soft-whisper", priority: 6 },
   little: { kind: "soft-whisper", priority: 5 },
   loud: { kind: "loud-lift", priority: 8 },
@@ -142,13 +186,72 @@ const WORD_RULES: Record<string, EffectRule> = {
   huge: { kind: "loud-lift", priority: 6 },
   big: { kind: "loud-lift", priority: 5 },
   // Soft focus & warm glow
-  blur: { kind: "soft-blur", priority: 7 },
   blurry: { kind: "soft-blur", priority: 7 },
   fog: { kind: "soft-blur", priority: 7 },
   dream: { kind: "soft-blur", priority: 6 },
   glow: { kind: "warm-glow", priority: 7 },
   shine: { kind: "warm-glow", priority: 7 },
   bright: { kind: "warm-glow", priority: 6 },
+  // Heavy / weighty
+  heavy: { kind: "heavy", priority: 9 },
+  weight: { kind: "heavy", priority: 9 },
+  drop: { kind: "heavy", priority: 9 },
+  sink: { kind: "heavy", priority: 9 },
+  stone: { kind: "heavy", priority: 9 },
+  lead: { kind: "heavy", priority: 9 },
+  gravity: { kind: "heavy", priority: 9 },
+  crush: { kind: "heavy", priority: 9 },
+  deep: { kind: "heavy", priority: 9 },
+  // Electric / static
+  shock: { kind: "electric", priority: 9 },
+  spark: { kind: "electric", priority: 9 },
+  electric: { kind: "electric", priority: 9 },
+  buzz: { kind: "electric", priority: 9 },
+  static: { kind: "electric", priority: 9 },
+  wire: { kind: "electric", priority: 9 },
+  neon: { kind: "electric", priority: 9 },
+  glitch: { kind: "electric", priority: 9 },
+  voltage: { kind: "electric", priority: 9 },
+  // Wet / melt / drip
+  rain: { kind: "wet-drip", priority: 9 },
+  cry: { kind: "wet-drip", priority: 9 },
+  tears: { kind: "wet-drip", priority: 9 },
+  drip: { kind: "wet-drip", priority: 9 },
+  bleed: { kind: "wet-drip", priority: 9 },
+  wet: { kind: "wet-drip", priority: 9 },
+  drown: { kind: "wet-drip", priority: 9 },
+  pour: { kind: "wet-drip", priority: 9 },
+  ocean: { kind: "wet-drip", priority: 9 },
+  spill: { kind: "wet-drip", priority: 9 },
+  melt: { kind: "wet-drip", priority: 9 },
+  // Float / drift
+  float: { kind: "float-drift", priority: 8 },
+  fly: { kind: "float-drift", priority: 8 },
+  cloud: { kind: "float-drift", priority: 8 },
+  sky: { kind: "float-drift", priority: 8 },
+  light: { kind: "float-drift", priority: 8 },
+  air: { kind: "float-drift", priority: 8 },
+  drift: { kind: "float-drift", priority: 8 },
+  high: { kind: "float-drift", priority: 8 },
+  feather: { kind: "float-drift", priority: 8 },
+  breathe: { kind: "float-drift", priority: 8 },
+  // Spin / dizzy
+  spin: { kind: "spin-dizzy", priority: 10 },
+  dizzy: { kind: "spin-dizzy", priority: 10 },
+  twist: { kind: "spin-dizzy", priority: 10 },
+  turn: { kind: "spin-dizzy", priority: 10 },
+  spiral: { kind: "spin-dizzy", priority: 10 },
+  drunk: { kind: "spin-dizzy", priority: 10 },
+  circle: { kind: "spin-dizzy", priority: 10 },
+  // Sharp / cut
+  cut: { kind: "sharp-cut", priority: 10 },
+  slice: { kind: "sharp-cut", priority: 10 },
+  sharp: { kind: "sharp-cut", priority: 10 },
+  knife: { kind: "sharp-cut", priority: 10 },
+  blade: { kind: "sharp-cut", priority: 10 },
+  tear: { kind: "sharp-cut", priority: 10 },
+  ripped: { kind: "sharp-cut", priority: 10 },
+  scar: { kind: "sharp-cut", priority: 10 },
   // Temperature — Heat
   hot: { kind: "heat", priority: 9 },
   heat: { kind: "heat", priority: 9 },
@@ -244,6 +347,35 @@ function spawnIceFlecks(centerX: number, centerY: number, wordW: number, fontSiz
       life: 1.5,
     },
   ];
+}
+
+function spawnSparkTicks(centerX: number, centerY: number, wordW: number, fontSize: number): SparkTick[] {
+  const hw = Math.max(18, wordW * 0.50);
+  const hh = Math.max(10, fontSize * 0.28);
+  return [
+    { x: centerX - hw, y: centerY - hh, angle: -2.42, len: 9 + Math.random() * 5, age: 0, life: 0.24 },
+    { x: centerX + hw, y: centerY - hh * 0.85, angle: -0.68, len: 10 + Math.random() * 5, age: 0, life: 0.28 },
+    { x: centerX + hw * 0.88, y: centerY + hh, angle: 0.58, len: 8 + Math.random() * 4, age: 0, life: 0.22 },
+  ];
+}
+
+function spawnInkRunners(centerX: number, centerY: number, wordW: number, fontSize: number): InkRunner[] {
+  const count = wordW > 140 ? 3 : 2;
+  const topY = centerY + fontSize * 0.26;
+  const spread = Math.max(20, wordW * 0.62);
+  const runners: InkRunner[] = [];
+  for (let i = 0; i < count; i++) {
+    const frac = i / (count - 1);
+    runners.push({
+      x: centerX + (frac - 0.5) * spread + (Math.random() - 0.5) * 6,
+      topY,
+      maxLen: Math.max(12, Math.min(28, fontSize * (0.20 + Math.random() * 0.14))),
+      width: Math.max(1.8, Math.min(3.2, fontSize * 0.032)),
+      age: -i * 0.10,
+      dur: 0.72 + Math.random() * 0.30,
+    });
+  }
+  return runners;
 }
 
 function cleanToken(raw: string): string {
@@ -377,9 +509,22 @@ export function matchLineWordEffect(
     freezeJitterX: 0,
     freezeJitterY: 0,
     freezeLocked: false,
+    heavyDropPx: 0,
+    heavyDropVel: 0,
+    heavyTiltRad: 0,
+    electricJitterX: 0,
+    electricJitterY: 0,
+    floatLiftPx: 0,
+    floatSpacingPx: 0,
+    spinAngleRad: 0,
+    spinSpeed: 0,
+    cutShiftPx: 0,
+    cutFlashAlpha: 0,
     crumbs: [],
     smokeWisps: [],
     iceFlecks: [],
+    sparkTicks: [],
+    inkRunners: [],
   };
 }
 
@@ -437,6 +582,17 @@ export function advanceWordEffect(
       fx.smokeWisps = spawnSmokeWisps(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "freeze") {
       fx.iceFlecks = spawnIceFlecks(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "electric") {
+      fx.sparkTicks = spawnSparkTicks(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "wet-drip") {
+      fx.inkRunners = spawnInkRunners(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "heavy") {
+      fx.heavyDropPx = 0;
+      fx.heavyDropVel = 52;
+      fx.heavyTiltRad = 0;
+    } else if (fx.kind === "spin-dizzy") {
+      fx.spinAngleRad = 0;
+      fx.spinSpeed = 1.0;
     }
   }
 
@@ -452,19 +608,15 @@ export function advanceWordEffect(
       break;
     }
     case "fade-ghost": {
-      const e = easeOutCubic(t / 0.55);
-      fx.wordAlpha = 1.0 - e * 0.74; // settles at 0.26
+      const e = easeOutCubic(t / 0.60);
+      fx.wordAlpha = 1.0 - e * 0.72; // settles at 0.28
+      fx.blurPx = e * 2.2;
       break;
     }
     case "echo": {
-      const dur = 0.75;
-      if (t < dur) {
-        const u = t / dur;
-        fx.echoOffsetPx = easeOutCubic(u) * 12;
-        fx.echoAlpha = (1 - u) * 0.24;
-      } else {
-        fx.echoAlpha = 0;
-      }
+      const e = easeOutCubic(t / 0.45);
+      fx.echoOffsetPx = e * 11;
+      fx.echoAlpha = 0.22 * e;
       break;
     }
     case "snap-split": {
@@ -551,6 +703,65 @@ export function advanceWordEffect(
       }
       break;
     }
+    case "heavy": {
+      const [y, vy] = stepSpring(fx.heavyDropPx, fx.heavyDropVel, 6.2, 13.5, 0.58, dt);
+      fx.heavyDropPx = y;
+      fx.heavyDropVel = vy;
+      fx.heavyTiltRad = easeOutCubic(t / 0.40) * 0.024; // ~1.4 deg settle
+      break;
+    }
+    case "electric": {
+      if (t < 0.125) {
+        const decay = 1 - t / 0.125;
+        fx.electricJitterX = Math.sin(t * 165) * 2.4 * decay;
+        fx.electricJitterY = Math.cos(t * 210) * 1.2 * decay;
+      } else {
+        fx.electricJitterX = 0;
+        fx.electricJitterY = 0;
+      }
+      if (fx.sparkTicks.length > 0) {
+        const alive: SparkTick[] = [];
+        for (const s of fx.sparkTicks) {
+          s.age += dt;
+          if (s.age < s.life) alive.push(s);
+        }
+        fx.sparkTicks = alive;
+      }
+      break;
+    }
+    case "wet-drip": {
+      for (const r of fx.inkRunners) {
+        r.age += dt;
+      }
+      break;
+    }
+    case "float-drift": {
+      const e = easeOutCubic(t / 0.48);
+      fx.floatLiftPx = -5.5 * e + Math.sin(t * 2.6) * 2.5 * e;
+      fx.floatSpacingPx = 2.6 * e;
+      break;
+    }
+    case "spin-dizzy": {
+      const dur = 0.68;
+      if (t >= dur) {
+        fx.spinAngleRad = 0;
+        fx.spinSpeed = 0;
+      } else {
+        const u = t / dur;
+        const norm = 1 - Math.pow(2, -10);
+        const eased = (1 - Math.pow(2, -10 * u)) / norm;
+        const totalRad = Math.PI * 4; // 2 full spins settling crisp at 0 deg
+        fx.spinAngleRad = totalRad * eased;
+        fx.spinSpeed = Math.max(0, 1 - eased);
+      }
+      break;
+    }
+    case "sharp-cut": {
+      const e = easeOutCubic(t / 0.18);
+      fx.cutShiftPx = 2.8 * e;
+      fx.cutFlashAlpha = t < 0.25 ? 0.55 - (t / 0.25) * 0.37 : 0.18;
+      break;
+    }
   }
 }
 
@@ -566,9 +777,59 @@ export function drawWordEffectCrumbs(
   const hasCrumbs = fx.crumbs.length > 0;
   const hasSmoke = fx.smokeWisps.length > 0;
   const hasFlecks = fx.iceFlecks.length > 0;
-  if (!hasCrumbs && !hasSmoke && !hasFlecks) return;
+  const hasSparks = fx.sparkTicks.length > 0;
+  const hasRunners = fx.inkRunners.length > 0;
+  if (!hasCrumbs && !hasSmoke && !hasFlecks && !hasSparks && !hasRunners) return;
 
   const useDark = isDarkHex(fgHex);
+
+  // Crisp editorial pen-scratch spark ticks (electric effect)
+  if (hasSparks) {
+    ctx.save();
+    ctx.strokeStyle = fgHex;
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = "round";
+    for (const s of fx.sparkTicks) {
+      const u = Math.max(0, Math.min(1, s.age / s.life));
+      const alpha = (1 - u) * 0.9;
+      if (alpha <= 0.02) continue;
+      const dist = u * 7;
+      const x1 = s.x + Math.cos(s.angle) * dist;
+      const y1 = s.y + Math.sin(s.angle) * dist;
+      const x2 = x1 + Math.cos(s.angle) * s.len * (1 - u * 0.45);
+      const y2 = y1 + Math.sin(s.angle) * s.len * (1 - u * 0.45);
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Vertical fountain-pen ink-bleed runners (wet-drip effect)
+  if (hasRunners) {
+    ctx.save();
+    ctx.fillStyle = fgHex;
+    ctx.strokeStyle = fgHex;
+    ctx.lineCap = "round";
+    for (const r of fx.inkRunners) {
+      if (r.age < 0) continue;
+      const u = Math.max(0, Math.min(1, r.age / r.dur));
+      const len = r.maxLen * easeOutCubic(u);
+      if (len < 1.5) continue;
+      ctx.globalAlpha = 0.62 * Math.min(1, u * 2.2);
+      ctx.lineWidth = r.width;
+      ctx.beginPath();
+      ctx.moveTo(r.x, r.topY);
+      ctx.lineTo(r.x, r.topY + len);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(r.x, r.topY + len, r.width * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 
   // Subtle rising smoke wisps (heat effect)
   if (hasSmoke) {

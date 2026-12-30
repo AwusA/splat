@@ -1273,19 +1273,112 @@ export function createKineticStage(
         return;
       }
 
-      // Position-aware double-exposure echo peel
+      // Position-aware double-exposure echo peel (2 misregistered zine screenprint copies)
       if (fx.kind === "echo" && fx.echoAlpha > 0.005) {
-        let ex = 0;
-        let ey = 0;
-        if (fx.echoDir === "left") ex = -fx.echoOffsetPx;
-        else if (fx.echoDir === "right") ex = fx.echoOffsetPx;
-        else if (fx.echoDir === "up") ey = -fx.echoOffsetPx;
-        else ey = fx.echoOffsetPx;
+        let ux = 0;
+        let uy = 0;
+        if (fx.echoDir === "left") ux = -1;
+        else if (fx.echoDir === "right") ux = 1;
+        else if (fx.echoDir === "up") uy = -1;
+        else uy = 1;
+
         c.save();
         c.globalAlpha *= fx.echoAlpha;
         c.fillStyle = wordStyle;
-        c.fillText(wm.text, baseDrawX + ex, drawY + ey);
+        c.fillText(wm.text, baseDrawX + ux * fx.echoOffsetPx, drawY + uy * fx.echoOffsetPx);
         c.restore();
+
+        c.save();
+        c.globalAlpha *= fx.echoAlpha * 0.5;
+        c.fillStyle = wordStyle;
+        c.fillText(
+          wm.text,
+          baseDrawX + ux * fx.echoOffsetPx * 1.85,
+          drawY + uy * fx.echoOffsetPx * 1.85
+        );
+        c.restore();
+      }
+
+      // Spin / Dizzy: fast multi-rotation expo-out spin with rotational motion-blur ghosts
+      if (fx.kind === "spin-dizzy") {
+        const cx = baseDrawX + wm.width * 0.5;
+        if (fx.spinSpeed > 0.02) {
+          const ghosts = 4;
+          for (let g = ghosts; g >= 1; g--) {
+            const lagAngle = fx.spinAngleRad - g * 0.14 * fx.spinSpeed;
+            c.save();
+            c.globalAlpha *= (0.28 / g) * fx.spinSpeed;
+            c.translate(cx, drawY);
+            c.rotate(lagAngle);
+            c.translate(-cx, -drawY);
+            c.fillStyle = wordStyle;
+            c.fillText(wm.text, baseDrawX, drawY);
+            c.restore();
+          }
+        }
+        c.save();
+        if (fx.spinSpeed > 0.15 && "filter" in c) {
+          c.filter = `blur(${(fx.spinSpeed * 1.6).toFixed(2)}px)`;
+        }
+        c.translate(cx, drawY);
+        c.rotate(fx.spinAngleRad);
+        c.translate(-cx, -drawY);
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      // Sharp / Cut: clean diagonal clip seam shifting upper half right & lower half left
+      if (fx.kind === "sharp-cut") {
+        const cx = baseDrawX + wm.width * 0.5;
+        const padX = Math.max(24, wm.width * 0.65);
+        const padY = layout.fontSize * 0.85;
+        const dy = Math.round(wm.width * 0.13);
+        const x1 = cx - padX;
+        const y1 = drawY + dy;
+        const x2 = cx + padX;
+        const y2 = drawY - dy;
+
+        // Upper half shifted right
+        c.save();
+        c.translate(fx.cutShiftPx, 0);
+        c.beginPath();
+        c.moveTo(x1 - 8, drawY - padY);
+        c.lineTo(x2 + 8, drawY - padY);
+        c.lineTo(x2 + 8, y2);
+        c.lineTo(x1 - 8, y1);
+        c.closePath();
+        c.clip();
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+
+        // Lower half shifted left
+        c.save();
+        c.translate(-fx.cutShiftPx, 0);
+        c.beginPath();
+        c.moveTo(x1 - 8, y1);
+        c.lineTo(x2 + 8, y2);
+        c.lineTo(x2 + 8, drawY + padY);
+        c.lineTo(x1 - 8, drawY + padY);
+        c.closePath();
+        c.clip();
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+
+        // Crisp hairline cut seam
+        c.save();
+        c.globalAlpha *= fx.cutFlashAlpha;
+        c.strokeStyle = fgHex;
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(cx - wm.width * 0.52, drawY + dy * 0.72);
+        c.lineTo(cx + wm.width * 0.52, drawY - dy * 0.72);
+        c.stroke();
+        c.restore();
+        return;
       }
 
       // Snap-split with opposing tilt & seam gap
@@ -1317,12 +1410,13 @@ export function createKineticStage(
         return;
       }
 
-      // Springy per-character letter-spacing breathe (clamped to neighbors & viewport)
+      // Springy per-character letter-spacing breathe (or float-drift widened spacing)
       if (
-        (fx.kind === "spacing-expand" || fx.kind === "spacing-tighten") &&
-        Math.abs(fx.spacingOffsetPx) > 0.04 &&
+        (fx.kind === "spacing-expand" || fx.kind === "spacing-tighten" || fx.kind === "float-drift") &&
+        Math.abs(fx.kind === "float-drift" ? fx.floatSpacingPx : fx.spacingOffsetPx) > 0.04 &&
         wm.text.length > 1
       ) {
+        const rawTrack = fx.kind === "float-drift" ? fx.floatSpacingPx : fx.spacingOffsetPx;
         const chars = Array.from(wm.text);
         const charCount = chars.length;
         let maxExpand = 5;
@@ -1336,20 +1430,48 @@ export function createKineticStage(
           : Math.max(0, width - (baseDrawX + wm.width) - 18);
         const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
         maxExpand = Math.min(5, (safeHalfExtra * 2) / Math.max(1, charCount - 1));
-        const track = Math.max(-2.6, Math.min(maxExpand, fx.spacingOffsetPx));
+        const track = Math.max(-2.6, Math.min(maxExpand, rawTrack));
         const extraTotal = track * (charCount - 1);
+        const floatY = fx.kind === "float-drift" ? fx.floatLiftPx : 0;
         let cx = baseDrawX - extraTotal * 0.5;
         c.fillStyle = wordStyle;
         for (let ci = 0; ci < charCount; ci++) {
           const ch = chars[ci];
-          c.fillText(ch, cx, drawY);
+          c.fillText(ch, cx, drawY + floatY);
           cx += c.measureText(ch).width + track;
         }
         return;
       }
 
       c.save();
-      if ((fx.kind === "fade-ghost" || fx.kind === "soft-whisper") && fx.wordAlpha < 0.999) {
+      if (fx.kind === "fade-ghost") {
+        // Faint horizontal motion-blur / ink-bleed smear
+        const baseA = c.globalAlpha;
+        c.fillStyle = wordStyle;
+        c.globalAlpha = baseA * 0.14 * fx.wordAlpha;
+        c.fillText(wm.text, baseDrawX - 3, drawY);
+        c.fillText(wm.text, baseDrawX + 3, drawY);
+        c.globalAlpha = baseA * Math.max(0.18, fx.wordAlpha);
+        if (fx.blurPx > 0.08 && "filter" in c) {
+          c.filter = `blur(${fx.blurPx.toFixed(2)}px)`;
+        }
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (fx.kind === "heavy") {
+        const cx = baseDrawX + wm.width * 0.5;
+        c.translate(cx, drawY + fx.heavyDropPx);
+        c.rotate(fx.heavyTiltRad);
+        c.translate(-cx, -drawY);
+      }
+      if (fx.kind === "electric") {
+        c.translate(fx.electricJitterX, fx.electricJitterY);
+      }
+      if (fx.kind === "float-drift") {
+        c.translate(0, fx.floatLiftPx);
+      }
+      if (fx.kind === "soft-whisper" && fx.wordAlpha < 0.999) {
         c.globalAlpha *= Math.max(0.15, fx.wordAlpha);
       }
       if (fx.kind === "heartbeat" && Math.abs(fx.heartScale - 1) > 0.001) {
@@ -2250,7 +2372,9 @@ export function createKineticStage(
         if (
           s.wordFx.kind === "snap-split" ||
           s.wordFx.kind === "heat" ||
-          s.wordFx.kind === "freeze"
+          s.wordFx.kind === "freeze" ||
+          s.wordFx.kind === "electric" ||
+          s.wordFx.kind === "wet-drip"
         ) {
           const row = s.layout.rows[s.wordFx.rowIdx];
           const wm = row?.words[s.wordFx.wordIdx];
@@ -2429,11 +2553,9 @@ export function createKineticStage(
             : null;
 
           // Pick at most one focal zoom word per line (8s cooldown):
-          // Honor one-effect-per-line budget: skip zoom when line has heat/freeze effect.
-          const hasTempFx =
-            activeScene.wordFx?.kind === "heat" || activeScene.wordFx?.kind === "freeze";
+          // Honor one-effect-per-line budget: skip zoom when line has any word effect.
           focalTarget = null;
-          if (zoomEnabled && !hasTempFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+          if (zoomEnabled && !activeScene.wordFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
             const centerX = width * 0.5;
             const totalChars = activeScene.layout.totalChars;
             const lineH = activeScene.layout.lineHeightPx;

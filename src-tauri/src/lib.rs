@@ -8,10 +8,12 @@ mod overlay_luma;
 mod palette;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 
 use aligner_bridge::{spawn_aligner_worker, AlignerSharedState};
@@ -86,45 +88,72 @@ fn flush_dirty_cache(lyrics: &Arc<Mutex<LyricState>>) {
 
 const OVERLAY_WIDTH_LOGICAL: f64 = 800.0;
 const OVERLAY_HEIGHT_LOGICAL: f64 = 280.0;
+const OVERLAY_MIN_W: f64 = 360.0;
+const OVERLAY_MAX_W: f64 = 1920.0;
+const OVERLAY_MIN_H: f64 = 140.0;
+const OVERLAY_MAX_H: f64 = 720.0;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
-struct SavedOverlayPos {
+struct SavedOverlayBounds {
     x: i32,
     y: i32,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+struct OverlayStatePayload {
+    enabled: bool,
+    locked: bool,
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+struct OverlayPrefsPayload {
+    scale: f32,
+    ink_opacity: f32,
+}
+
+fn clamp_overlay_size(w: f64, h: f64) -> (f64, f64) {
+    (
+        w.clamp(OVERLAY_MIN_W, OVERLAY_MAX_W),
+        h.clamp(OVERLAY_MIN_H, OVERLAY_MAX_H),
+    )
 }
 
 fn overlay_config_path() -> PathBuf {
     config_file_path().with_file_name("overlay.json")
 }
 
-fn load_overlay_pos() -> Option<(i32, i32)> {
+fn load_overlay_bounds() -> Option<SavedOverlayBounds> {
     let raw = std::fs::read_to_string(overlay_config_path()).ok()?;
-    let parsed: SavedOverlayPos = serde_json::from_str(&raw).ok()?;
-    Some((parsed.x, parsed.y))
+    serde_json::from_str::<SavedOverlayBounds>(&raw).ok()
 }
 
-fn save_overlay_pos(pos: (i32, i32)) {
+fn save_overlay_bounds(bounds: SavedOverlayBounds) {
     let path = overlay_config_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let payload = SavedOverlayPos { x: pos.0, y: pos.1 };
-    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+    if let Ok(json) = serde_json::to_string_pretty(&bounds) {
         if let Err(e) = std::fs::write(&path, json) {
-            eprintln!("[overlay] failed to save overlay position: {e}");
+            eprintln!("[overlay] failed to save overlay bounds: {e}");
         }
     }
 }
 
-fn flush_overlay_pos(overlay_pos: &Arc<Mutex<Option<(i32, i32)>>>) {
-    if let Ok(guard) = overlay_pos.lock() {
-        if let Some(pos) = *guard {
-            save_overlay_pos(pos);
+fn flush_overlay_bounds(overlay_bounds: &Arc<Mutex<Option<SavedOverlayBounds>>>) {
+    if let Ok(guard) = overlay_bounds.lock() {
+        if let Some(bounds) = *guard {
+            save_overlay_bounds(bounds);
         }
     }
 }
 
-fn is_pos_visible_on_any_monitor(x: i32, y: i32, app: &tauri::AppHandle) -> bool {
+fn is_pos_visible_on_any_monitor(x: i32, y: i32, width: f64, height: f64, app: &tauri::AppHandle) -> bool {
     let Ok(monitors) = app.available_monitors() else {
         return false;
     };
@@ -133,8 +162,8 @@ fn is_pos_visible_on_any_monitor(x: i32, y: i32, app: &tauri::AppHandle) -> bool
         let my = m.position().y;
         let mw = m.size().width as i32;
         let mh = m.size().height as i32;
-        let ow = (OVERLAY_WIDTH_LOGICAL * m.scale_factor()) as i32;
-        let oh = (OVERLAY_HEIGHT_LOGICAL * m.scale_factor()) as i32;
+        let ow = (width * m.scale_factor()) as i32;
+        let oh = (height * m.scale_factor()) as i32;
         let overlap_w = (x + ow).min(mx + mw) - x.max(mx);
         let overlap_h = (y + oh).min(my + mh) - y.max(my);
         if overlap_w >= 120 && overlap_h >= 60 {
@@ -149,7 +178,8 @@ struct AppState {
     track: Arc<Mutex<TrackInfo>>,
     lyrics: Arc<Mutex<LyricState>>,
     theme: Arc<Mutex<ThemeProfile>>,
-    overlay_pos: Arc<Mutex<Option<(i32, i32)>>>,
+    overlay_bounds: Arc<Mutex<Option<SavedOverlayBounds>>>,
+    overlay_locked: Arc<AtomicBool>,
     _bands: Arc<Mutex<AudioBands>>,
     _rms_bits: Arc<AtomicU32>,
     _ring: Arc<Mutex<AudioRingBuffer>>,
@@ -220,43 +250,67 @@ fn get_theme_profile(state: State<'_, AppState>) -> ThemeProfile {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-async fn set_overlay_enabled(
+fn apply_overlay_enabled(
+    app: &tauri::AppHandle,
+    overlay_bounds: &Arc<Mutex<Option<SavedOverlayBounds>>>,
+    overlay_locked: &Arc<AtomicBool>,
     enabled: bool,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    eprintln!("[overlay] set_overlay_enabled({enabled}) called");
+    eprintln!("[overlay] apply_overlay_enabled({enabled}) called");
     if !enabled {
-        flush_overlay_pos(&state.overlay_pos);
+        flush_overlay_bounds(overlay_bounds);
+        overlay_locked.store(true, Ordering::Release);
         if let Some(win) = app.get_webview_window("overlay") {
             win.close()
                 .map_err(|e| format!("failed to close overlay window: {e}"))?;
             eprintln!("[overlay] closed overlay window");
         }
         let _ = app.emit("overlay-move-mode", false);
+        let _ = app.emit(
+            "overlay-state-changed",
+            OverlayStatePayload {
+                enabled: false,
+                locked: true,
+            },
+        );
         return Ok(false);
     }
 
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.show();
         let _ = win.set_ignore_cursor_events(true);
+        let _ = win.set_resizable(false);
+        overlay_locked.store(true, Ordering::Release);
         overlay_luma::exclude_window_from_capture(&win);
         let _ = app.emit("overlay-move-mode", false);
+        let _ = app.emit(
+            "overlay-state-changed",
+            OverlayStatePayload {
+                enabled: true,
+                locked: true,
+            },
+        );
         eprintln!("[overlay] showed existing overlay window");
         return Ok(true);
     }
 
-    let saved_pos = state.overlay_pos.lock().ok().and_then(|g| *g);
-    let restore_pos = saved_pos.filter(|&(x, y)| is_pos_visible_on_any_monitor(x, y, &app));
+    let saved = overlay_bounds.lock().ok().and_then(|g| *g);
+    let (init_w, init_h) = match saved.and_then(|b| b.width.zip(b.height)) {
+        Some((w, h)) => clamp_overlay_size(w, h),
+        None => (OVERLAY_WIDTH_LOGICAL, OVERLAY_HEIGHT_LOGICAL),
+    };
+    let restore_pos = saved
+        .map(|b| (b.x, b.y))
+        .filter(|&(x, y)| is_pos_visible_on_any_monitor(x, y, init_w, init_h, app));
 
     let mut builder = tauri::WebviewWindowBuilder::new(
-        &app,
+        app,
         "overlay",
         tauri::WebviewUrl::App("index.html?window=overlay".into()),
     )
-    .title("Lyrics Overlay")
-    .inner_size(OVERLAY_WIDTH_LOGICAL, OVERLAY_HEIGHT_LOGICAL)
+    .title("Splat Overlay")
+    .inner_size(init_w, init_h)
+    .min_inner_size(OVERLAY_MIN_W, OVERLAY_MIN_H)
     .transparent(true)
     .decorations(false)
     .always_on_top(true)
@@ -270,9 +324,8 @@ async fn set_overlay_enabled(
             let scale = monitor.scale_factor();
             let mon_w = monitor.size().width as f64 / scale;
             let mon_h = monitor.size().height as f64 / scale;
-            let pos_x = monitor.position().x as f64 / scale + (mon_w - OVERLAY_WIDTH_LOGICAL) * 0.5;
-            let pos_y = monitor.position().y as f64 / scale
-                + (mon_h - OVERLAY_HEIGHT_LOGICAL - 72.0).max(40.0);
+            let pos_x = monitor.position().x as f64 / scale + (mon_w - init_w) * 0.5;
+            let pos_y = monitor.position().y as f64 / scale + (mon_h - init_h - 72.0).max(40.0);
             builder = builder.position(pos_x, pos_y);
         }
     }
@@ -283,16 +336,96 @@ async fn set_overlay_enabled(
     })?;
     if let Some((x, y)) = restore_pos {
         let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-        eprintln!("[overlay] restored position ({x}, {y})");
+        eprintln!("[overlay] restored position ({x}, {y}) size ({init_w}, {init_h})");
     }
     win.set_ignore_cursor_events(true).map_err(|e| {
         eprintln!("[overlay] failed to enable click-through: {e}");
         format!("failed to enable click-through on overlay window: {e}")
     })?;
+    overlay_locked.store(true, Ordering::Release);
     overlay_luma::exclude_window_from_capture(&win);
     let _ = app.emit("overlay-move-mode", false);
+    let _ = app.emit(
+        "overlay-state-changed",
+        OverlayStatePayload {
+            enabled: true,
+            locked: true,
+        },
+    );
     eprintln!("[overlay] created transparent click-through overlay window");
     Ok(true)
+}
+
+fn apply_overlay_locked(
+    app: &tauri::AppHandle,
+    overlay_bounds: &Arc<Mutex<Option<SavedOverlayBounds>>>,
+    overlay_locked: &Arc<AtomicBool>,
+    locked: bool,
+) -> Result<bool, String> {
+    let Some(win) = app.get_webview_window("overlay") else {
+        overlay_locked.store(true, Ordering::Release);
+        let _ = app.emit("overlay-move-mode", false);
+        let _ = app.emit(
+            "overlay-state-changed",
+            OverlayStatePayload {
+                enabled: false,
+                locked: true,
+            },
+        );
+        return Ok(true);
+    };
+    win.set_ignore_cursor_events(locked)
+        .map_err(|e| format!("failed to update overlay lock state: {e}"))?;
+    let _ = win.set_resizable(!locked);
+    overlay_locked.store(locked, Ordering::Release);
+
+    if locked {
+        let mut next = overlay_bounds.lock().ok().and_then(|g| *g).unwrap_or(
+            SavedOverlayBounds {
+                x: 0,
+                y: 0,
+                width: Some(OVERLAY_WIDTH_LOGICAL),
+                height: Some(OVERLAY_HEIGHT_LOGICAL),
+            },
+        );
+        if let Ok(pos) = win.outer_position() {
+            next.x = pos.x;
+            next.y = pos.y;
+        }
+        if let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) {
+            let (cw, ch) = clamp_overlay_size(
+                size.width as f64 / scale.max(0.5),
+                size.height as f64 / scale.max(0.5),
+            );
+            next.width = Some(cw);
+            next.height = Some(ch);
+        }
+        if let Ok(mut guard) = overlay_bounds.lock() {
+            *guard = Some(next);
+        }
+        save_overlay_bounds(next);
+    } else {
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("overlay-move-mode", !locked);
+    let _ = app.emit(
+        "overlay-state-changed",
+        OverlayStatePayload {
+            enabled: true,
+            locked,
+        },
+    );
+    eprintln!("[overlay] locked={locked}");
+    Ok(locked)
+}
+
+#[tauri::command]
+async fn set_overlay_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    apply_overlay_enabled(&app, &state.overlay_bounds, &state.overlay_locked, enabled)
 }
 
 #[tauri::command]
@@ -301,25 +434,7 @@ async fn set_overlay_locked(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let Some(win) = app.get_webview_window("overlay") else {
-        let _ = app.emit("overlay-move-mode", false);
-        return Ok(true);
-    };
-    win.set_ignore_cursor_events(locked)
-        .map_err(|e| format!("failed to update overlay lock state: {e}"))?;
-    if locked {
-        if let Ok(pos) = win.outer_position() {
-            if let Ok(mut guard) = state.overlay_pos.lock() {
-                *guard = Some((pos.x, pos.y));
-            }
-            save_overlay_pos((pos.x, pos.y));
-        }
-    } else {
-        let _ = win.set_focus();
-    }
-    let _ = app.emit("overlay-move-mode", !locked);
-    eprintln!("[overlay] locked={locked}");
-    Ok(locked)
+    apply_overlay_locked(&app, &state.overlay_bounds, &state.overlay_locked, locked)
 }
 
 #[tauri::command]
@@ -333,11 +448,32 @@ async fn set_overlay_position(
         win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }))
             .map_err(|e| format!("failed to set overlay position: {e}"))?;
     }
-    if let Ok(mut guard) = state.overlay_pos.lock() {
-        *guard = Some((x, y));
+    let mut updated = None;
+    if let Ok(mut guard) = state.overlay_bounds.lock() {
+        let mut b = guard.unwrap_or(SavedOverlayBounds {
+            x,
+            y,
+            width: Some(OVERLAY_WIDTH_LOGICAL),
+            height: Some(OVERLAY_HEIGHT_LOGICAL),
+        });
+        b.x = x;
+        b.y = y;
+        *guard = Some(b);
+        updated = Some(b);
     }
-    save_overlay_pos((x, y));
+    if let Some(b) = updated {
+        save_overlay_bounds(b);
+    }
     Ok(())
+}
+
+#[tauri::command]
+fn set_overlay_prefs(scale: f32, ink_opacity: f32, app: tauri::AppHandle) {
+    let payload = OverlayPrefsPayload {
+        scale: scale.clamp(0.7, 1.4),
+        ink_opacity: ink_opacity.clamp(0.0, 1.0),
+    };
+    let _ = app.emit("overlay-prefs", payload);
 }
 
 #[tauri::command]
@@ -361,8 +497,14 @@ async fn snap_overlay(
     let mw = monitor.size().width as i32;
     let mh = monitor.size().height as i32;
     let scale = monitor.scale_factor();
-    let ow = (OVERLAY_WIDTH_LOGICAL * scale) as i32;
-    let oh = (OVERLAY_HEIGHT_LOGICAL * scale) as i32;
+    let (ow, oh) = if let Ok(sz) = win.outer_size() {
+        (sz.width as i32, sz.height as i32)
+    } else {
+        (
+            (OVERLAY_WIDTH_LOGICAL * scale) as i32,
+            (OVERLAY_HEIGHT_LOGICAL * scale) as i32,
+        )
+    };
     let pad = (48.0 * scale) as i32;
 
     let target_x = mx + (mw - ow) / 2;
@@ -377,10 +519,22 @@ async fn snap_overlay(
         y: target_y,
     }))
     .map_err(|e| format!("failed to snap overlay: {e}"))?;
-    if let Ok(mut guard) = state.overlay_pos.lock() {
-        *guard = Some((target_x, target_y));
+    let mut updated = None;
+    if let Ok(mut guard) = state.overlay_bounds.lock() {
+        let mut b = guard.unwrap_or(SavedOverlayBounds {
+            x: target_x,
+            y: target_y,
+            width: Some(ow as f64 / scale.max(0.5)),
+            height: Some(oh as f64 / scale.max(0.5)),
+        });
+        b.x = target_x;
+        b.y = target_y;
+        *guard = Some(b);
+        updated = Some(b);
     }
-    save_overlay_pos((target_x, target_y));
+    if let Some(b) = updated {
+        save_overlay_bounds(b);
+    }
     Ok(())
 }
 
@@ -421,6 +575,63 @@ fn reload_sample_lrc(state: State<'_, AppState>) -> Result<String, String> {
     Ok(format!("loaded {line_count} lines from {}", path.display()))
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_global_hotkey_listener(
+    app: tauri::AppHandle,
+    overlay_bounds: Arc<Mutex<Option<SavedOverlayBounds>>>,
+    overlay_locked: Arc<AtomicBool>,
+) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+    const HOTKEY_ID_TOGGLE_DRAG: i32 = 1;
+    const VK_M: u32 = 0x4D;
+
+    let _ = std::thread::Builder::new()
+        .name("global-hotkey".to_string())
+        .spawn(move || unsafe {
+            let res = RegisterHotKey(
+                HWND(std::ptr::null_mut()),
+                HOTKEY_ID_TOGGLE_DRAG,
+                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                VK_M,
+            );
+            if let Err(e) = res {
+                eprintln!("[hotkey] Ctrl+Shift+M registration failed: {e}");
+                return;
+            }
+            eprintln!("[hotkey] registered global Ctrl+Shift+M for overlay drag toggle");
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() {
+                if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID_TOGGLE_DRAG {
+                    if app.get_webview_window("overlay").is_some() {
+                        let next_locked = !overlay_locked.load(Ordering::Acquire);
+                        let app_c = app.clone();
+                        let bounds_c = Arc::clone(&overlay_bounds);
+                        let locked_c = Arc::clone(&overlay_locked);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = apply_overlay_locked(&app_c, &bounds_c, &locked_c, next_locked);
+                        });
+                    }
+                }
+            }
+
+            let _ = UnregisterHotKey(HWND(std::ptr::null_mut()), HOTKEY_ID_TOGGLE_DRAG);
+        });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_global_hotkey_listener(
+    _app: tauri::AppHandle,
+    _overlay_bounds: Arc<Mutex<Option<SavedOverlayBounds>>>,
+    _overlay_locked: Arc<AtomicBool>,
+) {
+}
+
 pub fn run() {
     let clock = Arc::new(Mutex::new(InterpolatedClock::new(Instant::now())));
     let track = Arc::new(Mutex::new(TrackInfo::default()));
@@ -431,7 +642,8 @@ pub fn run() {
         ..Default::default()
     }));
     let theme = Arc::new(Mutex::new(ThemeProfile::default()));
-    let overlay_pos = Arc::new(Mutex::new(load_overlay_pos()));
+    let overlay_bounds = Arc::new(Mutex::new(load_overlay_bounds()));
+    let overlay_locked = Arc::new(AtomicBool::new(true));
     let bands = Arc::new(Mutex::new(AudioBands::default()));
     let rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
     let ring = Arc::new(Mutex::new(AudioRingBuffer::new(RING_BUFFER_CAPACITY)));
@@ -445,7 +657,8 @@ pub fn run() {
         track: Arc::clone(&track),
         lyrics: Arc::clone(&lyrics),
         theme: Arc::clone(&theme),
-        overlay_pos: Arc::clone(&overlay_pos),
+        overlay_bounds: Arc::clone(&overlay_bounds),
+        overlay_locked: Arc::clone(&overlay_locked),
         _bands: Arc::clone(&bands),
         _rms_bits: Arc::clone(&rms_bits),
         _ring: Arc::clone(&ring),
@@ -453,8 +666,10 @@ pub fn run() {
     };
 
     let lyrics_for_exit = Arc::clone(&lyrics);
-    let overlay_pos_for_events = Arc::clone(&overlay_pos);
-    let overlay_pos_for_exit = Arc::clone(&overlay_pos);
+    let overlay_bounds_for_events = Arc::clone(&overlay_bounds);
+    let overlay_bounds_for_setup = Arc::clone(&overlay_bounds);
+    let overlay_locked_for_setup = Arc::clone(&overlay_locked);
+    let overlay_bounds_for_exit = Arc::clone(&overlay_bounds);
     let aligner_handle = spawn_aligner_worker(
         aligner_shared.clone(),
         Arc::clone(&clock),
@@ -471,7 +686,7 @@ pub fn run() {
                     event,
                     tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
                 ) {
-                    flush_overlay_pos(&overlay_pos_for_events);
+                    flush_overlay_bounds(&overlay_bounds_for_events);
                     if let Some(overlay) = window.app_handle().get_webview_window("overlay") {
                         let _ = overlay.close();
                     }
@@ -479,12 +694,31 @@ pub fn run() {
             } else if window.label() == "overlay" {
                 match event {
                     tauri::WindowEvent::Moved(pos) => {
-                        if let Ok(mut guard) = overlay_pos_for_events.lock() {
-                            *guard = Some((pos.x, pos.y));
+                        if let Ok(mut guard) = overlay_bounds_for_events.lock() {
+                            let mut b = guard.unwrap_or(SavedOverlayBounds {
+                                x: pos.x,
+                                y: pos.y,
+                                width: Some(OVERLAY_WIDTH_LOGICAL),
+                                height: Some(OVERLAY_HEIGHT_LOGICAL),
+                            });
+                            b.x = pos.x;
+                            b.y = pos.y;
+                            *guard = Some(b);
+                        }
+                    }
+                    tauri::WindowEvent::Resized(size) => {
+                        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                        let (cw, ch) =
+                            clamp_overlay_size(size.width as f64 / scale, size.height as f64 / scale);
+                        if let Ok(mut guard) = overlay_bounds_for_events.lock() {
+                            if let Some(ref mut b) = *guard {
+                                b.width = Some(cw);
+                                b.height = Some(ch);
+                            }
                         }
                     }
                     tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                        flush_overlay_pos(&overlay_pos_for_events);
+                        flush_overlay_bounds(&overlay_bounds_for_events);
                     }
                     _ => {}
                 }
@@ -497,10 +731,91 @@ pub fn run() {
             set_overlay_enabled,
             set_overlay_locked,
             set_overlay_position,
+            set_overlay_prefs,
             snap_overlay,
             reload_sample_lrc
         ])
         .setup(move |app| {
+            // System tray icon & menu
+            let show_item = MenuItemBuilder::with_id("tray_show", "Show / Hide Splat").build(app)?;
+            let overlay_item = MenuItemBuilder::with_id("tray_overlay", "Toggle Overlay").build(app)?;
+            let drag_item =
+                MenuItemBuilder::with_id("tray_drag", "Toggle Overlay Drag (Ctrl+Shift+M)").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit Splat").build(app)?;
+            let tray_menu = MenuBuilder::new(app)
+                .items(&[&show_item, &overlay_item, &drag_item, &quit_item])
+                .build()?;
+
+            let bounds_for_tray = Arc::clone(&overlay_bounds_for_setup);
+            let locked_for_tray = Arc::clone(&overlay_locked_for_setup);
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Splat")
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(win) = tray.app_handle().get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                })
+                .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+                    "tray_show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let is_vis = win.is_visible().unwrap_or(true);
+                            if is_vis {
+                                let _ = win.hide();
+                            } else {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    }
+                    "tray_overlay" => {
+                        let currently_open = app_handle.get_webview_window("overlay").is_some();
+                        let app_c = app_handle.clone();
+                        let b_c = Arc::clone(&bounds_for_tray);
+                        let l_c = Arc::clone(&locked_for_tray);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = apply_overlay_enabled(&app_c, &b_c, &l_c, !currently_open);
+                        });
+                    }
+                    "tray_drag" => {
+                        if app_handle.get_webview_window("overlay").is_some() {
+                            let next_locked = !locked_for_tray.load(Ordering::Acquire);
+                            let app_c = app_handle.clone();
+                            let b_c = Arc::clone(&bounds_for_tray);
+                            let l_c = Arc::clone(&locked_for_tray);
+                            tauri::async_runtime::spawn(async move {
+                                let _ = apply_overlay_locked(&app_c, &b_c, &l_c, next_locked);
+                            });
+                        }
+                    }
+                    "tray_quit" => {
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let tray = tray_builder.build(app)?;
+            app.manage(tray);
+
+            // Global hotkey listener (Ctrl+Shift+M -> toggle overlay drag mode)
+            spawn_global_hotkey_listener(
+                app.app_handle().clone(),
+                Arc::clone(&overlay_bounds_for_setup),
+                Arc::clone(&overlay_locked_for_setup),
+            );
+
             // Start WASAPI loopback capture on its dedicated high-priority thread.
             spawn_wasapi_loopback(Arc::clone(&ring), Arc::clone(&rms_bits), Arc::clone(&bands));
 
@@ -759,7 +1074,7 @@ pub fn run() {
 
     app.run(move |_app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            flush_overlay_pos(&overlay_pos_for_exit);
+            flush_overlay_bounds(&overlay_bounds_for_exit);
             flush_dirty_cache(&lyrics_for_exit);
             aligner_handle.shutdown();
         }

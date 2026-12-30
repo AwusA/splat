@@ -376,7 +376,14 @@ impl ParsedLyrics {
         };
 
         let line_dur = (line.end_ms - line.start_ms).max(1) as f32;
-        let line_progress = ((time_ms - line.start_ms) as f32 / line_dur).clamp(0.0, 1.0);
+        let linear_progress = ((time_ms - line.start_ms) as f32 / line_dur).clamp(0.0, 1.0);
+        let line_progress = if matches!(word_source, WordSource::Exact | WordSource::AlignedLive)
+            && !line.words.is_empty()
+        {
+            piecewise_word_line_progress(&line.words, time_ms).unwrap_or(linear_progress)
+        } else {
+            linear_progress
+        };
 
         LyricLookup {
             current_word,
@@ -415,6 +422,47 @@ impl ParsedLyrics {
     }
 }
 
+fn piecewise_word_line_progress(words: &[WordTiming], time_ms: i64) -> Option<f32> {
+    if words.is_empty() {
+        return None;
+    }
+    let first_start = words.first()?.start_ms;
+    let last_end = words.last()?.end_ms;
+    if last_end <= first_start {
+        return None;
+    }
+    if time_ms <= first_start {
+        return Some(0.0);
+    }
+    if time_ms >= last_end {
+        return Some(1.0);
+    }
+
+    let mut total_weight: usize = 0;
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(words.len());
+    for (i, w) in words.iter().enumerate() {
+        let char_w = w.text.chars().count().max(1);
+        let start_c = total_weight;
+        let end_c = start_c + char_w;
+        spans.push((start_c, end_c));
+        total_weight = end_c;
+        if i + 1 < words.len() {
+            total_weight += 1; // space between words
+        }
+    }
+    if total_weight == 0 {
+        return None;
+    }
+
+    let idx = words.iter().rposition(|w| w.start_ms <= time_ms).unwrap_or(0);
+    let w = &words[idx];
+    let (start_c, end_c) = spans[idx];
+    let word_dur = (w.end_ms - w.start_ms).max(1) as f32;
+    let local_p = ((time_ms - w.start_ms) as f32 / word_dur).clamp(0.0, 1.0);
+    let pos_c = start_c as f32 + (end_c - start_c) as f32 * local_p;
+    Some((pos_c / total_weight as f32).clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,7 +490,8 @@ mod tests {
         assert_eq!(mid.current_word, "Lanterns");
         assert_eq!(mid.word_source, WordSource::Exact);
         assert!((mid.word_progress - 0.5).abs() < 1e-4);
-        assert!((mid.line_progress - 0.25).abs() < 1e-4);
+        // Piecewise word-level progress: halfway through "Lanterns" (8 chars) of "Lanterns hum" (12 chars)
+        assert!((mid.line_progress - (4.0 / 12.0)).abs() < 1e-4);
         assert_eq!(mid.next_line, "Bright now");
 
         let gap = parsed.lookup(2200);
@@ -528,5 +577,38 @@ mod tests {
         assert_eq!(reloaded.lines[0].words[1].start_ms, 1580);
         assert_eq!(reloaded.lines[0].words[1].end_ms, 2100);
         assert_eq!(reloaded.lines[1].word_source, WordSource::Estimated);
+    }
+
+    #[test]
+    fn piecewise_line_progress_tracks_uneven_word_timings() {
+        // Word 1 ("Hi", 2 chars) lasts 200ms, Word 2 ("forever", 7 chars) lasts 1800ms
+        let lrc = "[00:00.00] <00:00.00> Hi <00:00.20> forever <00:02.00>\n";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines[0].word_source, WordSource::Exact);
+
+        // At 200ms (start of "forever"): linear would be 0.10, piecewise is 3/10 = 0.30
+        let at_200 = parsed.lookup(200);
+        assert!(
+            (at_200.line_progress - 0.30).abs() < 0.02,
+            "expected ~0.30 at word 2 start, got {}",
+            at_200.line_progress
+        );
+
+        // At 1100ms (halfway through "forever"): piecewise is (3 + 3.5)/10 = 0.65
+        let at_1100 = parsed.lookup(1100);
+        assert!(
+            (at_1100.line_progress - 0.65).abs() < 0.02,
+            "expected ~0.65 mid word 2, got {}",
+            at_1100.line_progress
+        );
+    }
+
+    #[test]
+    fn estimated_lines_keep_linear_line_progress() {
+        let lrc = "[00:00.00] Simple line\n[00:02.00] Next\n";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines[0].word_source, WordSource::Estimated);
+        let mid = parsed.lookup(1000);
+        assert!((mid.line_progress - 0.50).abs() < 0.01);
     }
 }

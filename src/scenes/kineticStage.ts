@@ -290,6 +290,49 @@ export const OVERLAY_STROKE_UNLIT_MULT = 0.30;
 const SPOKEN_SLIDE_MAX_CHARS = 190;
 const SPOKEN_ROW_TARGET_CHARS = 42;
 const SPOKEN_MAX_ROWS = 5;
+
+// Polarity flip cooldown (prevents rapid charcoal <-> cream <-> yellow strobing on slow verses)
+export const POLARITY_MIN_HOLD_SEC = 13.5;
+export const POLARITY_MIN_LINES = 3;
+export const POLARITY_DROP_BYPASS_SEC = 3.5;
+
+// Title card safe framing & metadata split
+export const TITLE_CARD_MAX_WIDTH_RATIO = 0.80;
+export const TITLE_CARD_MIN_FONT_PX = 28;
+
+const TITLE_PARENS_META_RE =
+  /\s*(\((?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?|live|deluxe|radio edit|remix|acoustic|version|bonus|explicit|clean|from|ost|original|mono|stereo|edit|mix|extended|instrumental|single)[^)]*\)|\[(?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?|live|deluxe|radio edit|remix|acoustic|version|bonus|explicit|clean|from|ost|original|mono|stereo|edit|mix|extended|instrumental|single)[^\]]*\])\s*$/i;
+const TITLE_DASH_META_RE =
+  /\s+[-–—]\s+((?:\d{4}\s+)?(?:remaster(?:ed)?|radio edit|live|single version|deluxe|acoustic|remix|original|bonus|clean|explicit|instrumental|extended|mono|stereo).*)$/i;
+
+function splitTitleMetadata(rawTitle: string): { main: string; subtitle: string } {
+  let main = rawTitle.trim();
+  const parts: string[] = [];
+
+  for (let i = 0; i < 3; i++) {
+    const pm = TITLE_PARENS_META_RE.exec(main);
+    if (pm) {
+      const stripped = main.slice(0, pm.index).trim();
+      if (stripped.length > 0) {
+        parts.unshift(pm[1].trim());
+        main = stripped;
+        continue;
+      }
+    }
+    const dm = TITLE_DASH_META_RE.exec(main);
+    if (dm) {
+      const stripped = main.slice(0, dm.index).trim();
+      if (stripped.length > 0) {
+        parts.unshift(dm[1].trim());
+        main = stripped;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return { main: main || rawTitle.trim(), subtitle: parts.join(" · ") };
+}
 const GAP_HOLD_MS = 3_200;
 const GAP_FADE_EXIT_MS = 480;
 const GAP_INTERLUDE_MS = 6_500;
@@ -1551,6 +1594,14 @@ export function createKineticStage(
   };
   let currentGapStage: GapStage = "active";
 
+  // Polarity hold cooldown state (reset on track change)
+  let activeSurfaceBg: string | null = null;
+  let activeSurfaceFg: string | null = null;
+  let lastPolarityFlipSec = -POLARITY_MIN_HOLD_SEC * 2;
+  let linesSincePolarityFlip = 0;
+  let dropBypassArmed = false;
+  let prevDropFlash = 0;
+
   let activeScene: SceneSnapshot | null = null;
   let outgoingScene: SceneSnapshot | null = null;
   let wipeStartSec = -SHUTTER_WIPE_SEC * 2;
@@ -1648,6 +1699,36 @@ export function createKineticStage(
       barInk = bgHex;
     } else if (!theme.isLightBg && presetId !== "high-contrast") {
       bgHex = theme.bg;
+    }
+
+    if (!isOverlay) {
+      if (activeSurfaceBg === null || activeSurfaceFg === null) {
+        activeSurfaceBg = bgHex;
+        activeSurfaceFg = fgHex;
+        lastPolarityFlipSec = nowSec;
+        linesSincePolarityFlip = 0;
+        dropBypassArmed = false;
+      } else {
+        linesSincePolarityFlip += 1;
+        if (bgHex !== activeSurfaceBg) {
+          const elapsed = nowSec - lastPolarityFlipSec;
+          const stdReady =
+            elapsed >= POLARITY_MIN_HOLD_SEC &&
+            linesSincePolarityFlip >= POLARITY_MIN_LINES;
+          const dropReady =
+            dropBypassArmed && elapsed >= POLARITY_DROP_BYPASS_SEC;
+          if (stdReady || dropReady) {
+            activeSurfaceBg = bgHex;
+            activeSurfaceFg = fgHex;
+            lastPolarityFlipSec = nowSec;
+            linesSincePolarityFlip = 0;
+            dropBypassArmed = false;
+          } else {
+            bgHex = activeSurfaceBg;
+            fgHex = activeSurfaceFg;
+          }
+        }
+      }
     }
 
     const driftMatch = detectLineDrift(rawLine);
@@ -2665,7 +2746,10 @@ export function createKineticStage(
     const a = Math.max(0, Math.min(1, cardAlpha));
     if (a <= 0.005) return;
 
-    const title = (frame.trackTitle.trim() || "INSTRUMENTAL").toUpperCase();
+    const rawTitle = frame.trackTitle.trim() || "INSTRUMENTAL";
+    const { main: mainTitleRaw, subtitle: subtitleRaw } = splitTitleMetadata(rawTitle);
+    const title = mainTitleRaw.toUpperCase();
+    const subtitle = subtitleRaw.toUpperCase();
     const artist = frame.artist.trim().toUpperCase();
 
     c.save();
@@ -2674,19 +2758,34 @@ export function createKineticStage(
     // Gentle upward glide as the title card enters / exits
     const slideY = (1 - a) * 26;
 
-    // Oversized, tightly cropped track title spanning full canvas width (~96%)
+    // Scale primary title smoothly inside generous safe horizontal margin (~80% viewport width)
+    const safeMaxW = Math.max(120, width * TITLE_CARD_MAX_WIDTH_RATIO);
     const refSize = 100;
     c.font = `${activeFont.weight} ${refSize}px ${activeFont.fontStack}`;
     setLetterSpacing(c, activeFont.letterSpacing);
     const refW = Math.max(1, c.measureText(title).width);
-    const titleSize = Math.max(48, Math.min(height * 0.62, refSize * ((width * 0.96) / refW)));
+    const titleSize = Math.max(
+      TITLE_CARD_MIN_FONT_PX,
+      Math.min(height * 0.48, refSize * (safeMaxW / refW))
+    );
+
+    let subSize = 0;
+    if (subtitle) {
+      subSize = Math.max(13, Math.min(26, titleSize * 0.24));
+      c.font = `500 ${subSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+      setLetterSpacing(c, "0.06em");
+      const subW = Math.max(1, c.measureText(subtitle).width);
+      if (subW > safeMaxW) {
+        subSize = Math.max(11, subSize * (safeMaxW / subW));
+      }
+    }
 
     c.font = `${activeFont.weight} ${titleSize.toFixed(1)}px ${activeFont.fontStack}`;
     setLetterSpacing(c, activeFont.letterSpacing);
     c.textAlign = "center";
     c.textBaseline = "middle";
 
-    const cy = height * 0.5 + slideY;
+    const cy = height * 0.5 + slideY - (subtitle ? subSize * 0.65 : 0);
     c.fillStyle = hexToRgba(fgHex, 0.92);
     c.fillText(title, width * 0.5, cy);
 
@@ -2707,6 +2806,17 @@ export function createKineticStage(
       c.restore();
     }
 
+    let bottomEdgeY = cy + titleSize * 0.52;
+
+    if (subtitle) {
+      const subY = bottomEdgeY + Math.max(12, subSize * 0.9);
+      c.font = `500 ${subSize.toFixed(1)}px ${DISPLAY_FONT_STACK}`;
+      setLetterSpacing(c, "0.06em");
+      c.fillStyle = hexToRgba(fgHex, 0.66);
+      c.fillText(subtitle, width * 0.5, subY);
+      bottomEdgeY = subY + subSize * 0.6;
+    }
+
     // Crisp inverted artist bar anchored in negative space
     if (artist) {
       const artistInk = isOverlay
@@ -2718,7 +2828,7 @@ export function createKineticStage(
       const aw = c.measureText(artist).width;
       const padX = 16;
       const padY = 8;
-      const ay = cy + titleSize * 0.52 + 28;
+      const ay = bottomEdgeY + 26;
       c.fillStyle = fgHex;
       c.fillRect(width * 0.5 - aw * 0.5 - padX, ay - artistSize * 0.5 - padY, aw + padX * 2, artistSize + padY * 2);
       c.fillStyle = artistInk;
@@ -3046,6 +3156,12 @@ export function createKineticStage(
         motifTracker.reset();
         dropDetector.reset();
         dropFlashIntensity = 0;
+        activeSurfaceBg = null;
+        activeSurfaceFg = null;
+        lastPolarityFlipSec = -POLARITY_MIN_HOLD_SEC * 2;
+        linesSincePolarityFlip = 0;
+        dropBypassArmed = false;
+        prevDropFlash = 0;
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
           layoutDirty = true;
@@ -3104,6 +3220,10 @@ export function createKineticStage(
       }
 
       dropFlashIntensity = dropDetector.update(dt, bands, beatTriggered, frame.isPlaying);
+      if (dropFlashIntensity > 0.35 && prevDropFlash <= 0.35) {
+        dropBypassArmed = true;
+      }
+      prevDropFlash = dropFlashIntensity;
 
       // Unified 5-signal mood update (organic ~1.75s easing inside MoodEngine)
       moodSnapshot = moodEngine.update(

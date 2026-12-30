@@ -14,7 +14,7 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 
 ### Liquid Ink, Staggered Layouts & Paper Cutout Icons
 
-- **WebGL2 liquid ink backdrop:** Domain-warped fBM shader featuring a main blob plus three reactive satellite blobs colored from album artwork, driven by smoothed audio bands and a 5-signal mood engine. Boosts reactivity during instrumental breaks and blooms bolder on repeated chorus lines.
+- **WebGL2 liquid ink backdrop:** Domain-warped fBM shader featuring a main blob (viscous bass press, harmonic swell, and mid-high roughness) plus three satellite blobs each tracking its own audio band (highs/hi-hats, mids/guitars, and bass). Driven by rolling per-band **Auto-Gain Normalization (AGC)** so quiet Windows/app volumes stay expressive, improved monochrome/warm album-art palette extraction, and a 5-signal mood engine—boosting reactivity during instrumental breaks and blooming bolder on repeated chorus lines.
 - **Drop-triggered flashlight backlight:** Detects big beat drops above a rolling energy baseline and fires a restrained, IGN-dithered radial backlight wash behind the lyrics (respecting light/dark polarity and Overlay Mode).
 - **Cardstock paper cutout icons:** Filled-only local Iconify index (`@iconify-json/mdi` + `@iconify-json/game-icons`) textured as tactile cardstock cutouts and animated "on 3s" (8 fps) with playful falling-paper physics.
 
@@ -24,8 +24,8 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 ### Editorial Typography, Transitions & Word Effects
 
 - **Verse transitions:** Choose between **Blob Melt** (WebGL2 liquid ink dissolve), **Fade**, and **Wipe**.
-- **Sweep-synced word effects:** One-per-line gags including heat (ember + smoke wisps), freeze (frost + lock), slow vertical-axis turn, stretch/squeeze, heavy drop, ghost fade, electric micro-jitter, wet ink drip, echo peel, snap-split, sharp cut, paired air-quotes, elastic `?`/`!`, desaturated colour-word tinting, and optional NSFW cardstock sticker redaction.
-- **Print polish:** Per-track **graphite-pencil motif underlines** for the most repeated meaningful word or phrase, 50%-scale dim parenthetical ad-libs, and inverted light/dark cardstock surfaces.
+- **Sweep-synced word effects:** One-per-line gags including heat/burn (slow WebGL2 ember dissolve into textured charcoal cardstock), freeze (frost + lock), slow 180° inverted vertical-axis turn, stretch/squeeze, heavy drop, ghost fade, electric micro-jitter, wet ink drip, echo peel, snap-split, sharp cut, paired air-quotes, elastic `?`/`!`, desaturated colour-word tinting, and optional NSFW cardstock sticker redaction.
+- **Print polish:** Per-track **graphite-pencil motif underlines** for the most repeated meaningful word or phrase, 50%-scale dim parenthetical ad-libs, smooth Oklab palette & polarity cross-fades with a polarity-flip cooldown, and clean intro/gap title cards with split metadata subtitles.
 - **International & font support:** Detects Arabic/Hebrew RTL per line (preserving ligatures with right-to-left sweeps and lazy-loaded **Cairo**), splits extra-long rapid verses cleanly, and ships with **Caprasimo** (SIL OFL 1.1) plus on-demand Google Fonts.
 
 ![Inverted light cardstock surface with dim parenthetical ad-libs](docs/screenshots/light-editorial.png)
@@ -34,17 +34,17 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 ### Zero-Setup Sync, YouTube Fallback & Desktop Overlay
 
 - **Live playback & audio sync:** Hooks directly into Windows Media Session (GSMTC) and WASAPI loopback audio—just hit play in Apple Music, Spotify, or your browser.
-- **Automatic lyrics & YouTube fallback:** Fetches synced LRC lyrics from **LRCLIB** with local caching, uses piecewise character-weighted timing for enhanced word tags (with smooth feathered line-level sweeps as fallback), and automatically falls back to **YouTube transcripts** for browser videos and podcasts.
-- **Desktop Overlay Mode:** Transparent, always-on-top, click-through secondary window with drag & 8-way resize handles, `Top`/`Mid`/`Bot` snap presets, adaptive bright/dark backdrop text flipping (Windows GDI luminance sampling with hysteresis), saved bounds, text scale, ink opacity, and system tray controls.
+- **Automatic lyrics & YouTube fallback:** Fetches synced LRC lyrics from **LRCLIB** with local caching, uses piecewise character-weighted timing for enhanced word tags (with smooth feathered line-level sweeps as fallback), and automatically falls back to **YouTube transcripts** for browser videos and podcasts—engaging **Spoken Word Mode** (`Auto`, `ON`, or `OFF` in Settings → Display) to group 2–3 sentences per slide while keeping all word effects active.
+- **Desktop Overlay Mode:** Transparent, always-on-top, click-through secondary window with drag & 8-way resize handles, `Top`/`Mid`/`Bot` snap presets, adaptive bright/dark backdrop text flipping (Windows GDI luminance sampling with hysteresis), togglable **Text Backing** (text-hugging feathered scrim, soft glyph halo, and subtle behind-fill outline for legibility over busy video/desktops), saved bounds, text scale, ink opacity, and system tray controls.
 
 ### Floating Settings & Live Telemetry
 
-- **Settings card (`S`):** Compact printed cardstock card with zero-scroll **Display**, **Overlay**, and **Timing** tabs for presets, fonts, transitions, blob sizing, overlay framing, and per-track/global sync offset nudging.
+- **Settings card (`S`):** Compact printed cardstock card with zero-scroll **Display**, **Overlay**, and **Timing** tabs for presets, fonts, transitions, blob sizing, **Audio Sensitivity**, **Spoken Word** mode, **Overlay Text Backing**, overlay framing, and per-track/global sync offset nudging.
 
 ![Floating cardstock Settings card over live playback](docs/screenshots/settings-card.png)
 *Floating cardstock **Settings** card (`S`) shown on the Timing tab without obscuring the stage.*
 
-- **Telemetry dock (`D`):** Toggleable 4-column floating dock displaying live playback & drift status, stage/effect state with semantic icon matches, mood engine signals, audio band meters, drop/beat pills, and extracted album palette swatches.
+- **Telemetry dock (`D`):** Toggleable 4-column floating dock displaying live playback & drift status, stage/effect state with semantic icon matches and tracked underlined **motif**, mood engine signals, live blob deformation readouts, audio band meters with sensitivity (`SENS`) and drop/beat pills, extracted album palette swatches, and album-art source (`ART ok`/`fallback`/`none`).
 
 ![Floating 4-column cardstock Telemetry dock](docs/screenshots/telemetry-dock.png)
 *4-column **Telemetry** dock (`D`) capturing a live `LUCK → mdi:clover (0.88)` icon match, mood breakdown, and album palette.*

@@ -25,11 +25,15 @@ import {
   type WordEffectState,
 } from "../engine/wordEffects";
 import {
+  ARABIC_FONT_STACK,
+  ensureArabicFontLoaded,
   getSavedDisplayFont,
   loadDisplayFont,
   nextDisplayFont,
   saveDisplayFont,
+  selectDisplayFont,
   type DisplayFont,
+  type DisplayFontId,
 } from "../styles/fonts";
 import {
   mapEnergyPresetToId,
@@ -106,6 +110,8 @@ export interface KineticStage {
   toggleZoom(): boolean;
   isZoomEnabled(): boolean;
   setOverlayBackdropBright(isBright: boolean): void;
+  setOverlayPrefs(scale: number, inkOpacity: number): void;
+  setFont(id: DisplayFontId): DisplayFont;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
   getInfo(): KineticStageInfo;
@@ -151,6 +157,8 @@ interface RowMetric {
   trailingPunct: TrailingPunctMetric | null;
 }
 
+type ScriptKind = "arabic" | "hebrew" | "cjk" | "latin";
+
 interface FullFrameLayout {
   rows: RowMetric[];
   fontSize: number;
@@ -161,6 +169,8 @@ interface FullFrameLayout {
   parenFontCss: string;
   letterSpacingCss: string;
   punctTriggerProgress: number | null;
+  script: ScriptKind;
+  isRtl: boolean;
 }
 
 interface SceneSnapshot {
@@ -200,9 +210,13 @@ const LINE_FADE_IN_SEC = 0.28;
 const PAGE_WIPE_STORAGE_KEY = "lyrics.pageWipeEnabled";
 const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
 const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
+const INK_STORAGE_KEY = "splat.inkEnabled";
+const ICONS_STORAGE_KEY = "splat.iconsEnabled";
+const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
 const GAP_HOLD_MS = 1_500;
 const GAP_EXIT_DUR_MS = 800;
 const GAP_INTERLUDE_MS = 5_500;
+const INTRO_TITLE_DELAY_MS = 1_500;
 const ICON_COOLDOWN_SEC = 3.0;
 const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
 const FOCAL_SENTIMENT_THRESHOLD = 0.45;
@@ -341,6 +355,150 @@ function saveZoomEnabled(enabled: boolean): void {
   }
 }
 
+function loadBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const v = window.localStorage.getItem(key);
+    if (v === "true") return true;
+    if (v === "false") return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveBoolPref(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadPresetMode(): PresetMode {
+  try {
+    const v = window.localStorage.getItem(PRESET_MODE_STORAGE_KEY);
+    if (v === "auto" || v === "poster-block" || v === "editorial-stack" || v === "high-contrast") {
+      return v;
+    }
+    return "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function savePresetMode(mode: PresetMode): void {
+  try {
+    window.localStorage.setItem(PRESET_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function detectScript(text: string): ScriptKind {
+  if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) {
+    return "arabic";
+  }
+  if (/[\u0590-\u05FF]/.test(text)) {
+    return "hebrew";
+  }
+  if (/[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text)) {
+    return "cjk";
+  }
+  return "latin";
+}
+
+function normalizeForRepeatCheck(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Splits long/rapid-verse lines into 2 sequential display segments so poster scale stays bold
+ * without shrinking into 4 cramped rows.
+ */
+function resolveDisplayedSegment(
+  rawLine: string,
+  progress: number
+): { text: string; progress: number; partIdx: number } {
+  const trimmed = rawLine.trim();
+  const script = detectScript(trimmed);
+  const words = trimmed.split(/\s+/).filter(Boolean);
+
+  const needsSplit =
+    script === "cjk"
+      ? trimmed.length >= 28
+      : words.length >= 11 || trimmed.length >= 58;
+
+  if (!needsSplit) {
+    return { text: trimmed, progress: Math.max(0, Math.min(1, progress)), partIdx: 0 };
+  }
+
+  let partA = "";
+  let partB = "";
+
+  if (script === "cjk" && words.length <= 2) {
+    const mid = Math.floor(trimmed.length / 2);
+    let splitAt = mid;
+    for (let offset = 0; offset <= 6; offset++) {
+      if (/[，。！？、；,\.!\?]/.test(trimmed[mid + offset] ?? "")) {
+        splitAt = mid + offset + 1;
+        break;
+      }
+      if (/[，。！？、；,\.!\?]/.test(trimmed[mid - offset] ?? "")) {
+        splitAt = mid - offset + 1;
+        break;
+      }
+    }
+    partA = trimmed.slice(0, splitAt).trim();
+    partB = trimmed.slice(splitAt).trim();
+  } else {
+    const mid = Math.floor(words.length / 2);
+    let splitAt = mid;
+    for (let offset = 0; offset <= 2; offset++) {
+      const rightIdx = mid + offset;
+      const leftIdx = mid - offset;
+      if (rightIdx > 2 && rightIdx < words.length - 1 && /[,.;:!?—–،؟]$/.test(words[rightIdx - 1])) {
+        splitAt = rightIdx;
+        break;
+      }
+      if (leftIdx > 2 && leftIdx < words.length - 1 && /[,.;:!?—–،؟]$/.test(words[leftIdx - 1])) {
+        splitAt = leftIdx;
+        break;
+      }
+    }
+    partA = words.slice(0, splitAt).join(" ");
+    partB = words.slice(splitAt).join(" ");
+  }
+
+  if (!partA || !partB) {
+    return { text: trimmed, progress: Math.max(0, Math.min(1, progress)), partIdx: 0 };
+  }
+
+  const p = Math.max(0, Math.min(1, progress));
+  if (p < 0.5) {
+    return { text: partA, progress: Math.min(1, p / 0.5), partIdx: 0 };
+  }
+  return { text: partB, progress: Math.min(1, (p - 0.5) / 0.5), partIdx: 1 };
+}
+
+function splitCjkIntoRows(text: string): string[] {
+  const clean = text.trim();
+  if (clean.length <= 10) return [clean];
+  if (clean.length <= 20) {
+    const mid = Math.ceil(clean.length / 2);
+    return [clean.slice(0, mid), clean.slice(mid)];
+  }
+  const third = Math.ceil(clean.length / 3);
+  return [
+    clean.slice(0, third),
+    clean.slice(third, third * 2),
+    clean.slice(third * 2),
+  ].filter(Boolean);
+}
+
 function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
   if ("letterSpacing" in ctx) {
     (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = value;
@@ -426,8 +584,21 @@ function buildFullFrameLayout(
   maxHeight: number,
   font: DisplayFont
 ): FullFrameLayout {
-  const clean = rawText.trim().toUpperCase();
+  const script = detectScript(rawText);
+  const isRtl = script === "arabic" || script === "hebrew";
+  const preserveCase = script !== "latin";
+  const clean = preserveCase ? rawText.trim() : rawText.trim().toUpperCase();
+  const effectiveStack =
+    script === "arabic"
+      ? ARABIC_FONT_STACK
+      : script === "cjk"
+        ? `"Microsoft YaHei", "Yu Gothic", "Noto Sans CJK SC", "Segoe UI", sans-serif`
+        : font.fontStack;
+  const effectiveWeight = script === "arabic" ? "800" : font.weight;
+  // Never add letter-spacing to Arabic/Hebrew (breaks cursive ligatures!)
+  const effectiveTracking = isRtl || script === "cjk" ? "0px" : font.letterSpacing;
   const words = clean.split(/\s+/).filter(Boolean);
+
   if (words.length === 0) {
     return {
       rows: [],
@@ -435,26 +606,35 @@ function buildFullFrameLayout(
       lineHeightPx: 64 * LINE_HEIGHT_RATIO,
       totalHeight: 0,
       totalChars: 1,
-      fontCss: `${font.weight} 64px ${font.fontStack}`,
-      parenFontCss: `${font.weight} 32px ${font.fontStack}`,
-      letterSpacingCss: font.letterSpacing,
+      fontCss: `${effectiveWeight} 64px ${effectiveStack}`,
+      parenFontCss: `${effectiveWeight} 32px ${effectiveStack}`,
+      letterSpacingCss: effectiveTracking,
       punctTriggerProgress: null,
+      script,
+      isRtl,
     };
   }
 
-  const rowStrings = splitIntoRhythmicRows(words);
+  const rowStrings =
+    script === "cjk" && words.length <= 2
+      ? splitCjkIntoRows(clean)
+      : splitIntoRhythmicRows(words);
 
   // Measure at reference size 100px (accounting for 50% size parenthetical ad-libs)
   const refSize = 100;
-  const refMainCss = `${font.weight} ${refSize}px ${font.fontStack}`;
-  const refParenCss = `${font.weight} ${(refSize * PAREN_SCALE).toFixed(1)}px ${font.fontStack}`;
+  const refMainCss = `${effectiveWeight} ${refSize}px ${effectiveStack}`;
+  const refParenCss = `${effectiveWeight} ${(refSize * PAREN_SCALE).toFixed(1)}px ${effectiveStack}`;
   ctx.font = refMainCss;
-  setLetterSpacing(ctx, font.letterSpacing);
+  setLetterSpacing(ctx, effectiveTracking);
   const refSpaceW = ctx.measureText(" ").width;
 
   let refParenDepth = 0;
   let maxRefW = 1;
   for (const r of rowStrings) {
+    if (isRtl) {
+      maxRefW = Math.max(maxRefW, ctx.measureText(r).width);
+      continue;
+    }
     const tokens = r.split(/\s+/).filter(Boolean);
     let rw = 0;
     for (let ti = 0; ti < tokens.length; ti++) {
@@ -470,14 +650,15 @@ function buildFullFrameLayout(
     maxRefW = Math.max(maxRefW, rw);
   }
 
+  const lineRatio = script === "arabic" ? 1.18 : script === "cjk" ? 1.08 : LINE_HEIGHT_RATIO;
   const widthScale = targetWidth / maxRefW;
-  const heightCapSize = maxHeight / (rowStrings.length * LINE_HEIGHT_RATIO);
+  const heightCapSize = maxHeight / (rowStrings.length * lineRatio);
   const fontSize = Math.max(36, Math.min(260, Math.min(refSize * widthScale, heightCapSize)));
 
-  const fontCss = `${font.weight} ${fontSize.toFixed(1)}px ${font.fontStack}`;
-  const parenFontCss = `${font.weight} ${(fontSize * PAREN_SCALE).toFixed(1)}px ${font.fontStack}`;
+  const fontCss = `${effectiveWeight} ${fontSize.toFixed(1)}px ${effectiveStack}`;
+  const parenFontCss = `${effectiveWeight} ${(fontSize * PAREN_SCALE).toFixed(1)}px ${effectiveStack}`;
   ctx.font = fontCss;
-  setLetterSpacing(ctx, font.letterSpacing);
+  setLetterSpacing(ctx, effectiveTracking);
   ctx.textBaseline = "middle";
   const mainSpaceW = ctx.measureText(" ").width;
 
@@ -659,7 +840,7 @@ function buildFullFrameLayout(
     }
   }
 
-  const lineHeightPx = fontSize * LINE_HEIGHT_RATIO;
+  const lineHeightPx = fontSize * lineRatio;
   return {
     rows,
     fontSize,
@@ -668,8 +849,10 @@ function buildFullFrameLayout(
     totalChars,
     fontCss,
     parenFontCss,
-    letterSpacingCss: font.letterSpacing,
+    letterSpacingCss: effectiveTracking,
     punctTriggerProgress,
+    script,
+    isRtl,
   };
 }
 
@@ -680,21 +863,31 @@ function makeRowSweepGradient(
   localP: number,
   fgHex: string,
   accentHex: string,
-  dimHex: string
+  dimHex: string,
+  isRtl = false
 ): string | CanvasGradient {
   if (localP <= 0) return dimHex;
   if (localP >= 1) return fgHex;
 
-  // Sweep center from -15% to 115% with a wide ~38% feathered transition zone.
+  // Sweep center across row with a wide ~38% feathered transition zone.
+  // For RTL scripts (Arabic/Hebrew), sweep Right-to-Left cleanly.
   const feather = Math.max(48, rowWidth * 0.38);
-  const center = rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+  const center = isRtl
+    ? rowLeft + (1.15 - localP * 1.3) * rowWidth
+    : rowLeft + (-0.15 + localP * 1.3) * rowWidth;
   const gStart = center - feather * 0.5;
   const gEnd = center + feather * 0.5;
 
   const grad = ctx.createLinearGradient(gStart, 0, gEnd, 0);
-  grad.addColorStop(0.0, fgHex);
-  grad.addColorStop(0.55, accentHex);
-  grad.addColorStop(1.0, dimHex);
+  if (isRtl) {
+    grad.addColorStop(0.0, dimHex);
+    grad.addColorStop(0.45, accentHex);
+    grad.addColorStop(1.0, fgHex);
+  } else {
+    grad.addColorStop(0.0, fgHex);
+    grad.addColorStop(0.55, accentHex);
+    grad.addColorStop(1.0, dimHex);
+  }
   return grad;
 }
 
@@ -751,20 +944,28 @@ export function createKineticStage(
   let sMid = 0;
   let sHigh = 0;
   let sRms = 0;
-  let inkEnabled = true;
-  let iconsEnabled = true;
+  let inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
+  let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
   let pageWipeEnabled = loadPageWipeEnabled();
   let nsfwEnabled = loadNsfwEnabled();
   let zoomEnabled = loadZoomEnabled();
   let overlayBackdropBright = false;
+  let overlayTextScale = 1.0;
+  let overlayInkOpacity = 0.78;
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
   let lastNowSec = performance.now() * 0.001;
   let blobScale = 0.85;
   let blobAlpha = 0.3;
+  let blobReactivityBoost = 1.0;
+  let chorusBloom = 0;
+  let isChorusRepeat = false;
+  let trackHasHadLyrics = false;
+  let seenLinesInTrack = new Set<string>();
+  let lastSegmentKey = "";
 
-  let presetMode: PresetMode = "auto";
-  let presetId: PresetId = "poster-block";
+  let presetMode: PresetMode = loadPresetMode();
+  let presetId: PresetId = presetMode === "auto" ? "poster-block" : presetMode;
   let activeFont: DisplayFont = getSavedDisplayFont();
   let lastTrackKey = "";
 
@@ -862,8 +1063,14 @@ export function createKineticStage(
     initialProgress: number
   ): SceneSnapshot => {
     const isCascade = move === "staggered-cascade";
-    const targetW = width * (isCascade ? 0.72 : 0.84);
-    const maxH = height * 0.74;
+    const scaleMult = isOverlay ? overlayTextScale : 1.0;
+    const targetW = width * (isCascade ? 0.72 : 0.84) * Math.min(1.12, scaleMult);
+    const maxH = height * 0.74 * Math.min(1.18, scaleMult);
+    if (detectScript(rawLine) === "arabic") {
+      void ensureArabicFontLoaded().then(() => {
+        layoutDirty = true;
+      });
+    }
     const layout = buildFullFrameLayout(c, rawLine, targetW, maxH, activeFont);
 
     const accent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
@@ -928,8 +1135,10 @@ export function createKineticStage(
 
   const drawInkBackdrop = (c: CanvasRenderingContext2D, alpha: number) => {
     if (!inkEnabled || !inkBlob.isAvailable() || alpha <= 0.005) return;
+    const effectiveAlpha = isOverlay ? alpha * overlayInkOpacity : alpha;
+    if (effectiveAlpha <= 0.005) return;
     c.save();
-    c.globalAlpha = Math.max(0, Math.min(1, alpha));
+    c.globalAlpha = Math.max(0, Math.min(1, effectiveAlpha));
     c.drawImage(inkBlob.canvas, 0, 0, width, height);
     c.restore();
   };
@@ -1274,8 +1483,21 @@ export function createKineticStage(
         localP,
         fgHex,
         leadingTint,
-        dimHex
+        dimHex,
+        layout.isRtl
       );
+      if (layout.isRtl) {
+        // Render shaped Arabic/Hebrew as a single run to preserve ligatures, sweeping right-to-left
+        c.save();
+        if ("direction" in c) {
+          (c as CanvasRenderingContext2D & { direction: string }).direction = "rtl";
+        }
+        c.textAlign = "right";
+        c.fillStyle = baseStyle;
+        c.fillText(row.text, rowLeft + row.width, drawY);
+        c.restore();
+        return;
+      }
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
       if (!row.hasColorWord && !row.hasNsfwWord && !row.hasParenWord && !row.trailingPunct && !rowHasFx) {
         c.textAlign = "left";
@@ -1581,10 +1803,12 @@ export function createKineticStage(
     setPreset(id: PresetId): void {
       presetMode = id;
       presetId = id;
+      savePresetMode(id);
       layoutDirty = true;
     },
     setPresetMode(mode: PresetMode): void {
       presetMode = mode;
+      savePresetMode(mode);
       if (mode !== "auto") {
         presetId = mode;
         layoutDirty = true;
@@ -1597,6 +1821,7 @@ export function createKineticStage(
       const next = nextPreset(presetId);
       presetMode = next;
       presetId = next;
+      savePresetMode(next);
       layoutDirty = true;
       return next;
     },
@@ -1605,6 +1830,7 @@ export function createKineticStage(
     },
     toggleInk(): boolean {
       inkEnabled = !inkEnabled;
+      saveBoolPref(INK_STORAGE_KEY, inkEnabled);
       return inkEnabled;
     },
     isInkEnabled(): boolean {
@@ -1612,6 +1838,7 @@ export function createKineticStage(
     },
     toggleIcons(): boolean {
       iconsEnabled = !iconsEnabled;
+      saveBoolPref(ICONS_STORAGE_KEY, iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
       return iconsEnabled;
     },
@@ -1652,6 +1879,27 @@ export function createKineticStage(
       if (isOverlay) {
         overlayBackdropBright = Boolean(isBright);
       }
+    },
+    setOverlayPrefs(scale: number, inkOpacity: number): void {
+      const nextScale = Math.max(0.7, Math.min(1.4, scale));
+      const nextOpacity = Math.max(0, Math.min(1, inkOpacity));
+      if (Math.abs(nextScale - overlayTextScale) > 0.005) {
+        overlayTextScale = nextScale;
+        layoutDirty = true;
+      }
+      overlayInkOpacity = nextOpacity;
+    },
+    setFont(id: DisplayFontId): DisplayFont {
+      const next = selectDisplayFont(id);
+      activeFont = next;
+      saveDisplayFont(next.id);
+      layoutDirty = true;
+      void loadDisplayFont(next).then(() => {
+        if (activeFont.id === next.id) {
+          layoutDirty = true;
+        }
+      });
+      return next;
     },
     cycleFont(step: 1 | -1 = 1): DisplayFont {
       const next = nextDisplayFont(activeFont.id, step);
@@ -1754,7 +2002,11 @@ export function createKineticStage(
         outgoingScene = null;
         pendingIcon = null;
         lastLineText = "";
-        gapElapsedMs = GAP_INTERLUDE_MS;
+        lastSegmentKey = "";
+        trackHasHadLyrics = false;
+        isChorusRepeat = false;
+        seenLinesInTrack = new Set<string>();
+        gapElapsedMs = INTRO_TITLE_DELAY_MS;
         camScale = 1.0;
         camOffsetX = 0;
         camOffsetY = 0;
@@ -1777,26 +2029,39 @@ export function createKineticStage(
       if (hasLine) {
         gapElapsedMs = 0;
         instrumentalGapSec = 0;
+        trackHasHadLyrics = true;
       } else {
         gapElapsedMs += dt * 1000;
         instrumentalGapSec = gapElapsedMs / 1000;
       }
 
-      // Three-stage ink blob targets:
-      // Stage 1 (hold < 1.5s): subtle ambient behind held line
-      // Stage 2 (1.5s..5.5s): bloom larger/brighter to hold atmosphere while text exits
-      // Stage 3 (>= 5.5s): centerpiece behind track title card
+      // Title card ONLY appears on initial track intro / before first lyric since launch.
+      // Mid-song breaks and outros stay pure, more-reactive ink blob mode.
       const inStage3 = !hasLine && gapElapsedMs >= GAP_INTERLUDE_MS;
       const inStage2 = !hasLine && gapElapsedMs >= GAP_HOLD_MS && gapElapsedMs < GAP_INTERLUDE_MS;
-      const targetScale = inStage3 ? 1.14 : inStage2 ? 1.02 : 0.82;
-      const targetAlpha = inStage3 ? 0.9 : inStage2 ? 0.68 : 0.3;
+      const showIntroTitle = !hasLine && !trackHasHadLyrics && gapElapsedMs >= INTRO_TITLE_DELAY_MS;
+
+      // Smooth bolder ink bloom for repeated (chorus) lines
+      const chorusTarget = hasLine && isChorusRepeat ? 1.0 : 0.0;
+      chorusBloom += (chorusTarget - chorusBloom) * (1 - Math.exp(-3.0 * dt));
+
+      const targetScale =
+        (inStage3 ? 1.24 : inStage2 ? 1.06 : 0.84) + chorusBloom * 0.22;
+      const targetAlpha = Math.min(
+        0.96,
+        (inStage3 ? 0.94 : inStage2 ? 0.72 : 0.30) + chorusBloom * 0.18
+      );
+      const targetReactBoost =
+        (inStage3 ? 1.65 : inStage2 ? 1.30 : 1.0) * (1.0 + chorusBloom * 0.25);
+
       const blobEase = 1 - Math.exp(-3.2 * dt);
       blobScale += (targetScale - blobScale) * blobEase;
       blobAlpha += (targetAlpha - blobAlpha) * blobEase;
+      blobReactivityBoost += (targetReactBoost - blobReactivityBoost) * blobEase;
 
-      // Smoothly glide instrumental title card in (Stage 3) and out (when lyric returns)
-      const titleTarget = inStage3 ? 1 : 0;
-      const titleRate = inStage3 ? 3.8 : 7.2;
+      // Smoothly glide title card ONLY during initial track intro
+      const titleTarget = showIntroTitle ? 1 : 0;
+      const titleRate = showIntroTitle ? 3.8 : 7.2;
       titleCardAlpha += (titleTarget - titleCardAlpha) * (1 - Math.exp(-titleRate * dt));
       if (titleCardAlpha < 0.004 && titleTarget === 0) titleCardAlpha = 0;
       if (titleCardAlpha > 0.996 && titleTarget === 1) titleCardAlpha = 1;
@@ -1831,7 +2096,7 @@ export function createKineticStage(
           blobZoomScale,
           blobCenterX,
           blobCenterY,
-          moodSnapshot.reactivityScale,
+          moodSnapshot.reactivityScale * blobReactivityBoost,
           moodSnapshot.saturationScale
         );
       }
@@ -2002,16 +2267,20 @@ export function createKineticStage(
         }
       } else {
         currentGapStage = "active";
-        const lineChanged = frame.currentLine !== lastLineText;
+        const seg = resolveDisplayedSegment(frame.currentLine, frame.lineProgress);
+        const segKey = `${frame.currentLine}#${seg.partIdx}`;
+        const rawLineChanged = frame.currentLine !== lastLineText;
+        const lineChanged = segKey !== lastSegmentKey;
 
         if (!lineChanged && layoutDirty && activeScene) {
-          // Font switch or resize mid-line: re-measure in place without restarting sweep or wipe.
+          // Font switch, overlay scale, or resize mid-line: re-measure in place without restarting sweep or wipe.
           const isCascade = activeScene.move === "staggered-cascade";
-          const targetW = width * (isCascade ? 0.72 : 0.84);
-          const maxH = height * 0.74;
+          const scaleMult = isOverlay ? overlayTextScale : 1.0;
+          const targetW = width * (isCascade ? 0.72 : 0.84) * Math.min(1.12, scaleMult);
+          const maxH = height * 0.74 * Math.min(1.18, scaleMult);
           activeScene.layout = buildFullFrameLayout(
             ctx,
-            frame.currentLine,
+            seg.text,
             targetW,
             maxH,
             activeFont
@@ -2034,19 +2303,32 @@ export function createKineticStage(
             outgoingScene = null;
           }
 
+          if (rawLineChanged) {
+            const norm = normalizeForRepeatCheck(frame.currentLine);
+            if (norm.length >= 6 && seenLinesInTrack.has(norm)) {
+              isChorusRepeat = true;
+            } else {
+              isChorusRepeat = false;
+              if (norm.length >= 6) {
+                seenLinesInTrack.add(norm);
+              }
+            }
+          }
+
           lastLineText = frame.currentLine;
+          lastSegmentKey = segKey;
           layoutDirty = false;
           lineCounter += 1;
-          smoothedProgress = Math.max(0, Math.min(1, frame.lineProgress));
-          // Score lyric valence & pacing ONCE per new line (never per frame)
-          if (lineChanged) {
+          smoothedProgress = Math.max(0, Math.min(1, seg.progress));
+          // Score lyric valence & pacing ONCE per new raw line (never per frame)
+          if (rawLineChanged) {
             moodEngine.onNewLine(frame.currentLine, prevGapElapsedMs);
           }
 
           const highEnergy = sRms > 0.32 || sBass > 0.5;
           const move = pickNextMove(presetId, lastMove, highEnergy);
           lastMove = move;
-          activeScene = makeScene(ctx, move, frame.currentLine, theme, nowSec, smoothedProgress);
+          activeScene = makeScene(ctx, move, seg.text, theme, nowSec, smoothedProgress);
 
           // Pre-compute at most 1 winning semantic icon match + exact (x, y) on its row
           const isCascade = move === "staggered-cascade";
@@ -2153,7 +2435,7 @@ export function createKineticStage(
             }
           }
         } else if (frame.isPlaying) {
-          const rawTarget = Math.max(0, Math.min(1, frame.lineProgress));
+          const rawTarget = Math.max(0, Math.min(1, seg.progress));
           if (rawTarget + 0.15 < smoothedProgress) {
             smoothedProgress = rawTarget;
           } else {

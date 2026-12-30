@@ -8,8 +8,11 @@ aligner/__pycache__/
 *.bin
 *.safetensors
 .cache/
+.env*
+*.log
 .DS_Store
 Thumbs.db
+desktop.ini
 public/fonts/*
 !public/fonts/Caprasimo-Regular.ttf
 !public/fonts/OFL-Caprasimo.txt

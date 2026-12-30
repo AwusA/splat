@@ -20,6 +20,7 @@ export interface SettingsSidebarCallbacks {
   onSelectTransitionMode(mode: TransitionMode): void;
   onToggleInk(): void;
   onChangeBlobSize(size: number): void;
+  onChangeAudioSensitivity(sensitivity: number): void;
   onToggleIcons(): void;
   onSelectPresetMode(mode: PresetMode): void;
   onSelectSpokenWordMode(mode: SpokenWordMode): void;
@@ -41,6 +42,7 @@ export interface SettingsSidebarState {
   transitionMode: TransitionMode;
   inkEnabled: boolean;
   blobSize: number;
+  audioSensitivity: number;
   iconsEnabled: boolean;
   presetMode: PresetMode;
   spokenWordMode: SpokenWordMode;
@@ -774,7 +776,17 @@ export function createSettingsSidebar(
     "Scale the liquid ink blobs up or down.",
     cb.onChangeBlobSize
   );
-  inkGroup.append(inkRow.row, blobSizeCtrl.wrap);
+  const audioSensCtrl = makeSlider(
+    "Audio Sensitivity",
+    0.35,
+    2.0,
+    0.05,
+    1.0,
+    (v) => `${v.toFixed(2)}x`,
+    "Adjust how strongly visuals and meters react to audio.",
+    cb.onChangeAudioSensitivity
+  );
+  inkGroup.append(inkRow.row, blobSizeCtrl.wrap, audioSensCtrl.wrap);
 
   // Clean toggle rows group
   const extrasGroup = document.createElement("div");
@@ -1040,6 +1052,7 @@ export function createSettingsSidebar(
         s.transitionMode,
         s.inkEnabled ? 1 : 0,
         s.blobSize.toFixed(2),
+        s.audioSensitivity.toFixed(2),
         s.iconsEnabled ? 1 : 0,
         s.presetMode,
         s.spokenWordMode,
@@ -1066,6 +1079,8 @@ export function createSettingsSidebar(
       blobSizeCtrl.wrap.style.opacity = s.inkEnabled ? "1" : "0.4";
       blobSizeCtrl.slider.value = s.blobSize.toFixed(2);
       blobSizeCtrl.val.textContent = blobSizeCtrl.fmt(s.blobSize);
+      audioSensCtrl.slider.value = s.audioSensitivity.toFixed(2);
+      audioSensCtrl.val.textContent = audioSensCtrl.fmt(s.audioSensitivity);
 
       setToggleVisual(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
       setToggleVisual(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");

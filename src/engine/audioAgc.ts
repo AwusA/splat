@@ -42,6 +42,8 @@ export interface AudioAgcResult {
 
 export interface AudioAgc {
   reset(): void;
+  setSensitivity(value: number): void;
+  getSensitivity(): number;
   update(
     dtSec: number,
     rawBands: AudioBands,
@@ -101,6 +103,7 @@ export function createAudioAgc(): AudioAgc {
 
   let normBassAvg = 0;
   let beatCooldown = 0;
+  let sensitivity = 1.0;
 
   return {
     reset(): void {
@@ -114,6 +117,14 @@ export function createAudioAgc(): AudioAgc {
       outRms = 0;
       normBassAvg = 0;
       beatCooldown = 0;
+    },
+    setSensitivity(value: number): void {
+      if (Number.isFinite(value)) {
+        sensitivity = Math.max(0.35, Math.min(2.0, value));
+      }
+    },
+    getSensitivity(): number {
+      return sensitivity;
     },
     update(dtSec, rawBands, rawFrameRms, rawBeat, isPlaying): AudioAgcResult {
       const dt = Math.max(0.001, Math.min(0.1, dtSec));
@@ -162,10 +173,18 @@ export function createAudioAgc(): AudioAgc {
       peakHigh = updatePeak(peakHigh, rawHigh, MIN_PEAK_HIGH, dt);
       peakRms = updatePeak(peakRms, rawRms, MIN_PEAK_RMS, dt);
 
-      outBass = normalizeBand(rawBass, peakBass, NOISE_FLOOR_BASS, EXP_BASS, HEADROOM_BASS);
-      outMid = normalizeBand(rawMid, peakMid, NOISE_FLOOR_MID, EXP_MID, HEADROOM_MID);
-      outHigh = normalizeBand(rawHigh, peakHigh, NOISE_FLOOR_HIGH, EXP_HIGH, HEADROOM_HIGH);
-      outRms = normalizeBand(rawRms, peakRms, NOISE_FLOOR_RMS, EXP_RMS, HEADROOM_RMS);
+      outBass = clamp01(
+        normalizeBand(rawBass, peakBass, NOISE_FLOOR_BASS, EXP_BASS, HEADROOM_BASS) * sensitivity
+      );
+      outMid = clamp01(
+        normalizeBand(rawMid, peakMid, NOISE_FLOOR_MID, EXP_MID, HEADROOM_MID) * sensitivity
+      );
+      outHigh = clamp01(
+        normalizeBand(rawHigh, peakHigh, NOISE_FLOOR_HIGH, EXP_HIGH, HEADROOM_HIGH) * sensitivity
+      );
+      outRms = clamp01(
+        normalizeBand(rawRms, peakRms, NOISE_FLOOR_RMS, EXP_RMS, HEADROOM_RMS) * sensitivity
+      );
 
       let fallbackBeat = false;
       const spike =

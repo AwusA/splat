@@ -59,6 +59,7 @@ const START_IN_OVERLAY_KEY = "splat.startInOverlay";
 const TELEMETRY_KEY = "splat.telemetryEnabled";
 const OVERLAY_SCALE_KEY = "splat.overlayScale";
 const OVERLAY_INK_OPACITY_KEY = "splat.overlayInkOpacity";
+const AUDIO_SENSITIVITY_KEY = "splat.audioSensitivity";
 
 function loadNumPref(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -235,6 +236,12 @@ if (isOverlay) {
   });
 
   const audioAgc = createAudioAgc();
+  audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0));
+  window.addEventListener("storage", (e) => {
+    if (e.key === AUDIO_SENSITIVITY_KEY) {
+      audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0));
+    }
+  });
   let lastOverlayTickMs = performance.now();
   function tickOverlay(): void {
     try {
@@ -265,6 +272,7 @@ if (isOverlay) {
   let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, false);
   let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
   let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
+  let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, 1.0, 0.35, 2.0);
   let lastKnownGlobalOffset = 1000;
 
   const debugHud = createDebugHud(root);
@@ -404,6 +412,11 @@ if (isOverlay) {
     onChangeBlobSize: (size) => {
       stage.setBlobSize(size);
     },
+    onChangeAudioSensitivity: (sensitivity) => {
+      audioSensitivity = Math.max(0.35, Math.min(2.0, sensitivity));
+      audioAgc.setSensitivity(audioSensitivity);
+      savePref(AUDIO_SENSITIVITY_KEY, audioSensitivity.toFixed(2));
+    },
     onToggleIcons: () => {
       const enabled = stage.toggleIcons();
       setStatus(`icons: ${enabled ? "on" : "off"}`);
@@ -500,6 +513,7 @@ if (isOverlay) {
   });
 
   const audioAgc = createAudioAgc();
+  audioAgc.setSensitivity(audioSensitivity);
   let lastTickMs = performance.now();
   function tick(): void {
     try {
@@ -538,6 +552,7 @@ if (isOverlay) {
         transitionMode: stageInfo.transitionMode,
         inkEnabled,
         blobSize: stage.getBlobSize(),
+        audioSensitivity,
         iconsEnabled,
         presetMode,
         spokenWordMode: stage.getSpokenWordMode(),

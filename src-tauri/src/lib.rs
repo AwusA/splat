@@ -6,6 +6,7 @@ mod lyrics;
 mod models;
 mod overlay_luma;
 mod palette;
+mod youtube;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -917,7 +918,7 @@ pub fn run() {
                     let lyrics_ref = Arc::clone(&lyrics_for_fetch);
                     let guard_ref = guard_for_fetch.clone();
                     tauri::async_runtime::spawn(async move {
-                        let fetched = fetch_lrclib(
+                        let mut fetched = fetch_lrclib(
                             &client,
                             &info.artist,
                             &info.title,
@@ -925,6 +926,25 @@ pub fn run() {
                             duration_secs,
                         )
                         .await;
+                        let mut from_youtube = false;
+
+                        if fetched.is_none()
+                            && clock::is_browser_source(&info.source_app_id)
+                            && guard_ref.is_current(req_id)
+                        {
+                            eprintln!(
+                                "[youtube] req_id={req_id} LRCLIB missed for browser source \"{}\", trying transcript fallback for \"{} - {}\"",
+                                info.source_app_id, info.artist, info.title
+                            );
+                            fetched = youtube::fetch_youtube_transcript_lrc(
+                                &client,
+                                &info.artist,
+                                &info.title,
+                                duration_secs,
+                            )
+                            .await;
+                            from_youtube = fetched.is_some();
+                        }
 
                         if !guard_ref.is_current(req_id) {
                             eprintln!("[lyrics] discarding stale req_id={req_id}");
@@ -944,8 +964,9 @@ pub fn run() {
                                     eprintln!("[lyrics] failed to write cache: {e}");
                                 }
                                 if guard_ref.is_current(req_id) {
+                                    let label = if from_youtube { "youtube" } else { "lrclib" };
                                     eprintln!(
-                                        "[lyrics] req_id={req_id} lrclib hit for \"{} - {}\" ({} lines)",
+                                        "[lyrics] req_id={req_id} {label} hit for \"{} - {}\" ({} lines)",
                                         info.artist,
                                         info.title,
                                         parsed.lines.len()

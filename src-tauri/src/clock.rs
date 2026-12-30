@@ -20,7 +20,34 @@ pub struct TrackInfo {
     pub artist: String,
     pub album: String,
     pub duration_ms: i64,
+    pub source_app_id: String,
     pub thumbnail_bytes: Option<Vec<u8>>,
+}
+
+/// Returns true when the Windows GSMTC `SourceAppUserModelId` belongs to a web browser
+/// or YouTube PWA so we can safely fall back to YouTube transcripts when LRCLIB misses.
+pub fn is_browser_source(source_app_id: &str) -> bool {
+    let lower = source_app_id.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "chrome",
+        "msedge",
+        "edge",
+        "firefox",
+        "308046b0af4a39cb",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc",
+        "zen",
+        "waterfox",
+        "librewolf",
+        "chromium",
+        "youtube",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
 }
 
 impl TrackInfo {
@@ -298,12 +325,18 @@ pub fn spawn_gsmtc_watcher(
                         eff_pos_ms = eff_pos_ms.min(duration_ms);
                     }
 
+                    let source_app_id = session
+                        .SourceAppUserModelId()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+
                     let artist = normalize_artist(&raw_artist, &raw_album);
                     let mut info = TrackInfo {
                         title: raw_title.trim().to_string(),
                         artist,
                         album: raw_album.trim().to_string(),
                         duration_ms,
+                        source_app_id,
                         thumbnail_bytes: None,
                     };
 
@@ -475,5 +508,18 @@ mod tests {
             clock.capture_window_instants(8_000, 11_000, t_seek + Duration::from_millis(1_200)),
             WindowCaptureStatus::Interrupted
         );
+    }
+
+    #[test]
+    fn detects_browser_and_youtube_sources() {
+        assert!(is_browser_source("Chrome"));
+        assert!(is_browser_source("MSEdge"));
+        assert!(is_browser_source("308046B0AF4A39CB"));
+        assert!(is_browser_source("Mozilla.Firefox"));
+        assert!(is_browser_source("BraveSoftware.Brave-Browser"));
+        assert!(is_browser_source("YouTube Music PWA"));
+        assert!(!is_browser_source("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"));
+        assert!(!is_browser_source("Spotify.exe"));
+        assert!(!is_browser_source(""));
     }
 }

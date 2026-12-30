@@ -2455,16 +2455,13 @@ export function createKineticStage(
           advanceTrailingPunct(activeScene);
           stepSceneWordFx(activeScene);
           activeScene.progress = 1.0;
-          const holdFrac = Math.min(1, gapElapsedMs / GAP_HOLD_MS);
-          const settleY = -8 * (1 - Math.pow(1 - holdFrac, 2));
-          const settleScale = 1.0 - holdFrac * 0.008;
-          drawScene(ctx, activeScene, nowSec, settleY, settleScale, 0, true);
+          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
         } else if (activeScene && gapElapsedMs < GAP_HOLD_MS + GAP_EXIT_DUR_MS) {
           // Stage 2 (exit phase) — Weighted ease-out sink into baseline mask (~800ms)
           currentGapStage = "exit";
           activeScene.progress = 1.0;
           const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_EXIT_DUR_MS);
-          drawScene(ctx, activeScene, nowSec, -8, 0.992, exitT, true);
+          drawScene(ctx, activeScene, nowSec, 0, 1, exitT, true);
         } else {
           // Stage 2 (ambient ink) & Stage 3 (instrumental interlude >= 5500ms)
           currentGapStage = inStage3 ? "interlude" : "exit";

@@ -127,6 +127,14 @@ export interface KineticStage {
 
 type WipeDir = "ltr" | "rtl" | "ttb" | "btt";
 
+interface AirQuotePart {
+  ch: string;
+  xOffset: number;
+  width: number;
+  pairIdx: number;
+  isOpen: boolean;
+}
+
 interface WordMetric {
   text: string;
   xOffset: number;
@@ -134,6 +142,12 @@ interface WordMetric {
   colorSpec: ColorWordSpec | null;
   isNsfw: boolean;
   isParen: boolean;
+  openQuote?: AirQuotePart;
+  closeQuote?: AirQuotePart;
+  afterCloseQuote?: { text: string; xOffset: number };
+  coreText?: string;
+  coreXOffset?: number;
+  coreWidth?: number;
 }
 
 type TrailingPunctKind = "question" | "exclamation" | "ellipsis";
@@ -160,6 +174,7 @@ interface RowMetric {
   hasColorWord: boolean;
   hasNsfwWord: boolean;
   hasParenWord: boolean;
+  hasAirQuote: boolean;
   trailingPunct: TrailingPunctMetric | null;
 }
 
@@ -175,6 +190,7 @@ interface FullFrameLayout {
   parenFontCss: string;
   letterSpacingCss: string;
   punctTriggerProgress: number | null;
+  airQuotePairs: { triggerProgress: number }[];
   script: ScriptKind;
   isRtl: boolean;
 }
@@ -204,6 +220,7 @@ interface SceneSnapshot {
   punctVel: number;
   ellipsisAgeSec: number;
   ellipsisTriggered: boolean;
+  airQuotes: { triggered: boolean; elapsedSec: number }[];
   wordFx: WordEffectState | null;
 }
 
@@ -641,6 +658,7 @@ function buildFullFrameLayout(
       parenFontCss: `${effectiveWeight} 32px ${effectiveStack}`,
       letterSpacingCss: effectiveTracking,
       punctTriggerProgress: null,
+      airQuotePairs: [],
       script,
       isRtl,
     };
@@ -810,6 +828,7 @@ function buildFullFrameLayout(
       hasColorWord,
       hasNsfwWord,
       hasParenWord,
+      hasAirQuote: false,
       trailingPunct,
     });
     charCursor += rLen;
@@ -871,6 +890,132 @@ function buildFullFrameLayout(
     }
   }
 
+  // Pair double quotation marks ("..." and “...”), strictly ignoring single apostrophes (' / ’)
+  const airQuotePairs: { triggerProgress: number }[] = [];
+  if (!isRtl && rows.length > 0) {
+    ctx.font = fontCss;
+    setLetterSpacing(ctx, effectiveTracking);
+    type PendingOpen = {
+      rowIdx: number;
+      wordIdx: number;
+      ch: string;
+      xOffset: number;
+      width: number;
+      triggerProgress: number;
+    };
+    const openStack: PendingOpen[] = [];
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      const rStart = row.charStart / totalChars;
+      const rEnd = row.charEnd / totalChars;
+      const rSpan = Math.max(1e-4, rEnd - rStart);
+      const safeRowW = Math.max(1, row.width);
+
+      for (let wi = 0; wi < row.words.length; wi++) {
+        const wm = row.words[wi];
+        if (wm.isParen) continue;
+        // Skip closing-quote pairing on a word that already has trailing animated punctuation attached
+        const hasTpOnWord = row.trailingPunct !== null && row.trailingPunct.wordIdx === wi;
+        const txt = wm.text;
+
+        const openMatch = /^([“"])/.exec(txt);
+        const closeMatch = !hasTpOnWord ? /^(.*?)([”"])([,.;:!?)\]]*)$/.exec(txt) : null;
+
+        // Determine whether this quote acts as closing (when an opener is waiting) or opening
+        const canClose =
+          openStack.length > 0 &&
+          closeMatch !== null &&
+          !(openMatch !== null && closeMatch[1] === "" && txt.length === 1 && txt === '"');
+
+        const wordHasStandaloneOpenAndClose =
+          openMatch !== null &&
+          txt.length >= 2 &&
+          /^([“"])(.+?)([”"])([,.;:!?)\]]*)$/.test(txt);
+
+        if (wordHasStandaloneOpenAndClose) {
+          const m = /^([“"])(.+?)([”"])([,.;:!?)\]]*)$/.exec(txt)!;
+          const oCh = m[1];
+          const core = m[2];
+          const cCh = m[3];
+          const after = m[4];
+          const oW = ctx.measureText(oCh).width;
+          const cX = wm.xOffset + ctx.measureText(oCh + core).width;
+          const cW = ctx.measureText(cCh).width;
+          const pairIdx = airQuotePairs.length;
+          const trig = Math.max(
+            0,
+            Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW)))
+          );
+          airQuotePairs.push({ triggerProgress: trig });
+          wm.openQuote = { ch: oCh, xOffset: wm.xOffset, width: oW, pairIdx, isOpen: true };
+          wm.closeQuote = { ch: cCh, xOffset: cX, width: cW, pairIdx, isOpen: false };
+          wm.coreText = core;
+          wm.coreXOffset = wm.xOffset + oW;
+          wm.coreWidth = Math.max(1, ctx.measureText(core).width);
+          if (after) {
+            wm.afterCloseQuote = { text: after, xOffset: cX + cW };
+          }
+          row.hasAirQuote = true;
+          continue;
+        }
+
+        if (canClose && closeMatch) {
+          const opener = openStack.pop()!;
+          const cCh = closeMatch[2];
+          const after = closeMatch[3];
+          const core = closeMatch[1];
+          const cX = wm.xOffset + (core ? ctx.measureText(core).width : 0);
+          const cW = ctx.measureText(cCh).width;
+          const pairIdx = airQuotePairs.length;
+          airQuotePairs.push({ triggerProgress: opener.triggerProgress });
+
+          const openWm = rows[opener.rowIdx].words[opener.wordIdx];
+          openWm.openQuote = {
+            ch: opener.ch,
+            xOffset: opener.xOffset,
+            width: opener.width,
+            pairIdx,
+            isOpen: true,
+          };
+          const oBase = openWm.coreText ?? openWm.text;
+          const oCore = oBase.slice(1);
+          openWm.coreText = oCore;
+          openWm.coreXOffset = opener.xOffset + opener.width;
+          openWm.coreWidth = Math.max(1, ctx.measureText(oCore).width);
+          rows[opener.rowIdx].hasAirQuote = true;
+
+          wm.closeQuote = { ch: cCh, xOffset: cX, width: cW, pairIdx, isOpen: false };
+          wm.coreText = core;
+          wm.coreXOffset = wm.xOffset;
+          wm.coreWidth = Math.max(1, ctx.measureText(core).width);
+          if (after) {
+            wm.afterCloseQuote = { text: after, xOffset: cX + cW };
+          }
+          row.hasAirQuote = true;
+          continue;
+        }
+
+        if (openMatch && !hasTpOnWord) {
+          const oCh = openMatch[1];
+          const oW = ctx.measureText(oCh).width;
+          const trig = Math.max(
+            0,
+            Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW)))
+          );
+          openStack.push({
+            rowIdx: rIdx,
+            wordIdx: wi,
+            ch: oCh,
+            xOffset: wm.xOffset,
+            width: oW,
+            triggerProgress: trig,
+          });
+        }
+      }
+    }
+  }
+
   const lineHeightPx = fontSize * lineRatio;
   return {
     rows,
@@ -882,6 +1027,7 @@ function buildFullFrameLayout(
     parenFontCss,
     letterSpacingCss: effectiveTracking,
     punctTriggerProgress,
+    airQuotePairs,
     script,
     isRtl,
   };
@@ -1206,6 +1352,7 @@ export function createKineticStage(
       punctVel: 0,
       ellipsisAgeSec: 0,
       ellipsisTriggered: false,
+      airQuotes: layout.airQuotePairs.map(() => ({ triggered: false, elapsedSec: 0 })),
       wordFx: matchLineWordEffect(layout.rows, layout.totalChars),
     };
   };
@@ -1772,12 +1919,51 @@ export function createKineticStage(
         return;
       }
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
-      if (!row.hasColorWord && !row.hasNsfwWord && !row.hasParenWord && !row.trailingPunct && !rowHasFx) {
+      if (
+        !row.hasColorWord &&
+        !row.hasNsfwWord &&
+        !row.hasParenWord &&
+        !row.hasAirQuote &&
+        !row.trailingPunct &&
+        !rowHasFx
+      ) {
         c.textAlign = "left";
         c.fillStyle = baseStyle;
         c.fillText(row.text, rowLeft, drawY);
         return;
       }
+
+      const evalAirQuoteDip = (t: number): number => {
+        // Two crisp playful "bunny ear" finger-curl dips (~0.54s total)
+        if (t <= 0 || t >= 0.54) return 0;
+        if (t < 0.09) return easeOutCubic(t / 0.09);
+        if (t < 0.22) return 1 - easeOutCubic((t - 0.09) / 0.13);
+        if (t < 0.28) return 0;
+        if (t < 0.37) return easeOutCubic((t - 0.28) / 0.09);
+        return 1 - easeOutCubic((t - 0.37) / 0.17);
+      };
+
+      const drawAirQuoteGlyph = (q: AirQuotePart) => {
+        const st = s.airQuotes[q.pairIdx];
+        const dip = st && st.triggered ? evalAirQuoteDip(st.elapsedSec) : 0;
+        c.fillStyle = baseStyle;
+        if (dip <= 0.004) {
+          c.fillText(q.ch, rowLeft + q.xOffset, drawY);
+          return;
+        }
+        const pivotX = rowLeft + q.xOffset + q.width * (q.isOpen ? 0.65 : 0.35);
+        const pivotY = drawY - layout.fontSize * 0.06;
+        const dropY = dip * Math.max(3.5, Math.min(5.5, layout.fontSize * 0.055));
+        const tiltRad = (q.isOpen ? 1 : -1) * dip * 0.175; // ~10 deg inward curl
+        const sy = 1 - dip * 0.18;
+        c.save();
+        c.translate(pivotX, pivotY + dropY);
+        c.rotate(tiltRad);
+        c.scale(1, sy);
+        c.translate(-pivotX, -pivotY);
+        c.fillText(q.ch, rowLeft + q.xOffset, drawY);
+        c.restore();
+      };
 
       // Render word-by-word sharing the exact row sweep bounds so colour words,
       // parenthetical ad-libs (50% dim, un-swept), NSFW bars/crimson, word effects,
@@ -1873,6 +2059,31 @@ export function createKineticStage(
             c.fillStyle = baseStyle;
             c.fillText(tp.suffix, rowLeft + tp.suffixOffset, drawY);
           }
+        } else if (wm.openQuote || wm.closeQuote) {
+          if (wm.openQuote) {
+            drawAirQuoteGlyph(wm.openQuote);
+          }
+          const coreStr = wm.coreText ?? wm.text;
+          if (coreStr) {
+            const coreMetric: WordMetric = {
+              ...wm,
+              text: coreStr,
+              xOffset: wm.coreXOffset ?? wm.xOffset,
+              width: wm.coreWidth ?? wm.width,
+            };
+            if (coreMetric.isNsfw) {
+              drawNsfwWord(coreMetric, rowLeft, row.width, drawY, localP, wi);
+            } else {
+              drawWordWithFx(row, rowIdx, wi, coreMetric, rowLeft, drawY, wordStyle, localP);
+            }
+          }
+          if (wm.closeQuote) {
+            drawAirQuoteGlyph(wm.closeQuote);
+          }
+          if (wm.afterCloseQuote) {
+            c.fillStyle = baseStyle;
+            c.fillText(wm.afterCloseQuote.text, rowLeft + wm.afterCloseQuote.xOffset, drawY);
+          }
         } else if (wm.isNsfw) {
           drawNsfwWord(wm, rowLeft, row.width, drawY, localP, wi);
         } else {
@@ -1903,7 +2114,7 @@ export function createKineticStage(
             : fadeSettleY;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-        const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
+        const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx || row.hasAirQuote ? 28 : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -1939,7 +2150,7 @@ export function createKineticStage(
       const drawY = rowCenterY + riseY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-      const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx ? 28 : 8;
+      const clipPad = row.hasNsfwWord ? 44 : row.trailingPunct || rowHasFx || row.hasAirQuote ? 28 : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -2479,6 +2690,22 @@ export function createKineticStage(
         }
       };
 
+      const advanceAirQuotes = (s: SceneSnapshot | null) => {
+        if (!s || !frame.isPlaying || s.layout.airQuotePairs.length === 0) return;
+        for (let i = 0; i < s.layout.airQuotePairs.length; i++) {
+          const st = s.airQuotes[i];
+          if (!st) continue;
+          if (!st.triggered) {
+            if (s.progress >= s.layout.airQuotePairs[i].triggerProgress) {
+              st.triggered = true;
+              st.elapsedSec = 0;
+            }
+          } else if (st.elapsedSec < 0.6) {
+            st.elapsedSec += dt;
+          }
+        }
+      };
+
       const stepSceneWordFx = (s: SceneSnapshot | null) => {
         if (!s || !s.wordFx) return;
         let seamX = width * 0.5;
@@ -2535,6 +2762,7 @@ export function createKineticStage(
           if (frame.isPlaying) activeScene.playAgeSec += dt;
           advanceSceneDrift(activeScene);
           advanceTrailingPunct(activeScene);
+          advanceAirQuotes(activeScene);
           stepSceneWordFx(activeScene);
           activeScene.progress = 1.0;
           drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
@@ -2666,6 +2894,10 @@ export function createKineticStage(
             activeFont
           );
           activeScene.punctTriggerProgress = activeScene.layout.punctTriggerProgress;
+          activeScene.airQuotes = activeScene.layout.airQuotePairs.map(() => ({
+            triggered: false,
+            elapsedSec: 0,
+          }));
           activeScene.wordFx = matchLineWordEffect(activeScene.layout.rows, activeScene.layout.totalChars);
           startCameraRelease();
           layoutDirty = false;
@@ -2845,6 +3077,7 @@ export function createKineticStage(
         if (frame.isPlaying) activeScene.playAgeSec += dt;
         advanceSceneDrift(activeScene);
         advanceTrailingPunct(activeScene);
+        advanceAirQuotes(activeScene);
         stepSceneWordFx(activeScene);
 
         // Spawn winning icon the moment the feathered sweep crosses the word

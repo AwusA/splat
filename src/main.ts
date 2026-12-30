@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { createAudioAgc } from "./engine/audioAgc";
 import { createDebugHud } from "./scenes/bareSync";
 import { createKineticStage } from "./scenes/kineticStage";
 import { createSettingsSidebar, type OffsetScope } from "./ui/settingsSidebar";
@@ -233,13 +234,25 @@ if (isOverlay) {
     stage.setOverlayPrefs(event.payload.scale, event.payload.inkOpacity);
   });
 
+  const audioAgc = createAudioAgc();
+  let lastOverlayTickMs = performance.now();
   function tickOverlay(): void {
     try {
+      const now = performance.now();
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastOverlayTickMs) / 1000));
+      lastOverlayTickMs = now;
       const frame = getFrame();
       const bands = getBands();
       const theme = getTheme();
       const beat = consumeBeat();
-      stage.render(frame, bands, theme, beat);
+      const { bands: normBands, beat: normBeat } = audioAgc.update(
+        dt,
+        bands,
+        frame.rms,
+        beat,
+        frame.isPlaying
+      );
+      stage.render(frame, normBands, theme, normBeat);
     } catch (err) {
       console.error("[overlay] frame error:", err);
     }
@@ -486,14 +499,26 @@ if (isOverlay) {
     }
   });
 
+  const audioAgc = createAudioAgc();
+  let lastTickMs = performance.now();
   function tick(): void {
     try {
+      const now = performance.now();
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
+      lastTickMs = now;
       const frame = getFrame();
       const bands = getBands();
       const theme = getTheme();
       const beat = consumeBeat();
+      const { bands: normBands, beat: normBeat } = audioAgc.update(
+        dt,
+        bands,
+        frame.rms,
+        beat,
+        frame.isPlaying
+      );
 
-      stage.render(frame, bands, theme, beat);
+      stage.render(frame, normBands, theme, normBeat);
       const stageInfo = stage.getInfo();
       const telemetryVisible = debugHud.isVisible();
       const inkEnabled = stage.isInkEnabled();
@@ -521,7 +546,7 @@ if (isOverlay) {
         telemetryEnabled: telemetryVisible,
       });
       if (telemetryVisible) {
-        debugHud.render(frame, bands, theme, beat, stageInfo);
+        debugHud.render(frame, normBands, theme, normBeat, stageInfo);
       }
     } catch (err) {
       console.error("[render] frame error:", err);

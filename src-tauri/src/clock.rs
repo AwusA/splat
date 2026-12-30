@@ -346,7 +346,12 @@ pub fn spawn_gsmtc_watcher(
                         && (!info.title.is_empty() || !info.artist.is_empty());
 
                     let drift_ms = if track_changed {
-                        info.thumbnail_bytes = read_thumbnail_bytes(&props);
+                        let mut thumb = read_thumbnail_bytes(&props);
+                        if thumb.is_none() {
+                            std::thread::sleep(Duration::from_millis(80));
+                            thumb = read_thumbnail_bytes(&props);
+                        }
+                        info.thumbnail_bytes = thumb;
                         current_track_key = Some(new_key);
                         if let Ok(mut t) = track.lock() {
                             *t = TrackInfo {

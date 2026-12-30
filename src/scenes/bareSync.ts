@@ -12,7 +12,8 @@ export interface DebugHud {
     theme: ThemeProfile,
     beatTriggered: boolean,
     stageInfo: KineticStageInfo,
-    audioSensitivity?: number
+    audioSensitivity?: number,
+    artSource?: "ok" | "fallback" | "none"
   ): void;
 }
 
@@ -449,6 +450,16 @@ function injectTelemetryStyles(): void {
   font-weight: 600;
   color: rgba(242, 242, 240, 0.58);
 }
+.sp-tel-art.is-ok {
+  border-color: rgba(145, 224, 174, 0.36);
+  background: rgba(145, 224, 174, 0.08);
+  color: #b9f0cc;
+}
+.sp-tel-art.is-fallback {
+  border-color: rgba(240, 206, 122, 0.38);
+  background: rgba(240, 206, 122, 0.08);
+  color: #f3d88a;
+}
 
 .sp-tel-bars {
   display: flex;
@@ -785,6 +796,10 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const col4 = makeColumn("Audio & Palette");
   const headPills = document.createElement("span");
   headPills.className = "sp-tel-head-pills";
+  const artPill = document.createElement("span");
+  artPill.className = "sp-tel-sens sp-tel-art";
+  artPill.textContent = "ART none";
+  artPill.title = "Album artwork palette source";
   const sensPill = document.createElement("span");
   sensPill.className = "sp-tel-sens";
   sensPill.textContent = "SENS 0.80x";
@@ -795,7 +810,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const beatPill = document.createElement("span");
   beatPill.className = "sp-tel-beat";
   beatPill.textContent = "BEAT";
-  headPills.append(sensPill, dropPill, beatPill);
+  headPills.append(artPill, sensPill, dropPill, beatPill);
   col4.head.appendChild(headPills);
 
   const barsWrap = document.createElement("div");
@@ -932,7 +947,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
     setStatusNote(note: string): void {
       pendingNote = note;
     },
-    render(frame, bands, theme, beatTriggered, stageInfo, audioSensitivity = 0.8): void {
+    render(frame, bands, theme, beatTriggered, stageInfo, audioSensitivity = 0.8, artSource = "none"): void {
       const now = performance.now();
       const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
@@ -1109,6 +1124,9 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       setText(bMix, `mix ${Math.round(stageInfo.blobInterludeMix * 100)}%`);
 
       setText(sensPill, `SENS ${audioSensitivity.toFixed(2)}x`);
+      setText(artPill, `ART ${artSource}`);
+      artPill.classList.toggle("is-ok", artSource === "ok");
+      artPill.classList.toggle("is-fallback", artSource === "fallback");
 
       // Col 4: Audio & Palette
       const bassP = clamp01(bands.bass) * 100;

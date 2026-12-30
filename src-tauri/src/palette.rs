@@ -81,6 +81,12 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
     ]
 }
 
+fn rgb_chroma(rgb: [u8; 3]) -> f32 {
+    let max = rgb[0].max(rgb[1]).max(rgb[2]) as f32;
+    let min = rgb[0].min(rgb[1]).min(rgb[2]) as f32;
+    (max - min) / 255.0
+}
+
 fn hue_distance(a: f32, b: f32) -> f32 {
     let diff = (a - b).abs() % 360.0;
     if diff > 180.0 {
@@ -156,33 +162,18 @@ pub fn extract_theme_from_rgb(pixels: &[[u8; 3]]) -> ThemeProfile {
 
     let fg = ensure_high_contrast_fg(bg);
 
-    // Pick most vibrant swatch for accent.
+    // Pick most vibrant genuinely chromatic swatch for accent.
+    // On monochrome / black-and-cream covers, stay editorial & neutral instead of forcing H=0° into pink/salmon.
+    let min_bucket_count = ((pixels.len() / 120) as u64).max(2);
     let accent_swatch = swatches
         .iter()
-        .filter(|s| s.4 > 0.18 && s.4 < 0.88)
-        .max_by(|a, b| {
-            let score_a = a.3 * (a.1 as f32).ln_1p();
-            let score_b = b.3 * (b.1 as f32).ln_1p();
-            score_a.total_cmp(&score_b)
+        .filter(|s| {
+            s.1 >= min_bucket_count
+                && s.3 >= 0.16
+                && rgb_chroma(s.0) >= 0.12
+                && s.4 > 0.12
+                && s.4 < 0.88
         })
-        .copied()
-        .unwrap_or(dominant);
-
-    let accent = hsl_to_rgb(
-        accent_swatch.2,
-        accent_swatch.3.clamp(0.55, 0.92),
-        if relative_luminance(bg) > 0.35 {
-            accent_swatch.4.clamp(0.32, 0.48)
-        } else {
-            accent_swatch.4.clamp(0.52, 0.68)
-        },
-    );
-    let (accent_h, accent_s, accent_l) = rgb_to_hsl(accent);
-
-    // Pick distinct complementary swatch (>= 45° hue separation), or synthesize one.
-    let accent2_candidate = swatches
-        .iter()
-        .filter(|s| s.3 > 0.22 && s.4 > 0.20 && s.4 < 0.86 && hue_distance(s.2, accent_h) >= 45.0)
         .max_by(|a, b| {
             let score_a = a.3 * (a.1 as f32).ln_1p();
             let score_b = b.3 * (b.1 as f32).ln_1p();
@@ -190,17 +181,79 @@ pub fn extract_theme_from_rgb(pixels: &[[u8; 3]]) -> ThemeProfile {
         })
         .copied();
 
-    let accent2 = match accent2_candidate {
-        Some(sw) => hsl_to_rgb(
-            sw.2,
-            sw.3.clamp(0.48, 0.90),
-            if relative_luminance(bg) > 0.35 {
-                sw.4.clamp(0.34, 0.50)
+    let is_light_bg = relative_luminance(bg) > 0.35;
+    let (accent, accent2) = match accent_swatch {
+        Some(sw) => {
+            let a1 = hsl_to_rgb(
+                sw.2,
+                sw.3.clamp(0.32, 0.85),
+                if is_light_bg {
+                    sw.4.clamp(0.30, 0.46)
+                } else {
+                    sw.4.clamp(0.42, 0.58)
+                },
+            );
+            let (accent_h, accent_s, accent_l) = rgb_to_hsl(a1);
+
+            // Pick a genuine secondary chromatic cluster (>= 28° away), or derive an analogous
+            // same-family tonal step (+26° warm/cool shift) instead of synthesizing an unrelated +150° mint hue.
+            let min_sec_count = ((pixels.len() / 80) as u64).max(2);
+            let accent2_candidate = swatches
+                .iter()
+                .filter(|s| {
+                    s.1 >= min_sec_count
+                        && s.3 >= 0.18
+                        && rgb_chroma(s.0) >= 0.12
+                        && s.4 > 0.14
+                        && s.4 < 0.86
+                        && hue_distance(s.2, accent_h) >= 28.0
+                })
+                .max_by(|a, b| {
+                    let score_a = a.3 * (a.1 as f32).ln_1p();
+                    let score_b = b.3 * (b.1 as f32).ln_1p();
+                    score_a.total_cmp(&score_b)
+                })
+                .copied();
+
+            let a2 = match accent2_candidate {
+                Some(sec) => hsl_to_rgb(
+                    sec.2,
+                    sec.3.clamp(0.30, 0.82),
+                    if is_light_bg {
+                        sec.4.clamp(0.32, 0.48)
+                    } else {
+                        sec.4.clamp(0.40, 0.58)
+                    },
+                ),
+                None => {
+                    let analog_l = if accent_l > 0.50 {
+                        (accent_l - 0.13).clamp(0.30, 0.58)
+                    } else {
+                        (accent_l + 0.13).clamp(0.34, 0.64)
+                    };
+                    hsl_to_rgb(
+                        (accent_h + 26.0) % 360.0,
+                        (accent_s * 0.78).clamp(0.24, 0.72),
+                        analog_l,
+                    )
+                }
+            };
+            (a1, a2)
+        }
+        None => {
+            // Monochrome cover: keep warm/neutral editorial ink tones with low chroma
+            if is_light_bg {
+                (
+                    hsl_to_rgb(dominant.2, dominant.3.min(0.16), 0.28),
+                    hsl_to_rgb(dominant.2, dominant.3.min(0.14), 0.48),
+                )
             } else {
-                sw.4.clamp(0.50, 0.66)
-            },
-        ),
-        None => hsl_to_rgb((accent_h + 150.0) % 360.0, (accent_s * 0.85).max(0.45), accent_l),
+                (
+                    hsl_to_rgb(dominant.2, dominant.3.min(0.14), 0.78),
+                    hsl_to_rgb(dominant.2, dominant.3.min(0.12), 0.54),
+                )
+            }
+        }
     };
 
     let (font_family, energy_preset) = if avg_sat > 0.52 && avg_lum < 0.55 {
@@ -221,13 +274,23 @@ pub fn extract_theme_from_rgb(pixels: &[[u8; 3]]) -> ThemeProfile {
     }
 }
 
+#[allow(dead_code)]
 pub fn extract_theme_from_bytes(bytes: &[u8]) -> ThemeProfile {
-    let Ok(img) = image::load_from_memory(bytes) else {
-        return ThemeProfile::default();
+    extract_theme_with_origin(Some(bytes)).0
+}
+
+/// Extracts a `ThemeProfile` alongside a diagnostic art-source label:
+/// `"ok"` (thumbnail decoded), `"fallback"` (decode failed), or `"none"` (no bytes provided).
+pub fn extract_theme_with_origin(bytes: Option<&[u8]>) -> (ThemeProfile, &'static str) {
+    let Some(raw) = bytes else {
+        return (ThemeProfile::default(), "none");
+    };
+    let Ok(img) = image::load_from_memory(raw) else {
+        return (ThemeProfile::default(), "fallback");
     };
     let thumb = img.resize(64, 64, FilterType::Triangle).to_rgb8();
     let pixels: Vec<[u8; 3]> = thumb.pixels().map(|p| p.0).collect();
-    extract_theme_from_rgb(&pixels)
+    (extract_theme_from_rgb(&pixels), "ok")
 }
 
 #[cfg(test)]
@@ -277,7 +340,34 @@ mod tests {
 
     #[test]
     fn invalid_image_bytes_fall_back_cleanly() {
-        let t = extract_theme_from_bytes(b"not an image");
+        let (t, src) = extract_theme_with_origin(Some(b"not an image"));
         assert_eq!(t, ThemeProfile::default());
+        assert_eq!(src, "fallback");
+        let (t2, src2) = extract_theme_with_origin(None);
+        assert_eq!(t2, ThemeProfile::default());
+        assert_eq!(src2, "none");
+    }
+
+    #[test]
+    fn monochrome_cover_stays_neutral_without_salmon_or_mint() {
+        let mut pixels = vec![[18, 18, 18]; 240];
+        pixels.extend(vec![[232, 226, 214]; 80]);
+        let t = extract_theme_from_rgb(&pixels);
+        let (_, s1, _) = rgb_to_hsl(parse_hex(&t.accent));
+        let (_, s2, _) = rgb_to_hsl(parse_hex(&t.accent2));
+        assert!(s1 <= 0.16, "expected low-chroma AC1, got {} (s={s1})", t.accent);
+        assert!(s2 <= 0.16, "expected low-chroma AC2, got {} (s={s2})", t.accent2);
+    }
+
+    #[test]
+    fn warm_copper_single_hue_cover_derives_analogous_ac2() {
+        let mut pixels = vec![[16, 12, 10]; 200];
+        pixels.extend(vec![[182, 92, 42]; 100]); // burnt copper / amber (~22°)
+        pixels.extend(vec![[232, 220, 200]; 40]); // warm cream
+        let t = extract_theme_from_rgb(&pixels);
+        let (h1, _, _) = rgb_to_hsl(parse_hex(&t.accent));
+        let (h2, _, _) = rgb_to_hsl(parse_hex(&t.accent2));
+        assert!(h1 <= 50.0 || h1 >= 345.0, "AC1 drifted from warm copper: {} (h={h1})", t.accent);
+        assert!(h2 <= 75.0 || h2 >= 340.0, "AC2 jumped away from warm family: {} (h={h2})", t.accent2);
     }
 }

@@ -47,8 +47,15 @@ void listen<ThemeProfile>("theme-profile", (event) => {
   setTheme(event.payload);
 });
 
+let artSource: "ok" | "fallback" | "none" = "none";
+
 void listen<{ isYoutubeTranscript: boolean }>("lyric-origin", (event) => {
   stage.setIsYoutubeTranscript(Boolean(event.payload?.isYoutubeTranscript));
+});
+
+void listen<{ artSource?: string }>("theme-origin", (event) => {
+  const src = event.payload?.artSource;
+  artSource = src === "ok" || src === "fallback" ? src : "none";
 });
 
 void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
@@ -566,7 +573,7 @@ if (isOverlay) {
         telemetryEnabled: telemetryVisible,
       });
       if (telemetryVisible) {
-        debugHud.render(frame, normBands, theme, normBeat, stageInfo, audioSensitivity);
+        debugHud.render(frame, normBands, theme, normBeat, stageInfo, audioSensitivity, artSource);
       }
     } catch (err) {
       console.error("[render] frame error:", err);

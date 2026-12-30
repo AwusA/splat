@@ -27,7 +27,7 @@ use lrclib::{
 };
 use lyrics::{parse_lrc, ParsedLyrics};
 use models::{AudioBands, LyricSource, SyncFrame, ThemeProfile, WordSource};
-use palette::extract_theme_from_bytes;
+use palette::extract_theme_with_origin;
 
 pub struct LyricState {
     pub lyrics: ParsedLyrics,
@@ -855,16 +855,13 @@ pub fn run() {
                     flush_dirty_cache(&lyrics_for_fetch);
 
                     // Extract and emit ThemeProfile from GSMTC album thumbnail (or fallback).
-                    let new_theme = info
-                        .thumbnail_bytes
-                        .as_deref()
-                        .map(extract_theme_from_bytes)
-                        .unwrap_or_default();
+                    let (new_theme, art_source) =
+                        extract_theme_with_origin(info.thumbnail_bytes.as_deref());
                     if let Ok(mut t) = theme_for_fetch.lock() {
                         *t = new_theme.clone();
                     }
                     eprintln!(
-                        "[palette] theme for \"{} - {}\": bg={} fg={} accent={} accent2={} font={:?} preset={:?}",
+                        "[palette] theme for \"{} - {}\" (art={art_source}): bg={} fg={} accent={} accent2={} font={:?} preset={:?}",
                         info.artist,
                         info.title,
                         new_theme.bg,
@@ -875,6 +872,10 @@ pub fn run() {
                         new_theme.energy_preset
                     );
                     let _ = handle_for_theme.emit("theme-profile", &new_theme);
+                    let _ = handle_for_theme.emit(
+                        "theme-origin",
+                        serde_json::json!({ "artSource": art_source }),
+                    );
 
                     let req_id = guard_for_fetch.next_id();
                     let duration_secs = (info.duration_ms.max(0) / 1000) as u64;

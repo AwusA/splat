@@ -59,6 +59,7 @@ import {
 } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
 import { createBlobMelt } from "./blobMelt";
+import { createDropBacklight, createDropDetector } from "./dropBacklight";
 import { createInkBlob } from "./inkBlob";
 
 export type GapStage = "active" | "hold" | "exit" | "interlude";
@@ -100,6 +101,8 @@ export interface KineticStageInfo {
   driftStatus: "none" | "armed" | "active";
   fxName: string;
   fxWord: string;
+  dropFlash: number;
+  dropCooldownSec: number;
 }
 
 export interface KineticStage {
@@ -1100,6 +1103,8 @@ export function createKineticStage(
   const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
   const blobMelt = createBlobMelt();
+  const dropDetector = createDropDetector();
+  const dropBacklight = createDropBacklight();
   const paperIcons = new PaperIconSystem();
   const moodEngine = new MoodEngine();
   const motifTracker = new MotifTracker();
@@ -1374,6 +1379,46 @@ export function createKineticStage(
     c.restore();
   };
 
+  let dropFlashIntensity = 0;
+
+  const drawDropBacklight = (
+    c: CanvasRenderingContext2D,
+    accentHex: string,
+    bgHex: string
+  ) => {
+    if (dropFlashIntensity <= 0.0005) return;
+
+    let flashColor: string;
+    let peakAlpha: number;
+    if (isOverlay) {
+      if (overlayBackdropBright) {
+        flashColor = blendHex(accentHex, "#22242a", 0.45);
+        peakAlpha = 0.18;
+      } else {
+        flashColor = blendHex("#f4f2ee", accentHex, 0.28);
+        peakAlpha = 0.20;
+      }
+    } else if (!isDarkHex(bgHex)) {
+      flashColor = blendHex("#f4f2ee", accentHex, 0.35);
+      peakAlpha = 0.22;
+    } else {
+      flashColor = blendHex("#f4f2ee", accentHex, 0.24);
+      peakAlpha = 0.32;
+    }
+
+    const endTaper = Math.min(1, dropFlashIntensity / 0.025);
+    const flashAlpha = peakAlpha * dropFlashIntensity * endTaper;
+    if (flashAlpha <= 0.0005) return;
+
+    if (dropBacklight.render(width, height, flashColor, flashAlpha, isOverlay)) {
+      c.save();
+      c.drawImage(dropBacklight.canvas, 0, 0, width, height);
+      c.restore();
+    } else {
+      dropBacklight.drawFallback(c, width, height, flashColor, flashAlpha, isOverlay);
+    }
+  };
+
   const drawScene = (
     c: CanvasRenderingContext2D,
     s: SceneSnapshot,
@@ -1398,6 +1443,7 @@ export function createKineticStage(
       }
 
       // Subtle swirling liquid ink blob behind active typography (keeps contrast crisp)
+      drawDropBacklight(c, accentHex, bgHex);
       drawInkBackdrop(c, s.move === "inverted-impact" ? blobAlpha * 0.65 : blobAlpha);
 
       // Falling monochrome vector icons render behind lyric text & over ink blob
@@ -2526,6 +2572,8 @@ export function createKineticStage(
               : "armed",
         fxName: activeScene?.wordFx ? activeScene.wordFx.kind : "",
         fxWord: activeScene?.wordFx ? activeScene.wordFx.word : "",
+        dropFlash: dropDetector.getIntensity(),
+        dropCooldownSec: dropDetector.getCooldownSec(),
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -2572,6 +2620,8 @@ export function createKineticStage(
         lastZoomWord = "";
         moodEngine.resetForTrack();
         motifTracker.reset();
+        dropDetector.reset();
+        dropFlashIntensity = 0;
         if (presetMode === "auto") {
           presetId = mapEnergyPresetToId(themeProfile.energyPreset);
           layoutDirty = true;
@@ -2628,6 +2678,8 @@ export function createKineticStage(
       if (beatTriggered && frame.isPlaying) {
         moodEngine.recordBeat();
       }
+
+      dropFlashIntensity = dropDetector.update(dt, bands, beatTriggered, frame.isPlaying);
 
       // Unified 5-signal mood update (organic ~1.75s easing inside MoodEngine)
       moodSnapshot = moodEngine.update(
@@ -2873,6 +2925,11 @@ export function createKineticStage(
             ctx.fillStyle = bgHex;
             ctx.fillRect(0, 0, width, height);
           }
+          drawDropBacklight(
+            ctx,
+            presetId === "high-contrast" ? "#ffe600" : theme.accent,
+            bgHex
+          );
           drawInkBackdrop(ctx, blobAlpha);
           if (iconsEnabled) {
             paperIcons.draw(ctx, "#f4f2ee");
@@ -3220,6 +3277,7 @@ export function createKineticStage(
           if (isOverlay) {
             // Keep overlay background transparent: draw backdrop once, clip outgoing & incoming text
             ctx.clearRect(0, 0, width, height);
+            drawDropBacklight(ctx, activeScene.accentHex, activeScene.bgHex);
             drawInkBackdrop(ctx, blobAlpha);
             if (iconsEnabled) {
               paperIcons.draw(ctx, overlayBackdropBright ? "#14161a" : "#f4f2ee");
@@ -3306,6 +3364,7 @@ export function createKineticStage(
       window.removeEventListener("resize", resize);
       window.removeEventListener("storage", onStorage);
       blobMelt.destroy();
+      dropBacklight.destroy();
       inkBlob.destroy();
     },
   };

@@ -446,7 +446,13 @@ function injectTelemetryStyles(): void {
   text-align: right;
 }
 
-.sp-tel-beat {
+.sp-tel-head-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sp-tel-beat,
+.sp-tel-drop {
   padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid rgba(242, 242, 240, 0.18);
@@ -706,10 +712,16 @@ export function createDebugHud(root: HTMLElement): DebugHud {
 
   // ==================== COL 4: AUDIO & PALETTE ====================
   const col4 = makeColumn("Audio & Palette");
+  const headPills = document.createElement("span");
+  headPills.className = "sp-tel-head-pills";
+  const dropPill = document.createElement("span");
+  dropPill.className = "sp-tel-drop";
+  dropPill.textContent = "DROP";
   const beatPill = document.createElement("span");
   beatPill.className = "sp-tel-beat";
   beatPill.textContent = "BEAT";
-  col4.head.appendChild(beatPill);
+  headPills.append(dropPill, beatPill);
+  col4.head.appendChild(headPills);
 
   const barsWrap = document.createElement("div");
   barsWrap.className = "sp-tel-bars";
@@ -802,6 +814,7 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   let prevHighW = "";
   let prevRmsW = "";
   let prevBeatStyleKey = "";
+  let prevDropStyleKey = "";
 
   const setText = (el: HTMLElement, next: string) => {
     if (el.textContent !== next) el.textContent = next;
@@ -1036,6 +1049,37 @@ export function createDebugHud(root: HTMLElement): DebugHud {
         beatPill.style.borderColor = "rgba(242, 242, 240, 0.18)";
         beatPill.style.color = "rgba(242, 242, 240, 0.42)";
         beatPill.style.opacity = "1";
+      }
+
+      if (stageInfo.dropFlash > 0.02) {
+        const op = (0.5 + Math.min(1, stageInfo.dropFlash) * 0.5).toFixed(2);
+        const key = `flash:${op}`;
+        setText(dropPill, "DROP");
+        if (prevDropStyleKey !== key) {
+          prevDropStyleKey = key;
+          dropPill.style.background = "#f2f2f0";
+          dropPill.style.borderColor = "#f2f2f0";
+          dropPill.style.color = "#141416";
+          dropPill.style.opacity = op;
+        }
+      } else if (stageInfo.dropCooldownSec > 0.1) {
+        setText(dropPill, `DROP ${Math.ceil(stageInfo.dropCooldownSec)}s`);
+        if (prevDropStyleKey !== "cool") {
+          prevDropStyleKey = "cool";
+          dropPill.style.background = "#0f0f11";
+          dropPill.style.borderColor = "rgba(242, 242, 240, 0.24)";
+          dropPill.style.color = "rgba(242, 242, 240, 0.62)";
+          dropPill.style.opacity = "1";
+        }
+      } else {
+        setText(dropPill, "DROP");
+        if (prevDropStyleKey !== "idle") {
+          prevDropStyleKey = "idle";
+          dropPill.style.background = "#0f0f11";
+          dropPill.style.borderColor = "rgba(242, 242, 240, 0.18)";
+          dropPill.style.color = "rgba(242, 242, 240, 0.42)";
+          dropPill.style.opacity = "1";
+        }
       }
 
       if (swBg.hex.textContent !== theme.bg) {

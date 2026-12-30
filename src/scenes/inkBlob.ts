@@ -93,28 +93,48 @@ float fbm(vec2 p) {
   return val;
 }
 
-void main() {
-  vec2 aspect = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
-  vec2 p = (v_uv - u_center) * aspect;
-
-  // Radial coordinates for organic rounded lobes
-  float dist = length(p);
-  float angle = atan(p.y, p.x);
+float blobSignedDist(vec2 lp, float baseRad, float scale, float phase, out float outRadius) {
+  float dist = length(lp);
+  float angle = atan(lp.y, lp.x);
   vec2 dir = vec2(cos(angle), sin(angle));
 
   // Low-frequency smooth angular breathing lobes (no jagged spikes)
   float lobeWave =
-      0.065 * sin(angle * 3.0 + u_time * 0.45) +
-      0.048 * sin(angle * 5.0 - u_time * 0.34) +
-      0.032 * cos(angle * 7.0 + u_time * 0.22);
+      0.065 * sin(angle * 3.0 + u_time * 0.45 + phase) +
+      0.048 * sin(angle * 5.0 - u_time * 0.34 + phase * 1.3) +
+      0.032 * cos(angle * 7.0 + u_time * 0.22 - phase * 0.7);
 
-  float noiseLobe = (fbm(dir * 1.45 + vec2(u_time * 0.14, -u_time * 0.11)) - 0.5) * 0.20;
+  float noiseLobe =
+      (fbm(dir * 1.45 + vec2(u_time * 0.14 + phase, -u_time * 0.11 - phase * 0.6)) - 0.5) * 0.20;
   float breath = 1.0 + u_bass * 0.14 + u_rms * 0.05;
-  float baseRadius = 0.34 * u_scale * breath;
-  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * u_scale;
-  float radius = max(0.06, baseRadius + lobePush);
+  float radScale = baseRad / 0.34;
+  float baseRadius = baseRad * scale * breath;
+  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * scale * (0.35 + 0.65 * radScale);
+  outRadius = max(0.012, baseRadius + lobePush);
+  return dist - outRadius;
+}
 
-  float edgeDist = dist - radius;
+void main() {
+  vec2 aspect = vec2(u_resolution.x / max(1.0, u_resolution.y), 1.0);
+  vec2 p = (v_uv - u_center) * aspect;
+
+  // Main big blob + 3 smaller reactive satellite blobs around it
+  float rMain, rTL, rBR, rTR;
+  float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, rMain);
+
+  vec2 cTL = vec2(-0.46, 0.26) * u_scale * (1.0 + u_bass * 0.06)
+           + vec2(sin(u_time * 0.38 + 1.1), cos(u_time * 0.31 + 0.4)) * 0.018 * u_scale;
+  float dTL = blobSignedDist(p - cTL, 0.072, u_scale, 2.1, rTL);
+
+  vec2 cBR = vec2(0.45, -0.24) * u_scale * (1.0 + u_bass * 0.06)
+           + vec2(cos(u_time * 0.35 + 2.4), sin(u_time * 0.42 + 1.7)) * 0.018 * u_scale;
+  float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, rBR);
+
+  vec2 cTR = vec2(0.39, 0.27) * u_scale * (1.0 + u_bass * 0.07)
+           + vec2(sin(u_time * 0.46 + 3.8), cos(u_time * 0.39 + 2.9)) * 0.015 * u_scale;
+  float dTR = blobSignedDist(p - cTR, 0.036, u_scale, 5.7, rTR);
+
+  float edgeDist = min(min(dMain, dTL), min(dBR, dTR));
   float aa = max(0.008, 2.2 / max(1.0, min(u_resolution.x, u_resolution.y)));
   float mask = 1.0 - smoothstep(-aa * 1.4, aa * 1.4, edgeDist);
 
@@ -125,7 +145,7 @@ void main() {
     return;
   }
 
-  // Two-stage domain-warped fBM for liquid ink swirling inside the blob
+  // Two-stage domain-warped fBM for liquid ink swirling inside every blob
   float warpAmt = 1.35 + u_mid * 0.75 + u_rms * 0.55;
   vec2 np = p * (2.6 / max(0.35, u_scale)) + vec2(u_swirl * 0.18, -u_swirl * 0.13);
 
@@ -145,8 +165,12 @@ void main() {
   vec3 col = mix(u_color1, u_color2, smoothstep(0.18, 0.62, f));
   col = mix(col, u_color3, smoothstep(0.55, 0.90, length(q) * 0.65 + r.x * 0.35));
 
-  // Subtle internal depth shading + silky gloss band
-  float interiorDepth = smoothstep(0.0, -radius * 0.85, edgeDist);
+  // Normalize internal depth shading per blob so smaller blobs stay just as vibrant
+  float depthMain = smoothstep(0.0, -rMain * 0.85, dMain);
+  float depthTL = smoothstep(0.0, -rTL * 0.85, dTL);
+  float depthBR = smoothstep(0.0, -rBR * 0.85, dBR);
+  float depthTR = smoothstep(0.0, -rTR * 0.85, dTR);
+  float interiorDepth = max(max(depthMain, depthTL), max(depthBR, depthTR));
   col *= 0.82 + 0.24 * interiorDepth;
 
   float sheen = smoothstep(0.45, 0.78, fbm(np * 1.4 + r * 0.8 - vec2(0.4, 0.6)));

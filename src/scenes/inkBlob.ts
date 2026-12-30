@@ -143,10 +143,10 @@ void main() {
   float aa = max(0.008, 2.2 / max(1.0, min(u_resolution.x, u_resolution.y)));
   float mask = 1.0 - smoothstep(-aa * 1.4, aa * 1.4, edgeDist);
 
-  // Continuous finite-support outer aura falloff (tapers smoothly all the way to 0.0)
+  // Tighter continuous finite-support outer aura falloff (lands cleanly at 0.0)
   float dOut = max(0.0, edgeDist);
-  float auraWindow = smoothstep(0.38, 0.0, dOut);
-  float aura = exp(-dOut * 11.5) * auraWindow * auraWindow * (0.09 + u_high * 0.18);
+  float auraWindow = smoothstep(0.24, 0.0, dOut);
+  float aura = exp(-dOut * 14.5) * auraWindow * auraWindow * (0.09 + u_high * 0.18);
   if (mask <= 0.0 && aura <= 0.0) {
     fragColor = vec4(0.0);
     return;
@@ -208,7 +208,7 @@ void main() {
   }
 
   // Triangular-PDF Interleaved Gradient Noise dithering in straight RGB & alpha
-  // to break up 8-bit contour banding on secondary / lower-bit-depth displays
+  // Boosted gently in the low-alpha tail (alpha < 0.25), tapered cleanly at 0 and in the core
   vec3 straightRgb = clamp(premulRgb / finalA, 0.0, 1.0);
   float ditherA = ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + vec2(47.0, 17.0)) - 1.0;
   vec3 ditherRgb = vec3(
@@ -217,9 +217,12 @@ void main() {
     ign(gl_FragCoord.xy + vec2(53.9, 13.7)) + ign(gl_FragCoord.xy + vec2(37.3, 83.1)) - 1.0
   );
 
-  float alphaAmp = mix(1.35, 0.85, smoothstep(0.0, 0.25, finalA)) / 255.0;
+  float tailFactor = 1.0 - smoothstep(0.0, 0.25, finalA);
+  float edgeFade = smoothstep(0.0, 0.012, finalA);
+  float alphaAmp = mix(0.65, 1.85, tailFactor) * edgeFade / 255.0;
+  float rgbAmp = mix(0.65, 1.25, tailFactor) / 255.0;
   float ditheredA = clamp(finalA + ditherA * alphaAmp, 0.0, 1.0);
-  vec3 ditheredRgb = clamp(straightRgb + ditherRgb * (0.85 / 255.0), 0.0, 1.0);
+  vec3 ditheredRgb = clamp(straightRgb + ditherRgb * rgbAmp, 0.0, 1.0);
 
   // Re-premultiply consistently after dithering (guarantees rgb <= alpha, no dark halo)
   fragColor = vec4(ditheredRgb * ditheredA, ditheredA);

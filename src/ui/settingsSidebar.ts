@@ -1,4 +1,4 @@
-import type { TransitionMode } from "../scenes/kineticStage";
+import type { SpokenWordMode, TransitionMode } from "../scenes/kineticStage";
 import { DISPLAY_FONTS, type DisplayFontId } from "../styles/fonts";
 import type { PresetMode } from "../styles/presets";
 
@@ -22,6 +22,7 @@ export interface SettingsSidebarCallbacks {
   onChangeBlobSize(size: number): void;
   onToggleIcons(): void;
   onSelectPresetMode(mode: PresetMode): void;
+  onSelectSpokenWordMode(mode: SpokenWordMode): void;
   onSelectFont(id: DisplayFontId): void;
   onCycleFont(step: 1 | -1): void;
   onToggleTelemetry(): void;
@@ -42,6 +43,7 @@ export interface SettingsSidebarState {
   blobSize: number;
   iconsEnabled: boolean;
   presetMode: PresetMode;
+  spokenWordMode: SpokenWordMode;
   fontId: DisplayFontId;
   fontLabel: string;
   telemetryEnabled: boolean;
@@ -792,7 +794,28 @@ export function createSettingsSidebar(
     cb.onToggleNsfw,
     "OFF censors explicit words with a cardstock sticker; ON shows them uncensored."
   );
-  extrasGroup.append(iconsRow.row, zoomRow.row, nsfwRow.row);
+  const spokenRow = document.createElement("div");
+  spokenRow.className = "sp-row";
+  spokenRow.title = "Group 2–3 sentences per slide for podcasts and transcripts (auto on YouTube).";
+  const spokenLbl = document.createElement("span");
+  spokenLbl.className = "sp-row-label";
+  spokenLbl.textContent = "Spoken Word";
+  const spokenSeg = document.createElement("div");
+  spokenSeg.className = "sp-seg-3";
+  const spokenBtns = new Map<SpokenWordMode, HTMLButtonElement>();
+  for (const [id, label] of [
+    ["auto", "Auto"],
+    ["on", "ON"],
+    ["off", "OFF"],
+  ] as const) {
+    const b = makeBtn(label, () => cb.onSelectSpokenWordMode(id));
+    b.style.padding = "3px 7px";
+    b.style.fontSize = "10.5px";
+    spokenBtns.set(id, b);
+    spokenSeg.appendChild(b);
+  }
+  spokenRow.append(spokenLbl, spokenSeg);
+  extrasGroup.append(iconsRow.row, zoomRow.row, nsfwRow.row, spokenRow);
 
   displayPane.append(presetField, fontField, transField, inkGroup, extrasGroup);
 
@@ -1019,6 +1042,7 @@ export function createSettingsSidebar(
         s.blobSize.toFixed(2),
         s.iconsEnabled ? 1 : 0,
         s.presetMode,
+        s.spokenWordMode,
         s.fontId,
         s.telemetryEnabled ? 1 : 0,
       ].join("|");
@@ -1046,6 +1070,9 @@ export function createSettingsSidebar(
       setToggleVisual(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
       setToggleVisual(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
       setToggleVisual(nsfwRow.btn, s.nsfwEnabled, s.nsfwEnabled ? "ON" : "OFF", "crimson");
+      spokenBtns.forEach((btn, id) => {
+        btn.classList.toggle("is-active", id === s.spokenWordMode);
+      });
 
       // Overlay tab
       setToggleVisual(overlayBtn, s.overlayEnabled, s.overlayEnabled ? "ON" : "OFF");

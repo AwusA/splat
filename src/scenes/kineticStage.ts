@@ -65,6 +65,7 @@ import { createInkBlob } from "./inkBlob";
 export type GapStage = "active" | "hold" | "exit" | "interlude";
 export type IconSpawnStatus = "none" | "waiting" | "spawned" | "cooldown";
 export type TransitionMode = "blob-melt" | "fade" | "wipe";
+export type SpokenWordMode = "auto" | "on" | "off";
 
 export interface KineticStageInfo {
   presetId: PresetId;
@@ -103,6 +104,7 @@ export interface KineticStageInfo {
   fxWord: string;
   dropFlash: number;
   dropCooldownSec: number;
+  spokenWordActive: boolean;
 }
 
 export interface KineticStage {
@@ -129,6 +131,9 @@ export interface KineticStage {
   setFont(id: DisplayFontId): DisplayFont;
   cycleFont(step?: 1 | -1): DisplayFont;
   getActiveFont(): DisplayFont;
+  setSpokenWordMode(mode: SpokenWordMode): void;
+  getSpokenWordMode(): SpokenWordMode;
+  setIsYoutubeTranscript(isYt: boolean): void;
   getInfo(): KineticStageInfo;
   render(frame: SyncFrame, bands: AudioBands, themeProfile: ThemeProfile, beatTriggered: boolean): void;
   destroy(): void;
@@ -248,6 +253,10 @@ const INK_STORAGE_KEY = "splat.inkEnabled";
 const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
 const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
+const SPOKEN_WORD_MODE_STORAGE_KEY = "splat.spokenWordMode";
+const SPOKEN_SLIDE_MAX_CHARS = 190;
+const SPOKEN_ROW_TARGET_CHARS = 42;
+const SPOKEN_MAX_ROWS = 5;
 const GAP_HOLD_MS = 3_200;
 const GAP_FADE_EXIT_MS = 480;
 const GAP_INTERLUDE_MS = 6_500;
@@ -451,6 +460,44 @@ function savePresetMode(mode: PresetMode): void {
   }
 }
 
+function loadSpokenWordMode(): SpokenWordMode {
+  try {
+    const v = window.localStorage.getItem(SPOKEN_WORD_MODE_STORAGE_KEY);
+    if (v === "auto" || v === "on" || v === "off") return v;
+    return "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function saveSpokenWordMode(mode: SpokenWordMode): void {
+  try {
+    window.localStorage.setItem(SPOKEN_WORD_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function splitIntoSpokenRows(words: string[]): string[] {
+  if (words.length === 0) return [];
+  const totalLen = words.join(" ").length;
+  const target = Math.max(24, Math.min(SPOKEN_ROW_TARGET_CHARS, Math.ceil(totalLen / Math.min(SPOKEN_MAX_ROWS, Math.max(2, Math.ceil(totalLen / SPOKEN_ROW_TARGET_CHARS))))));
+  const rows: string[] = [];
+  let cur = "";
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const next = cur ? `${cur} ${w}` : w;
+    if (cur && next.length > target && rows.length < SPOKEN_MAX_ROWS - 1) {
+      rows.push(cur);
+      cur = w;
+    } else {
+      cur = next;
+    }
+  }
+  if (cur) rows.push(cur);
+  return rows;
+}
+
 function detectScript(text: string): ScriptKind {
   if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) {
     return "arabic";
@@ -639,7 +686,8 @@ function buildFullFrameLayout(
   rawText: string,
   targetWidth: number,
   maxHeight: number,
-  font: DisplayFont
+  font: DisplayFont,
+  spokenWord = false
 ): FullFrameLayout {
   const script = detectScript(rawText);
   const isRtl = script === "arabic" || script === "hebrew";
@@ -673,8 +721,11 @@ function buildFullFrameLayout(
     };
   }
 
-  const rowStrings =
-    script === "cjk" && words.length <= 2
+  const rowStrings = spokenWord
+    ? script === "cjk" && words.length <= 2
+      ? splitCjkIntoRows(clean)
+      : splitIntoSpokenRows(words)
+    : script === "cjk" && words.length <= 2
       ? splitCjkIntoRows(clean)
       : splitIntoRhythmicRows(words);
 
@@ -708,10 +759,21 @@ function buildFullFrameLayout(
     maxRefW = Math.max(maxRefW, rw);
   }
 
-  const lineRatio = script === "arabic" ? 1.18 : script === "cjk" ? 1.08 : LINE_HEIGHT_RATIO;
+  const lineRatio = spokenWord
+    ? script === "arabic"
+      ? 1.32
+      : 1.16
+    : script === "arabic"
+      ? 1.18
+      : script === "cjk"
+        ? 1.08
+        : LINE_HEIGHT_RATIO;
   const widthScale = targetWidth / maxRefW;
   const heightCapSize = maxHeight / (rowStrings.length * lineRatio);
-  const fontSize = Math.max(36, Math.min(260, Math.min(refSize * widthScale, heightCapSize)));
+  const rawFit = Math.min(refSize * widthScale, heightCapSize);
+  const fontSize = spokenWord
+    ? Math.max(22, Math.min(Math.min(72, targetWidth * 0.068), rawFit))
+    : Math.max(36, Math.min(260, rawFit));
 
   const fontCss = `${effectiveWeight} ${fontSize.toFixed(1)}px ${effectiveStack}`;
   const parenFontCss = `${effectiveWeight} ${(fontSize * PAREN_SCALE).toFixed(1)}px ${effectiveStack}`;
@@ -1155,6 +1217,10 @@ export function createKineticStage(
         presetId = presetMode;
         layoutDirty = true;
       }
+    } else if (e.key === SPOKEN_WORD_MODE_STORAGE_KEY) {
+      spokenWordMode = loadSpokenWordMode();
+      spokenSlide = null;
+      layoutDirty = true;
     } else if (e.key === "splat:display-font") {
       const next = getSavedDisplayFont();
       activeFont = next;
@@ -1197,6 +1263,32 @@ export function createKineticStage(
 
   let presetMode: PresetMode = loadPresetMode();
   let presetId: PresetId = presetMode === "auto" ? "poster-block" : presetMode;
+  let spokenWordMode: SpokenWordMode = loadSpokenWordMode();
+  let isYoutubeTranscript = false;
+  let spokenSlide: {
+    lines: string[];
+    fullText: string;
+    charStarts: number[];
+    charEnds: number[];
+    totalChars: number;
+    key: string;
+  } | null = null;
+  let spokenSegIdx = 0;
+
+  // Instrument-inspired ink blob deformation state (strongest during gaps/interludes)
+  let interludeMix = 0.22;
+  let prevRawBass = 0;
+  let squashVal = 0;
+  let squashVel = 0;
+  let squashSign = 1;
+  let midSwell = 0;
+  let midHighBase = 0;
+  let gritEnv = 0;
+  let shimmerEnv = 0;
+
+  const isSpokenWordActive = (): boolean =>
+    spokenWordMode === "on" || (spokenWordMode === "auto" && isYoutubeTranscript);
+
   let activeFont: DisplayFont = getSavedDisplayFont();
   let lastTrackKey = "";
 
@@ -1266,8 +1358,12 @@ export function createKineticStage(
   const pickNextMove = (
     currentPreset: PresetId,
     prevMove: LayoutMove,
-    highEnergy: boolean
+    highEnergy: boolean,
+    spokenWord = false
   ): Exclude<LayoutMove, "instrumental-poster"> => {
+    if (spokenWord) {
+      return "poster-knockout";
+    }
     if (isOverlay) {
       return prevMove === "poster-knockout" ? "staggered-cascade" : "poster-knockout";
     }
@@ -1291,22 +1387,31 @@ export function createKineticStage(
     rawLine: string,
     theme: ResolvedTheme,
     nowSec: number,
-    initialProgress: number
+    initialProgress: number,
+    spokenWord = false
   ): SceneSnapshot => {
-    const isCascade = move === "staggered-cascade";
+    const isCascade = !spokenWord && move === "staggered-cascade";
     const scaleMult = isOverlay ? overlayTextScale : 1.0;
-    const targetW = isOverlay
-      ? Math.min(width * 0.88, width * 0.80 * scaleMult)
-      : width * (isCascade ? 0.72 : 0.84);
-    const maxH = isOverlay
-      ? Math.min(height * 0.72, height * 0.66 * scaleMult)
-      : height * 0.74;
+    const targetW = spokenWord
+      ? isOverlay
+        ? Math.min(width * 0.90, width * 0.84 * scaleMult)
+        : width * 0.78
+      : isOverlay
+        ? Math.min(width * 0.88, width * 0.80 * scaleMult)
+        : width * (isCascade ? 0.72 : 0.84);
+    const maxH = spokenWord
+      ? isOverlay
+        ? Math.min(height * 0.78, height * 0.72 * scaleMult)
+        : height * 0.70
+      : isOverlay
+        ? Math.min(height * 0.72, height * 0.66 * scaleMult)
+        : height * 0.74;
     if (detectScript(rawLine) === "arabic") {
       void ensureArabicFontLoaded().then(() => {
         layoutDirty = true;
       });
     }
-    const layout = buildFullFrameLayout(c, rawLine, targetW, maxH, activeFont);
+    const layout = buildFullFrameLayout(c, rawLine, targetW, maxH, activeFont, spokenWord);
 
     const accent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
     const useAltBar = lineCounter % 2 === 1;
@@ -2513,6 +2618,24 @@ export function createKineticStage(
     getActiveFont(): DisplayFont {
       return activeFont;
     },
+    setSpokenWordMode(mode: SpokenWordMode): void {
+      spokenWordMode = mode;
+      saveSpokenWordMode(mode);
+      spokenSlide = null;
+      layoutDirty = true;
+    },
+    getSpokenWordMode(): SpokenWordMode {
+      return spokenWordMode;
+    },
+    setIsYoutubeTranscript(isYt: boolean): void {
+      if (isYoutubeTranscript !== isYt) {
+        isYoutubeTranscript = isYt;
+        spokenSlide = null;
+        if (spokenWordMode === "auto") {
+          layoutDirty = true;
+        }
+      }
+    },
     getInfo(): KineticStageInfo {
       const cooldownRemMs = Math.max(
         0,
@@ -2570,6 +2693,7 @@ export function createKineticStage(
         fxWord: activeScene?.wordFx ? activeScene.wordFx.word : "",
         dropFlash: dropDetector.getIntensity(),
         dropCooldownSec: dropDetector.getCooldownSec(),
+        spokenWordActive: isSpokenWordActive(),
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -2604,6 +2728,9 @@ export function createKineticStage(
         pendingIcon = null;
         lastLineText = "";
         lastSegmentKey = "";
+        spokenSlide = null;
+        spokenSegIdx = 0;
+        isYoutubeTranscript = false;
         trackHasHadLyrics = false;
         isChorusRepeat = false;
         seenLinesInTrack = new Set<string>();
@@ -2692,6 +2819,50 @@ export function createKineticStage(
       const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
       const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
 
+      // Instrument-inspired ink blob deformations (strongest during gaps/interludes)
+      const targetMix = inStage3 ? 1.0 : inStage2 ? 0.72 : 0.22;
+      interludeMix += (targetMix - interludeMix) * (1 - Math.exp(-2.8 * dt));
+
+      const rawBass = Math.max(0, Math.min(1, bands.bass));
+      const bassDelta = Math.max(0, rawBass - prevRawBass);
+      prevRawBass = rawBass;
+      if (bassDelta > 0.08 || (beatTriggered && rawBass > 0.24)) {
+        const kickAmp = Math.max(bassDelta * 2.2, rawBass * 0.55);
+        squashVel += squashSign * Math.min(4.2, kickAmp * 3.8);
+        squashSign = -squashSign;
+      }
+      // Damped spring rebound (omega = 19.0, zeta = 0.42)
+      const sqOmega = 19.0;
+      const sqZeta = 0.42;
+      const sqSteps = dt > 0.02 ? 2 : 1;
+      const sqH = dt / sqSteps;
+      for (let i = 0; i < sqSteps; i++) {
+        const acc = -sqOmega * sqOmega * squashVal - 2 * sqZeta * sqOmega * squashVel;
+        squashVel += acc * sqH;
+        squashVal += squashVel * sqH;
+      }
+      squashVal = Math.max(-0.22, Math.min(0.22, squashVal));
+
+      // Sustained mid harmonic radial expansion
+      const midTarget = Math.max(0, Math.min(1, bands.mid));
+      const midTau = midTarget > midSwell ? 0.35 : 0.85;
+      midSwell += (midTarget - midSwell) * (1 - Math.exp(-dt / midTau));
+
+      // Mid-high transient / guitar-snare roughness & warp fuzz
+      const mh = Math.max(0, Math.min(1, bands.mid * 0.55 + bands.high * 0.45));
+      midHighBase += (mh - midHighBase) * (1 - Math.exp(-dt / 0.65));
+      const gritTarget = Math.min(
+        1,
+        Math.max(0, mh - midHighBase) * 2.6 + Math.max(0, mh - 0.24) * 1.15
+      );
+      const gritTau = gritTarget > gritEnv ? 0.045 : 0.22;
+      gritEnv += (gritTarget - gritEnv) * (1 - Math.exp(-dt / gritTau));
+
+      // High-frequency airy shimmer & faster satellite drift
+      const highTarget = Math.max(0, Math.min(1, bands.high));
+      const highTau = highTarget > shimmerEnv ? 0.04 : 0.18;
+      shimmerEnv += (highTarget - shimmerEnv) * (1 - Math.exp(-dt / highTau));
+
       if (inkEnabled && inkBlob.isAvailable()) {
         const blobAccent = presetId === "high-contrast" ? "#ffe600" : theme.accent;
         const blobAccent2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
@@ -2706,7 +2877,13 @@ export function createKineticStage(
           blobCenterX,
           blobCenterY,
           moodSnapshot.reactivityScale * blobReactivityBoost,
-          moodSnapshot.saturationScale
+          moodSnapshot.saturationScale,
+          {
+            squash: squashVal * interludeMix,
+            swell: midSwell * interludeMix,
+            grit: gritEnv * interludeMix,
+            shimmer: shimmerEnv * interludeMix,
+          }
         );
       }
 
@@ -2941,6 +3118,8 @@ export function createKineticStage(
           activeScene = null;
           pendingIcon = null;
           lastLineText = "";
+          spokenSlide = null;
+          spokenSegIdx = 0;
           lastMove = inStage3 ? "instrumental-poster" : lastMove;
 
           if (isOverlay) {
@@ -3014,23 +3193,86 @@ export function createKineticStage(
         }
       } else {
         currentGapStage = "active";
-        const seg = resolveDisplayedSegment(frame.currentLine, frame.lineProgress);
-        const segKey = `${frame.currentLine}#${seg.partIdx}`;
+        const spokenActive = isSpokenWordActive();
         const rawLineChanged = frame.currentLine !== lastLineText;
+
+        let segText = "";
+        let segProgress = 0;
+        let segKey = "";
+
+        if (spokenActive) {
+          const curTrim = frame.currentLine.trim();
+          const nextTrim = frame.nextLine.trim();
+          if (spokenSlide && spokenSlide.lines.length > 1 && curTrim === spokenSlide.lines[1]) {
+            // Advance seamlessly onto the second half of the active slide without melting
+            spokenSegIdx = 1;
+          } else if (rawLineChanged || !spokenSlide) {
+            const lines =
+              nextTrim &&
+              nextTrim !== curTrim &&
+              curTrim.length + 1 + nextTrim.length <= SPOKEN_SLIDE_MAX_CHARS
+                ? [curTrim, nextTrim]
+                : [curTrim];
+            const charStarts: number[] = [];
+            const charEnds: number[] = [];
+            let cursor = 0;
+            for (let i = 0; i < lines.length; i++) {
+              if (i > 0) cursor += 1;
+              charStarts.push(cursor);
+              cursor += Math.max(1, lines[i].length);
+              charEnds.push(cursor);
+            }
+            const fullText = lines.join(" ");
+            spokenSlide = {
+              lines,
+              fullText,
+              charStarts,
+              charEnds,
+              totalChars: Math.max(1, fullText.length),
+              key: `sw:${fullText}`,
+            };
+            spokenSegIdx = 0;
+          }
+          const idx = Math.min(spokenSegIdx, spokenSlide.lines.length - 1);
+          const span = Math.max(1, spokenSlide.charEnds[idx] - spokenSlide.charStarts[idx]);
+          segText = spokenSlide.fullText;
+          segProgress = Math.max(
+            0,
+            Math.min(
+              1,
+              (spokenSlide.charStarts[idx] + Math.max(0, Math.min(1, frame.lineProgress)) * span) /
+                spokenSlide.totalChars
+            )
+          );
+          segKey = spokenSlide.key;
+        } else {
+          spokenSlide = null;
+          spokenSegIdx = 0;
+          const seg = resolveDisplayedSegment(frame.currentLine, frame.lineProgress);
+          segText = seg.text;
+          segProgress = seg.progress;
+          segKey = `${frame.currentLine}#${seg.partIdx}`;
+        }
+
         const lineChanged = segKey !== lastSegmentKey;
 
         if (!lineChanged && layoutDirty && activeScene) {
           // Font switch, overlay scale, or resize mid-line: re-measure in place without restarting sweep or wipe.
-          const isCascade = activeScene.move === "staggered-cascade";
+          const isCascade = !spokenActive && activeScene.move === "staggered-cascade";
           const scaleMult = isOverlay ? overlayTextScale : 1.0;
-          const targetW = width * (isCascade ? 0.72 : 0.84) * Math.min(1.12, scaleMult);
-          const maxH = height * 0.74 * Math.min(1.18, scaleMult);
+          const targetW = spokenActive
+            ? width * (isOverlay ? 0.84 : 0.78)
+            : width * (isCascade ? 0.72 : 0.84) * Math.min(1.12, scaleMult);
+          const maxH = spokenActive
+            ? height * (isOverlay ? 0.72 : 0.70)
+            : height * 0.74 * Math.min(1.18, scaleMult);
           activeScene.layout = buildFullFrameLayout(
             ctx,
-            seg.text,
+            segText,
             targetW,
             maxH,
-            activeFont
+            activeFont,
+            spokenActive
           );
           activeScene.punctTriggerProgress = activeScene.layout.punctTriggerProgress;
           activeScene.airQuotes = activeScene.layout.airQuotePairs.map(() => ({
@@ -3087,7 +3329,7 @@ export function createKineticStage(
           lastSegmentKey = segKey;
           layoutDirty = false;
           lineCounter += 1;
-          smoothedProgress = Math.max(0, Math.min(1, seg.progress));
+          smoothedProgress = Math.max(0, Math.min(1, segProgress));
           // Score lyric valence & pacing ONCE per new raw line (never per frame)
           if (rawLineChanged) {
             moodEngine.onNewLine(frame.currentLine, prevGapElapsedMs);
@@ -3095,9 +3337,9 @@ export function createKineticStage(
           }
 
           const highEnergy = sRms > 0.32 || sBass > 0.5;
-          const move = pickNextMove(presetId, lastMove, highEnergy);
+          const move = pickNextMove(presetId, lastMove, highEnergy, spokenActive);
           lastMove = move;
-          activeScene = makeScene(ctx, move, seg.text, theme, nowSec, smoothedProgress);
+          activeScene = makeScene(ctx, move, segText, theme, nowSec, smoothedProgress, spokenActive);
 
           // Pre-compute at most 1 winning semantic icon match + exact (x, y) on its row
           const isCascade = move === "staggered-cascade";
@@ -3204,7 +3446,7 @@ export function createKineticStage(
             }
           }
         } else if (frame.isPlaying) {
-          const rawTarget = Math.max(0, Math.min(1, seg.progress));
+          const rawTarget = Math.max(0, Math.min(1, segProgress));
           if (rawTarget + 0.15 < smoothedProgress) {
             smoothedProgress = rawTarget;
           } else {

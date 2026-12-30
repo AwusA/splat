@@ -7,6 +7,13 @@ export interface SmoothedBands {
   rms: number;
 }
 
+export interface BlobDeform {
+  squash: number;   // [-0.22, 0.22] bass-hit squash & stretch spring
+  swell: number;    // [0, 1] sustained mid harmonic radial expansion
+  grit: number;     // [0, 1] mid-high transient / guitar-snare edge turbulence & warp fuzz
+  shimmer: number;  // [0, 1] high-frequency airy shimmer & faster satellite flutter
+}
+
 export interface InkBlobRenderer {
   canvas: HTMLCanvasElement;
   isAvailable(): boolean;
@@ -21,7 +28,8 @@ export interface InkBlobRenderer {
     centerXNorm: number,
     centerYNorm: number,
     reactivityScale?: number,
-    saturationScale?: number
+    saturationScale?: number,
+    deform?: BlobDeform
   ): void;
   destroy(): void;
 }
@@ -50,6 +58,7 @@ out vec4 fragColor;
 uniform vec2 u_resolution;
 uniform vec2 u_center;
 uniform float u_time;
+uniform float u_sat_time;
 uniform float u_swirl;
 uniform float u_bass;
 uniform float u_mid;
@@ -57,6 +66,10 @@ uniform float u_high;
 uniform float u_rms;
 uniform float u_scale;
 uniform float u_saturation;
+uniform float u_squash;
+uniform float u_swell;
+uniform float u_grit;
+uniform float u_shimmer;
 uniform vec3 u_color1;
 uniform vec3 u_color2;
 uniform vec3 u_color3;
@@ -93,12 +106,22 @@ float fbm(vec2 p) {
   return val;
 }
 
-float blobSignedDist(vec2 lp, float baseRad, float scale, float phase, out float outRadius) {
-  float dist = length(lp);
-  float angle = atan(lp.y, lp.x);
+float blobSignedDist(
+  vec2 lp,
+  float baseRad,
+  float scale,
+  float phase,
+  float squashAmt,
+  out float outRadius
+) {
+  // Area-preserving vertical/horizontal squash-and-stretch on bass hits
+  vec2 sp = lp * vec2(1.0 - squashAmt, 1.0 + squashAmt);
+  float dist = length(sp);
+  float angle = atan(sp.y, sp.x);
   vec2 dir = vec2(cos(angle), sin(angle));
 
-  // Low-frequency smooth angular breathing lobes (no jagged spikes)
+  // Low-frequency smooth angular breathing lobes (softened gently during sustained mid swells)
+  float lobeSoft = 1.0 - u_swell * 0.18;
   float lobeWave =
       0.065 * sin(angle * 3.0 + u_time * 0.45 + phase) +
       0.048 * sin(angle * 5.0 - u_time * 0.34 + phase * 1.3) +
@@ -106,10 +129,15 @@ float blobSignedDist(vec2 lp, float baseRad, float scale, float phase, out float
 
   float noiseLobe =
       (fbm(dir * 1.45 + vec2(u_time * 0.14 + phase, -u_time * 0.11 - phase * 0.6)) - 0.5) * 0.20;
-  float breath = 1.0 + u_bass * 0.14 + u_rms * 0.05;
+
+  // Mid-high transient / guitar-snare edge turbulence & roughness
+  float gritEdge =
+      (fbm(dir * 6.2 + vec2(u_time * 1.35 + phase, -u_time * 1.1 - phase * 0.4)) - 0.5) * 0.13 * u_grit;
+
+  float breath = 1.0 + u_bass * 0.14 + u_rms * 0.05 + u_swell * 0.22;
   float radScale = baseRad / 0.34;
   float baseRadius = baseRad * scale * breath;
-  float lobePush = (lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * scale * radScale;
+  float lobePush = ((lobeWave + noiseLobe) * (0.85 + u_bass * 0.55) * lobeSoft + gritEdge) * scale * radScale;
   outRadius = max(baseRad * 0.25 * scale, baseRadius + lobePush);
   return dist - outRadius;
 }
@@ -125,19 +153,20 @@ void main() {
 
   // Main big blob + 3 smaller reactive satellite blobs around it
   float rMain, rTL, rBR, rTR;
-  float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, rMain);
+  float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, u_squash, rMain);
 
-  vec2 cTL = vec2(-0.48, 0.27) * u_scale * (1.0 + u_bass * 0.06)
-           + vec2(sin(u_time * 0.38 + 1.1), cos(u_time * 0.31 + 0.4)) * 0.018 * u_scale;
-  float dTL = blobSignedDist(p - cTL, 0.072, u_scale, 2.1, rTL);
+  float satDrift = (0.018 + 0.024 * u_shimmer) * u_scale;
+  vec2 cTL = vec2(-0.48, 0.27) * u_scale * (1.0 + u_bass * 0.06 + u_swell * 0.08)
+           + vec2(sin(u_sat_time * 0.58 + 1.1), cos(u_sat_time * 0.49 + 0.4)) * satDrift;
+  float dTL = blobSignedDist(p - cTL, 0.072, u_scale, 2.1, u_squash * 0.45, rTL);
 
-  vec2 cBR = vec2(0.50, -0.26) * u_scale * (1.0 + u_bass * 0.06)
-           + vec2(cos(u_time * 0.35 + 2.4), sin(u_time * 0.42 + 1.7)) * 0.018 * u_scale;
-  float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, rBR);
+  vec2 cBR = vec2(0.50, -0.26) * u_scale * (1.0 + u_bass * 0.06 + u_swell * 0.08)
+           + vec2(cos(u_sat_time * 0.54 + 2.4), sin(u_sat_time * 0.63 + 1.7)) * satDrift;
+  float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, u_squash * 0.45, rBR);
 
-  vec2 cTR = vec2(0.46, 0.30) * u_scale * (1.0 + u_bass * 0.07)
-           + vec2(sin(u_time * 0.46 + 3.8), cos(u_time * 0.39 + 2.9)) * 0.015 * u_scale;
-  float dTR = blobSignedDist(p - cTR, 0.036, u_scale, 5.7, rTR);
+  vec2 cTR = vec2(0.46, 0.30) * u_scale * (1.0 + u_bass * 0.07 + u_swell * 0.09)
+           + vec2(sin(u_sat_time * 0.71 + 3.8), cos(u_sat_time * 0.60 + 2.9)) * (satDrift * 0.88);
+  float dTR = blobSignedDist(p - cTR, 0.036, u_scale, 5.7, u_squash * 0.45, rTR);
 
   float edgeDist = min(min(dMain, dTL), min(dBR, dTR));
   float aa = max(0.008, 2.2 / max(1.0, min(u_resolution.x, u_resolution.y)));
@@ -153,7 +182,7 @@ void main() {
   }
 
   // Two-stage domain-warped fBM for liquid ink swirling inside every blob
-  float warpAmt = 1.35 + u_mid * 0.75 + u_rms * 0.55;
+  float warpAmt = 1.35 + u_mid * 0.75 + u_rms * 0.55 + u_grit * 0.95;
   vec2 np = p * (2.6 / max(0.35, u_scale)) + vec2(u_swirl * 0.18, -u_swirl * 0.13);
 
   vec2 q = vec2(
@@ -183,10 +212,11 @@ void main() {
   float sheen = smoothstep(0.45, 0.78, fbm(np * 1.4 + r * 0.8 - vec2(0.4, 0.6)));
   col += vec3(0.06, 0.06, 0.08) * sheen;
 
-  // Soft luminous rim highlight driven by smoothed highs
+  // Soft luminous rim highlight driven by smoothed highs + airy shimmer
   float rim = smoothstep(-0.075, -0.002, edgeDist) * (1.0 - smoothstep(-0.002, 0.025, edgeDist));
+  float rimShimmer = 0.68 + 0.32 * sin(atan(p.y, p.x) * 19.0 + u_time * 6.0);
   vec3 rimColor = mix(u_color2, vec3(1.0), 0.45);
-  col += rimColor * rim * (0.22 + u_high * 0.48);
+  col += rimColor * rim * (0.22 + u_high * 0.48 + u_shimmer * 0.34 * rimShimmer);
 
   // Mood-driven luma-based saturation scaling
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -339,6 +369,7 @@ export function createInkBlob(): InkBlobRenderer {
   const locResolution = gl.getUniformLocation(program, "u_resolution");
   const locCenter = gl.getUniformLocation(program, "u_center");
   const locTime = gl.getUniformLocation(program, "u_time");
+  const locSatTime = gl.getUniformLocation(program, "u_sat_time");
   const locSwirl = gl.getUniformLocation(program, "u_swirl");
   const locBass = gl.getUniformLocation(program, "u_bass");
   const locMid = gl.getUniformLocation(program, "u_mid");
@@ -346,11 +377,16 @@ export function createInkBlob(): InkBlobRenderer {
   const locRms = gl.getUniformLocation(program, "u_rms");
   const locScale = gl.getUniformLocation(program, "u_scale");
   const locSaturation = gl.getUniformLocation(program, "u_saturation");
+  const locSquash = gl.getUniformLocation(program, "u_squash");
+  const locSwell = gl.getUniformLocation(program, "u_swell");
+  const locGrit = gl.getUniformLocation(program, "u_grit");
+  const locShimmer = gl.getUniformLocation(program, "u_shimmer");
   const locColor1 = gl.getUniformLocation(program, "u_color1");
   const locColor2 = gl.getUniformLocation(program, "u_color2");
   const locColor3 = gl.getUniformLocation(program, "u_color3");
 
   let timeAcc = 0;
+  let satTimeAcc = 0;
   let swirlAcc = 0;
   let curW = 0;
   let curH = 0;
@@ -369,7 +405,8 @@ export function createInkBlob(): InkBlobRenderer {
       centerXNorm,
       centerYNorm,
       reactivityScale = 1.0,
-      saturationScale = 1.0
+      saturationScale = 1.0,
+      deform
     ): void {
       // 0.75x internal resolution keeps soft organic blob silky at 60fps.
       const targetW = Math.max(64, Math.floor(width * 0.75));
@@ -388,9 +425,14 @@ export function createInkBlob(): InkBlobRenderer {
       const rMid = Math.min(1.0, bands.mid * react);
       const rHigh = Math.min(1.0, bands.high * (0.75 + 0.25 * react));
       const rRms = Math.min(1.0, bands.rms * react);
+      const dSquash = Math.max(-0.22, Math.min(0.22, deform?.squash ?? 0));
+      const dSwell = Math.max(0, Math.min(1.0, deform?.swell ?? 0));
+      const dGrit = Math.max(0, Math.min(1.0, deform?.grit ?? 0));
+      const dShimmer = Math.max(0, Math.min(1.0, deform?.shimmer ?? 0));
 
       timeAcc += dtSec * (0.68 + rRms * 0.5) * (0.65 + 0.35 * react);
-      swirlAcc += dtSec * (0.48 + rMid * 1.15 + rRms * 0.85) * react;
+      satTimeAcc += dtSec * (0.65 + dShimmer * 2.6);
+      swirlAcc += dtSec * (0.48 + rMid * 1.15 + rRms * 0.85 + dGrit * 0.55) * react;
 
       const c1 = rgbToUnitVec3(accentHex);
       const c2 = rgbToUnitVec3(accent2Hex);
@@ -405,6 +447,7 @@ export function createInkBlob(): InkBlobRenderer {
       gl.uniform2f(locResolution, targetW, targetH);
       gl.uniform2f(locCenter, centerXNorm, 1.0 - centerYNorm);
       gl.uniform1f(locTime, timeAcc);
+      gl.uniform1f(locSatTime, satTimeAcc);
       gl.uniform1f(locSwirl, swirlAcc);
       gl.uniform1f(locBass, rBass);
       gl.uniform1f(locMid, rMid);
@@ -412,6 +455,10 @@ export function createInkBlob(): InkBlobRenderer {
       gl.uniform1f(locRms, rRms);
       gl.uniform1f(locScale, scale);
       gl.uniform1f(locSaturation, sat);
+      gl.uniform1f(locSquash, dSquash);
+      gl.uniform1f(locSwell, dSwell);
+      gl.uniform1f(locGrit, dGrit);
+      gl.uniform1f(locShimmer, dShimmer);
       gl.uniform3f(locColor1, c1[0], c1[1], c1[2]);
       gl.uniform3f(locColor2, c2[0], c2[1], c2[2]);
       gl.uniform3f(locColor3, c3[0], c3[1], c3[2]);

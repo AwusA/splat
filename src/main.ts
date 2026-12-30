@@ -46,6 +46,10 @@ void listen<ThemeProfile>("theme-profile", (event) => {
   setTheme(event.payload);
 });
 
+void listen<{ isYoutubeTranscript: boolean }>("lyric-origin", (event) => {
+  stage.setIsYoutubeTranscript(Boolean(event.payload?.isYoutubeTranscript));
+});
+
 void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
   setTheme(theme);
 });
@@ -395,6 +399,10 @@ if (isOverlay) {
       stage.setPresetMode(mode);
       setStatus(`preset: ${mode}`);
     },
+    onSelectSpokenWordMode: (mode) => {
+      stage.setSpokenWordMode(mode);
+      setStatus(`spoken word: ${mode}`);
+    },
     onSelectFont: (id) => {
       const next = stage.setFont(id);
       setStatus(`font: ${next.label}`);
@@ -507,6 +515,7 @@ if (isOverlay) {
         blobSize: stage.getBlobSize(),
         iconsEnabled,
         presetMode,
+        spokenWordMode: stage.getSpokenWordMode(),
         fontId: activeFont.id,
         fontLabel: activeFont.label,
         telemetryEnabled: telemetryVisible,

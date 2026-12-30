@@ -121,14 +121,18 @@ pub fn load_from_cache(
     artist: &str,
     title: &str,
     duration_secs: u64,
-) -> Option<ParsedLyrics> {
+) -> Option<(ParsedLyrics, bool)> {
     let path = dir.join(format!("{}.lrc", cache_key(artist, title, duration_secs)));
     let raw = std::fs::read_to_string(path).ok()?;
+    let is_youtube = raw.lines().take(6).any(|line| {
+        line.trim()
+            .eq_ignore_ascii_case("[re:youtube-transcript]")
+    });
     let parsed = parse_lrc(&raw);
     if parsed.lines.is_empty() {
         None
     } else {
-        Some(parsed)
+        Some((parsed, is_youtube))
     }
 }
 
@@ -287,7 +291,8 @@ mod tests {
         ));
         let lrc = "[00:00.00] <00:00.00> Hello <00:00.50> world <00:01.00>\n";
         save_to_cache(&dir, "Artist", "Title", 120, lrc).unwrap();
-        let loaded = load_from_cache(&dir, "Artist", "Title", 120).unwrap();
+        let (loaded, is_yt) = load_from_cache(&dir, "Artist", "Title", 120).unwrap();
+        assert!(!is_yt);
         assert_eq!(loaded.lines.len(), 1);
         assert_eq!(loaded.lines[0].word_source, crate::models::WordSource::Exact);
 

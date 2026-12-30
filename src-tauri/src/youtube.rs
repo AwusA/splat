@@ -420,7 +420,7 @@ pub fn json3_to_enhanced_lrc(raw_json: &str) -> Option<String> {
     if out_lines.is_empty() {
         None
     } else {
-        Some(out_lines.join("\n") + "\n")
+        Some(format!("[re:youtube-transcript]\n{}\n", out_lines.join("\n")))
     }
 }
 

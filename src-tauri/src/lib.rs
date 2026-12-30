@@ -893,17 +893,26 @@ pub fn run() {
                         l.dirty_cache = false;
                     }
 
+                    let _ = handle_for_theme.emit(
+                        "lyric-origin",
+                        serde_json::json!({ "isYoutubeTranscript": false }),
+                    );
+
                     let cache = cache_dir();
                     // Tier 1: disk cache
-                    if let Some(cached) =
+                    if let Some((cached, is_youtube)) =
                         load_from_cache(&cache, &info.artist, &info.title, duration_secs)
                     {
                         if guard_for_fetch.is_current(req_id) {
                             eprintln!(
-                                "[lyrics] req_id={req_id} cache hit for \"{} - {}\" ({} lines)",
+                                "[lyrics] req_id={req_id} cache hit for \"{} - {}\" ({} lines, youtube={is_youtube})",
                                 info.artist,
                                 info.title,
                                 cached.lines.len()
+                            );
+                            let _ = handle_for_theme.emit(
+                                "lyric-origin",
+                                serde_json::json!({ "isYoutubeTranscript": is_youtube }),
                             );
                             if let Ok(mut l) = lyrics_for_fetch.lock() {
                                 l.lyrics = cached;
@@ -917,6 +926,7 @@ pub fn run() {
                     let client = http_client.clone();
                     let lyrics_ref = Arc::clone(&lyrics_for_fetch);
                     let guard_ref = guard_for_fetch.clone();
+                    let handle_for_origin = handle_for_theme.clone();
                     tauri::async_runtime::spawn(async move {
                         let mut fetched = fetch_lrclib(
                             &client,
@@ -971,6 +981,10 @@ pub fn run() {
                                         info.artist,
                                         info.title,
                                         parsed.lines.len()
+                                    );
+                                    let _ = handle_for_origin.emit(
+                                        "lyric-origin",
+                                        serde_json::json!({ "isYoutubeTranscript": from_youtube }),
                                     );
                                     if let Ok(mut l) = lyrics_ref.lock() {
                                         l.lyrics = parsed;

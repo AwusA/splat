@@ -332,8 +332,8 @@ function spawnSmokeWisps(centerX: number, centerY: number, wordW: number, fontSi
       phase: i * 1.9 + Math.random() * 0.8,
       startR: Math.max(6, fontSize * 0.10),
       endR: Math.max(18, fontSize * 0.30),
-      age: -i * 0.12, // slight stagger so vapor rises naturally
-      life: 0.90 + Math.random() * 0.30,
+      age: -i * 0.14, // slight stagger so vapor rises naturally
+      life: 1.25 + Math.random() * 0.45,
       peakAlpha: 0.15 + Math.random() * 0.06,
     });
   }
@@ -691,8 +691,8 @@ export function advanceWordEffect(
       break;
     }
     case "heat": {
-      fx.tempBlend = easeOutCubic(t / 0.42);
-      fx.heatLiftPx = -6.0 * easeOutCubic(t / 0.55);
+      fx.tempBlend = Math.max(0, Math.min(1, t / 2.25));
+      fx.heatLiftPx = -2.5 * easeOutCubic(t / 1.2);
       if (fx.smokeWisps.length > 0) {
         const alive: SmokeWisp[] = [];
         for (const w of fx.smokeWisps) {

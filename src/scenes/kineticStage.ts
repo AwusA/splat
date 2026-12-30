@@ -65,6 +65,7 @@ import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
 import { createBlobMelt } from "./blobMelt";
 import { createDropBacklight, createDropDetector } from "./dropBacklight";
 import { createInkBlob } from "./inkBlob";
+import { createWordBurn } from "./wordBurn";
 
 export type GapStage = "active" | "hold" | "exit" | "interlude";
 export type IconSpawnStatus = "none" | "waiting" | "spawned" | "cooldown";
@@ -1283,6 +1284,7 @@ export function createKineticStage(
   const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
   const blobMelt = createBlobMelt();
+  const wordBurn = createWordBurn();
   const dropDetector = createDropDetector();
   const dropBacklight = createDropBacklight();
   const paperIcons = new PaperIconSystem();
@@ -2255,23 +2257,46 @@ export function createKineticStage(
         c.shadowOffsetY = 0;
       }
       if (fx.kind === "heat") {
-        const useDark = isDarkHex(fgHex);
-        const emberHex = blendHex(fgHex, useDark ? "#a24932" : "#d87c5a", fx.tempBlend);
-        const heatStyle = makeRowSweepGradient(
-          c,
-          rowLeft,
-          row.width,
-          localP,
-          emberHex,
-          emberHex,
-          dimHex,
-          layout.isRtl
-        );
-        const shimmerX = Math.cos(fx.elapsedSec * 5.2) * 0.45 * fx.tempBlend;
-        const shimmerY = Math.sin(fx.elapsedSec * 7.5) * 0.65 * fx.tempBlend;
-        c.translate(shimmerX, fx.heatLiftPx + shimmerY);
-        c.fillStyle = heatStyle;
-        c.fillText(wm.text, baseDrawX, drawY);
+        const padX = Math.max(18, Math.ceil(layout.fontSize * 0.25));
+        const padW = Math.max(16, Math.ceil(wm.width + padX * 2));
+        const padH = Math.max(24, Math.ceil(layout.fontSize * 1.65));
+        const seedX = (s.rowParity * 37 + wi * 53) & 127;
+        const seedY = (s.rowParity * 71 + wi * 29) & 127;
+        const bCtx = wordBurn.beginWord(padW, padH, dpr);
+        let rendered = false;
+        if (bCtx) {
+          bCtx.font = layout.fontCss;
+          setLetterSpacing(bCtx, layout.letterSpacingCss);
+          bCtx.textAlign = "left";
+          bCtx.textBaseline = "middle";
+          bCtx.fillStyle = fgHex;
+          bCtx.fillText(wm.text, padX, padH * 0.5);
+          wordBurn.uploadWord();
+          rendered = wordBurn.render(
+            fx.tempBlend,
+            nowSec,
+            padW,
+            padH,
+            dpr,
+            seedX,
+            seedY
+          );
+        }
+        c.translate(0, fx.heatLiftPx);
+        if (rendered) {
+          c.drawImage(wordBurn.canvas, baseDrawX - padX, drawY - padH * 0.5, padW, padH);
+        } else {
+          wordBurn.drawFallback(
+            c,
+            wm.text,
+            baseDrawX,
+            drawY,
+            wm.width,
+            fx.tempBlend,
+            seedX,
+            seedY
+          );
+        }
         c.restore();
         return;
       }
@@ -4071,6 +4096,7 @@ export function createKineticStage(
       window.removeEventListener("resize", resize);
       window.removeEventListener("storage", onStorage);
       blobMelt.destroy();
+      wordBurn.destroy();
       dropBacklight.destroy();
       inkBlob.destroy();
     },

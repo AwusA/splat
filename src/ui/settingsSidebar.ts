@@ -240,6 +240,18 @@ export function createSettingsSidebar(
     return btn;
   };
 
+  const makeHint = (text: string): HTMLDivElement => {
+    const hint = document.createElement("div");
+    hint.textContent = text;
+    Object.assign(hint.style, {
+      fontSize: "10.5px",
+      lineHeight: "1.35",
+      color: "rgba(239, 233, 220, 0.48)",
+      marginTop: "-3px",
+    });
+    return hint;
+  };
+
   const makeToggleRow = (
     label: string,
     onClick: () => void,
@@ -259,7 +271,10 @@ export function createSettingsSidebar(
     const btn = makeActionBtn("OFF", onClick);
     btn.style.minWidth = "72px";
     btn.style.textAlign = "center";
-    if (tooltip) btn.title = tooltip;
+    if (tooltip) {
+      row.title = tooltip;
+      btn.title = tooltip;
+    }
     row.append(lbl, btn);
     return { row, btn };
   };
@@ -318,7 +333,12 @@ export function createSettingsSidebar(
   }
   snapGroup.append(snapTopBtn, snapMidBtn, snapBotBtn);
   snapRow.append(snapLbl, snapGroup);
-  overlaySec.append(overlayRow.row, dragRow.row, snapRow);
+  overlaySec.append(
+    overlayRow.row,
+    dragRow.row,
+    makeHint("Unlock to drag position · Lock for click-through"),
+    snapRow
+  );
 
   // --- Section 1b: Sync Offset ---
   const offsetSec = makeSection("Sync Offset");
@@ -332,18 +352,25 @@ export function createSettingsSidebar(
     minHeight: "26px",
   });
 
-  const scopeBtn = makeActionBtn("Track", () => {
+  const scopeBtn = makeActionBtn("Track (song)", () => {
     offsetScope = offsetScope === "track" ? "global" : "track";
     styleToggleBtn(
       scopeBtn,
       offsetScope === "global",
-      offsetScope === "global" ? "Global" : "Track"
+      offsetScope === "global" ? "Global (all)" : "Track (song)"
     );
   });
-  scopeBtn.style.minWidth = "64px";
+  scopeBtn.style.minWidth = "86px";
   scopeBtn.style.padding = "3px 8px";
   scopeBtn.style.fontSize = "10px";
-  scopeBtn.title = "Switch between per-track and global timing offset";
+  scopeBtn.title = "Toggle between this track only and a global offset for all tracks.";
+
+  const offsetRightGroup = document.createElement("div");
+  Object.assign(offsetRightGroup.style, {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+  });
 
   const offsetReadout = document.createElement("span");
   offsetReadout.textContent = "+0ms";
@@ -354,7 +381,19 @@ export function createSettingsSidebar(
     fontVariantNumeric: "tabular-nums",
     textAlign: "right",
   });
-  offsetHeaderRow.append(scopeBtn, offsetReadout);
+
+  const resetOffsetBtn = makeActionBtn("Reset", () => {
+    offsetReadout.textContent = "+0ms";
+    lastRenderedOffset = 0;
+    offsetSlider.value = "0";
+    cb.onSetOffsetAbsolute(offsetScope, 0);
+  });
+  resetOffsetBtn.style.padding = "2px 6px";
+  resetOffsetBtn.style.fontSize = "10px";
+  resetOffsetBtn.title = "Reset offset to 0ms";
+
+  offsetRightGroup.append(offsetReadout, resetOffsetBtn);
+  offsetHeaderRow.append(scopeBtn, offsetRightGroup);
 
   const offsetSlider = document.createElement("input");
   offsetSlider.type = "range";
@@ -401,25 +440,49 @@ export function createSettingsSidebar(
     nudgeRow.appendChild(b);
   }
 
-  offsetSec.append(offsetHeaderRow, offsetSlider, nudgeRow);
+  offsetSec.append(
+    offsetHeaderRow,
+    offsetSlider,
+    nudgeRow,
+    makeHint("Lyrics early? Move left (-). Late? Move right (+).")
+  );
 
   // --- Section 2: Content & Display ---
   const displaySec = makeSection("Content & Display");
   const nsfwRow = makeToggleRow(
     "NSFW Mode",
     cb.onToggleNsfw,
-    "OFF: blurred with cardstock redaction strip. ON: desaturated crimson styling."
+    "OFF censors explicit words with a cardstock sticker; ON shows them uncensored."
   );
-  const zoomRow = makeToggleRow("Word Zoom", cb.onToggleZoom, "Subtle focal-word camera push-in");
+  const zoomRow = makeToggleRow(
+    "Word Zoom",
+    cb.onToggleZoom,
+    "Gently zooms toward emotionally emphasized words."
+  );
   const wipeRow = makeToggleRow(
     "Page Wipe",
     cb.onTogglePageWipe,
-    "Full-screen shutter wipe vs calm fade-in on line changes"
+    "Uses a full-screen wipe instead of a soft fade between lines."
   );
-  const inkRow = makeToggleRow("Ink Blob", cb.onToggleInk, "Audio-reactive liquid ink background");
-  const iconsRow = makeToggleRow("Paper Icons", cb.onToggleIcons, "Falling cardstock lyric icons");
+  const inkRow = makeToggleRow(
+    "Ink Blob",
+    cb.onToggleInk,
+    "Shows the audio-reactive liquid ink shape behind lyrics."
+  );
+  const iconsRow = makeToggleRow(
+    "Paper Icons",
+    cb.onToggleIcons,
+    "Drops cardstock cutout icons matched to lyric words."
+  );
 
   // Preset selector
+  const PRESET_TOOLTIPS: Record<PresetMode, string> = {
+    auto: "Picks a visual style automatically from album art and energy.",
+    "poster-block": "Bold full-frame poster typography on a dark canvas.",
+    "editorial-stack": "Alternating warm-paper and slate staggered editorial stack.",
+    "high-contrast": "High-contrast yellow and black impact typography.",
+  };
+
   const presetWrap = document.createElement("div");
   Object.assign(presetWrap.style, {
     display: "flex",
@@ -430,6 +493,7 @@ export function createSettingsSidebar(
   const presetLbl = document.createElement("span");
   presetLbl.textContent = "Preset";
   presetLbl.style.color = "rgba(239, 233, 220, 0.88)";
+  presetLbl.title = "Choose a visual typography style or let Auto pick from the track.";
 
   const presetGrid = document.createElement("div");
   Object.assign(presetGrid.style, {
@@ -442,6 +506,7 @@ export function createSettingsSidebar(
     const b = makeActionBtn(opt.label, () => cb.onSelectPresetMode(opt.id));
     b.style.padding = "5px 6px";
     b.style.fontSize = "10px";
+    b.title = PRESET_TOOLTIPS[opt.id];
     presetBtns.set(opt.id, b);
     presetGrid.appendChild(b);
   }
@@ -449,6 +514,7 @@ export function createSettingsSidebar(
 
   // Display font cycle row
   const fontWrap = document.createElement("div");
+  fontWrap.title = "Cycles through available display fonts (hotkey F).";
   Object.assign(fontWrap.style, {
     display: "flex",
     flexDirection: "column",
@@ -468,7 +534,7 @@ export function createSettingsSidebar(
   });
   const fontPrevBtn = makeActionBtn("<", () => cb.onCycleFont(-1));
   fontPrevBtn.style.padding = "4px 0";
-  fontPrevBtn.title = "Previous font";
+  fontPrevBtn.title = "Cycles through available display fonts (hotkey F).";
 
   const fontNameEl = document.createElement("span");
   fontNameEl.textContent = "Default";
@@ -487,13 +553,14 @@ export function createSettingsSidebar(
 
   const fontNextBtn = makeActionBtn(">", () => cb.onCycleFont(1));
   fontNextBtn.style.padding = "4px 0";
-  fontNextBtn.title = "Next font (F)";
+  fontNextBtn.title = "Cycles through available display fonts (hotkey F).";
 
   fontCycle.append(fontPrevBtn, fontNameEl, fontNextBtn);
   fontWrap.append(fontLbl, fontCycle);
 
   displaySec.append(
     nsfwRow.row,
+    makeHint("OFF: blurs & redacts · ON: uncensored"),
     zoomRow.row,
     wipeRow.row,
     inkRow.row,
@@ -508,10 +575,10 @@ export function createSettingsSidebar(
   const telemetryRow = makeToggleRow(
     "Telemetry HUD",
     cb.onToggleTelemetry,
-    "Show or hide live telemetry readout (D)"
+    "Shows live sync, audio band, and mood stats (hotkey D)."
   );
   const reloadBtn = makeActionBtn("Reload sample.lrc", cb.onReloadSample);
-  reloadBtn.title = "Reload test-assets/sample.lrc (R)";
+  reloadBtn.title = "Reloads the local test-assets/sample.lrc test lyrics file (hotkey R).";
   reloadBtn.style.width = "100%";
   reloadBtn.style.textAlign = "center";
   reloadBtn.style.marginTop = "2px";

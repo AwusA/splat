@@ -1435,6 +1435,149 @@ export function createKineticStage(
   let satMidEnv = 0;
   let satBassEnv = 0;
 
+  // Reusable pixel-mask probe for glyph-anchored wet-drip runners (zero floating gap stems)
+  interface DripAnchor {
+    relX: number;
+    relY: number;
+    maxLen: number;
+    baseW: number;
+    delaySec: number;
+    durSec: number;
+    phase: number;
+  }
+  const dripProbeCanvas = document.createElement("canvas");
+  const dripProbeCtx = dripProbeCanvas.getContext("2d", { willReadFrequently: true });
+  let dripAnchorKey = "";
+  let dripAnchors: DripAnchor[] = [];
+
+  const getDripAnchors = (
+    text: string,
+    wordW: number,
+    fontCss: string,
+    letterSpacingCss: string,
+    fontSize: number,
+    rowParity: number,
+    wordIdx: number
+  ): DripAnchor[] => {
+    const key = `${text}|${fontCss}|${letterSpacingCss}|${rowParity}|${wordIdx}`;
+    if (key === dripAnchorKey) return dripAnchors;
+    dripAnchorKey = key;
+    dripAnchors = [];
+    if (!dripProbeCtx || !text.trim()) return dripAnchors;
+
+    const padX = 10;
+    const probeW = Math.max(16, Math.ceil(wordW + padX * 2));
+    const probeH = Math.max(24, Math.ceil(fontSize * 1.5));
+    if (dripProbeCanvas.width !== probeW || dripProbeCanvas.height !== probeH) {
+      dripProbeCanvas.width = probeW;
+      dripProbeCanvas.height = probeH;
+    }
+    const midY = probeH * 0.5;
+    dripProbeCtx.clearRect(0, 0, probeW, probeH);
+    dripProbeCtx.font = fontCss;
+    setLetterSpacing(dripProbeCtx, letterSpacingCss);
+    dripProbeCtx.textAlign = "left";
+    dripProbeCtx.textBaseline = "middle";
+    dripProbeCtx.fillStyle = "#ffffff";
+    dripProbeCtx.fillText(text, padX, midY);
+
+    let imgData: ImageData;
+    try {
+      imgData = dripProbeCtx.getImageData(0, 0, probeW, probeH);
+    } catch {
+      return dripAnchors;
+    }
+    const data = imgData.data;
+    const alphaAt = (x: number, y: number): number => {
+      if (x < 0 || x >= probeW || y < 0 || y >= probeH) return 0;
+      return data[(y * probeW + x) * 4 + 3];
+    };
+
+    const colBottom = new Int16Array(probeW);
+    colBottom.fill(-1);
+    for (let x = 0; x < probeW; x += 1) {
+      for (let y = probeH - 1; y >= 3; y -= 1) {
+        if (
+          alphaAt(x, y) >= 180 &&
+          alphaAt(x, y - 1) >= 140 &&
+          alphaAt(x, y - 2) >= 140 &&
+          alphaAt(x, y - 3) >= 140
+        ) {
+          colBottom[x] = y;
+          break;
+        }
+      }
+    }
+
+    const minRunW = Math.max(4, Math.round(fontSize * 0.055));
+    const runs: { cx: number; bottomY: number; width: number }[] = [];
+    let x = 0;
+    while (x < probeW) {
+      if (colBottom[x] < 0) {
+        x += 1;
+        continue;
+      }
+      const start = x;
+      let maxB = colBottom[x];
+      while (x < probeW && colBottom[x] >= 0) {
+        if (colBottom[x] > maxB) maxB = colBottom[x];
+        x += 1;
+      }
+      const runW = x - start;
+      if (runW >= minRunW) {
+        const cx = Math.floor((start + x - 1) * 0.5);
+        const by = colBottom[cx];
+        const checkY = Math.max(0, by - 2);
+        if (
+          by >= 0 &&
+          alphaAt(cx - 2, checkY) >= 140 &&
+          alphaAt(cx + 2, checkY) >= 140
+        ) {
+          runs.push({ cx, bottomY: by, width: runW });
+        }
+      }
+    }
+
+    if (runs.length === 0) return dripAnchors;
+
+    const minSpacing = Math.max(18, wordW * 0.22);
+    const maxCount = wordW > 120 ? 3 : 2;
+    const chosen: { cx: number; bottomY: number; width: number }[] = [];
+    const targetFracs = maxCount === 3 ? [0.18, 0.52, 0.84] : [0.28, 0.72];
+
+    for (const frac of targetFracs) {
+      const targetX = padX + wordW * frac;
+      let best: { cx: number; bottomY: number; width: number } | null = null;
+      let bestDist = Infinity;
+      for (const r of runs) {
+        if (chosen.some((c) => Math.abs(c.cx - r.cx) < minSpacing)) continue;
+        const d = Math.abs(r.cx - targetX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = r;
+        }
+      }
+      if (best) chosen.push(best);
+    }
+
+    const seed = (rowParity * 37 + wordIdx * 53) & 127;
+    chosen.forEach((r, idx) => {
+      const h1 = Math.abs(Math.sin(seed * 1.7 + idx * 4.3));
+      const h2 = Math.abs(Math.cos(seed * 2.1 + idx * 3.1));
+      dripAnchors.push({
+        relX: r.cx - padX,
+        relY: r.bottomY - midY,
+        maxLen: Math.max(14, Math.min(28, fontSize * (0.22 + h1 * 0.14))),
+        baseW: Math.max(3.6, Math.min(5.8, fontSize * 0.056)),
+        delaySec: idx * 0.125,
+        durSec: 0.75 + h2 * 0.25,
+        phase: idx * 2.1 + (seed % 7) * 0.4,
+      });
+    });
+
+    return dripAnchors;
+  };
+
   const isSpokenWordActive = (): boolean =>
     spokenWordMode === "on" || (spokenWordMode === "auto" && isYoutubeTranscript);
 
@@ -2842,12 +2985,85 @@ export function createKineticStage(
         return;
       }
       if (fx.kind === "wet-drip") {
-        if (renderShaderMaterial("wet-drip", fx.tempBlend)) {
-          c.restore();
-          return;
+        const shaderRendered = renderShaderMaterial("wet-drip", fx.tempBlend);
+        if (!shaderRendered) {
+          c.fillStyle = wordStyle;
+          c.fillText(wm.text, baseDrawX, drawY);
         }
-        c.fillStyle = wordStyle;
-        c.fillText(wm.text, baseDrawX, drawY);
+
+        // Glyph-anchored connected meniscus drips + pinched falling drop stepped "on 3s"
+        const anchors = getDripAnchors(
+          wm.text,
+          wm.width,
+          layout.fontCss,
+          layout.letterSpacingCss,
+          layout.fontSize,
+          s.rowParity,
+          wi
+        );
+        if (anchors.length > 0) {
+          c.save();
+          c.fillStyle = wordStyle;
+          for (const a of anchors) {
+            const rawAge = fx.elapsedSec - a.delaySec;
+            if (rawAge < 0) continue;
+            const ageQ = stepOnThrees(rawAge);
+            const u = Math.max(0, Math.min(1, ageQ / a.durSec));
+            const pinchStart = a.durSec * 0.85;
+            const detached = ageQ > pinchStart;
+
+            // Root starts 2.2px INSIDE the filled glyph stroke so there is zero gap
+            const rootX = baseDrawX + a.relX;
+            const rootY = drawY + a.relY - 2.2;
+            const growE = easeOutCubic(Math.min(1, u / 0.85));
+            const snapRetract = detached
+              ? 1.0 - 0.22 * Math.min(1, (ageQ - pinchStart) / 0.375)
+              : 1.0;
+            const len = a.maxLen * growE * snapRetract;
+            const wobble = Math.sin(ageQ * 4.5 + a.phase) * 1.1 * u;
+            const tipX = rootX + wobble;
+            const tipY = rootY + Math.max(2.5, len);
+            const rootHalfW = a.baseW * (0.95 + 0.35 * Math.min(1, u * 2.0));
+            const pinchFactor = detached ? 1.0 : Math.max(0, (u - 0.5) / 0.35);
+            const waistHalfW = a.baseW * (0.34 - 0.14 * pinchFactor);
+            const bulbR = a.baseW * (0.58 + 0.26 * growE) * (detached ? 0.62 : 1.0);
+
+            const neckY = rootY + len * 0.52;
+            const bulbCenterY = tipY - bulbR * 0.18;
+
+            // Single continuous closed silhouette: concave meniscus -> slim neck -> teardrop bulb
+            c.globalAlpha = 0.94;
+            c.beginPath();
+            c.moveTo(rootX - rootHalfW, rootY);
+            c.quadraticCurveTo(rootX - rootHalfW * 0.38, rootY + len * 0.18, rootX - waistHalfW + wobble * 0.35, neckY);
+            c.quadraticCurveTo(tipX - bulbR * 0.95, bulbCenterY - bulbR * 0.22, tipX - bulbR, bulbCenterY);
+            c.arc(tipX, bulbCenterY, bulbR, Math.PI, 0, true);
+            c.quadraticCurveTo(tipX + bulbR * 0.95, bulbCenterY - bulbR * 0.22, rootX + waistHalfW + wobble * 0.35, neckY);
+            c.quadraticCurveTo(rootX + rootHalfW * 0.38, rootY + len * 0.18, rootX + rootHalfW, rootY);
+            c.closePath();
+            c.fill();
+
+            // Detached droplet falling & shrinking on 3s after pinch-off
+            if (detached) {
+              const dropDt = ageQ - pinchStart;
+              const dropLife = 0.625;
+              if (dropDt < dropLife) {
+                const du = dropDt / dropLife;
+                const dropY = tipY + bulbR * 0.8 + 18 * dropDt + 95 * dropDt * dropDt;
+                const dropX = tipX + Math.sin(a.phase) * 1.2 * dropDt;
+                const dropR = Math.max(0.8, a.baseW * 0.66 * (1 - du * 0.55));
+                c.globalAlpha = 0.9 * (1 - du);
+                c.beginPath();
+                c.moveTo(dropX, dropY - dropR * 1.55);
+                c.quadraticCurveTo(dropX + dropR * 1.12, dropY - dropR * 0.1, dropX, dropY + dropR * 0.95);
+                c.quadraticCurveTo(dropX - dropR * 1.12, dropY - dropR * 0.1, dropX, dropY - dropR * 1.55);
+                c.closePath();
+                c.fill();
+              }
+            }
+          }
+          c.restore();
+        }
         c.restore();
         return;
       }
@@ -4541,6 +4757,10 @@ export function createKineticStage(
           wordH = Math.max(fontSize * 0.55, ascent + descent);
         }
         advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, wordH);
+        // Suppress legacy unanchored word-width runners; kineticStage draws pixel-anchored meniscus drips
+        if (s.wordFx.kind === "wet-drip" && s.wordFx.inkRunners.length > 0) {
+          s.wordFx.inkRunners.length = 0;
+        }
       };
 
       if (!hasLine) {

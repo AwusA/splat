@@ -3,5 +3,12 @@
   "identifier": "default",
   "description": "Capability for the main and overlay windows",
   "windows": ["main", "overlay"],
-  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-start-resize-dragging"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "updater:default",
+    "process:default",
+    "process:allow-restart"
+  ]
 }

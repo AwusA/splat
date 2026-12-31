@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createEffectsShowcase, SHOWCASE_BLOB_PALETTE } from "./demo/effectsShowcase";
 import { createAudioAgc } from "./engine/audioAgc";
+import { checkForSplatUpdate, type PendingUpdate } from "./engine/updater";
 import { createDebugHud } from "./scenes/bareSync";
 import { createKineticStage } from "./scenes/kineticStage";
 import { createSettingsSidebar, type OffsetScope } from "./ui/settingsSidebar";
@@ -508,7 +509,65 @@ if (isRecordMode) {
           setStatus("showcase: playing (Esc to stop)");
         }
       },
+      onCheckOrInstallUpdate: () => {
+        void runUpdateAction();
+      },
     });
+
+    let pendingUpdate: PendingUpdate | null = null;
+    let updateBusy = false;
+
+    const runUpdateAction = async () => {
+      if (updateBusy) return;
+      updateBusy = true;
+      try {
+        if (pendingUpdate) {
+          settingsSidebar.setUpdateStatus(`Downloading ${pendingUpdate.version}...`, true, true);
+          setStatus(`updating to v${pendingUpdate.version}...`);
+          await pendingUpdate.install((pct) => {
+            const label =
+              pct !== null
+                ? `Downloading ${pct}%...`
+                : `Installing ${pendingUpdate?.version ?? ""}...`;
+            settingsSidebar.setUpdateStatus(label, true, true);
+          });
+          return;
+        }
+        settingsSidebar.setUpdateStatus("Checking...", false, true);
+        const res = await checkForSplatUpdate();
+        if (res.available) {
+          pendingUpdate = res;
+          settingsSidebar.setUpdateStatus(`Install v${res.version}`, true, false);
+          setStatus(`update available: v${res.version}`);
+        } else {
+          settingsSidebar.setUpdateStatus("Up to date", false, false);
+          setStatus("up to date");
+        }
+      } catch (err) {
+        console.warn("[updater] check/install failed:", err);
+        settingsSidebar.setUpdateStatus("Check for Updates", Boolean(pendingUpdate), false);
+        setStatus(`update error: ${String(err)}`);
+      } finally {
+        updateBusy = false;
+      }
+    };
+
+    if (!isRecordMode) {
+      window.setTimeout(() => {
+        if (updateBusy || pendingUpdate) return;
+        void checkForSplatUpdate()
+          .then((res) => {
+            if (res.available) {
+              pendingUpdate = res;
+              settingsSidebar.setUpdateStatus(`Install v${res.version}`, true, false);
+              setStatus(`update available: v${res.version}`);
+            }
+          })
+          .catch((err) => {
+            console.warn("[updater] silent startup check failed:", err);
+          });
+      }, 4000);
+    }
 
     if (startInOverlay) {
       void invoke<boolean>("set_overlay_enabled", { enabled: true })

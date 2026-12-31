@@ -30,6 +30,7 @@ export interface SettingsSidebarCallbacks {
   onToggleTelemetry(): void;
   onReloadSample(): void;
   onToggleShowcase(): void;
+  onCheckOrInstallUpdate(): void;
 }
 
 export interface SettingsSidebarState {
@@ -60,6 +61,7 @@ export interface SettingsSidebar {
   setOpen(open: boolean): void;
   toggle(): boolean;
   setStatusNote(note: string): void;
+  setUpdateStatus(text: string, hasUpdate?: boolean, busy?: boolean): void;
   updateState(state: SettingsSidebarState): void;
 }
 
@@ -887,7 +889,30 @@ export function createSettingsSidebar(
   );
   showcaseBtn.title = "Preview all semantic word effects back-to-back without playing a track.";
 
-  displayPane.append(presetField, fontField, transField, inkGroup, extrasGroup, showcaseBtn);
+  const updateRow = document.createElement("div");
+  updateRow.style.display = "flex";
+  updateRow.style.alignItems = "center";
+  updateRow.style.justifyContent = "space-between";
+  updateRow.style.gap = "8px";
+  updateRow.style.marginTop = "2px";
+  const updateLabel = document.createElement("span");
+  updateLabel.className = "sp-label";
+  updateLabel.textContent = "Updates";
+  const updateBtn = makeBtn("Check for Updates", cb.onCheckOrInstallUpdate, "sp-btn");
+  updateBtn.style.padding = "4px 10px";
+  updateBtn.style.fontSize = "11px";
+  updateBtn.title = "Check GitHub Releases for a newer version of Splat.";
+  updateRow.append(updateLabel, updateBtn);
+
+  displayPane.append(
+    presetField,
+    fontField,
+    transField,
+    inkGroup,
+    extrasGroup,
+    showcaseBtn,
+    updateRow
+  );
 
   // ==================== TAB 2: OVERLAY ====================
   const overlayPane = panes.get("overlay")!;
@@ -1099,6 +1124,12 @@ export function createSettingsSidebar(
         lastNote = note;
         statusEl.textContent = note || "Ready";
       }
+    },
+    setUpdateStatus(text: string, hasUpdate = false, busy = false): void {
+      updateBtn.textContent = text;
+      updateBtn.disabled = busy;
+      updateBtn.classList.toggle("is-active", hasUpdate);
+      triggerBtn.style.boxShadow = hasUpdate ? "0 0 0 1.5px rgba(255, 196, 84, 0.9)" : "";
     },
     updateState(s: SettingsSidebarState): void {
       if (!isDraggingOffset) {

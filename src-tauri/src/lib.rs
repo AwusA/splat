@@ -714,6 +714,7 @@ pub fn run() {
     let aligner_emit = aligner_shared.clone();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .on_window_event(move |window, event| {
             if window.label() == "main" {
@@ -780,6 +781,10 @@ pub fn run() {
             reload_sample_lrc
         ])
         .setup(move |app| {
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             // System tray icon & menu
             let show_item = MenuItemBuilder::with_id("tray_show", "Show / Hide Splat").build(app)?;
             let overlay_item = MenuItemBuilder::with_id("tray_overlay", "Toggle Overlay").build(app)?;

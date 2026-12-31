@@ -94,10 +94,25 @@ export interface DemoState {
   renderedFrames: number;
 }
 
+export interface DemoSteppedInfo {
+  totalFrames: number;
+  dtMs: number;
+}
+
+export interface DemoStepResult {
+  frameIndex: number;
+  totalFrames: number;
+  timeMs: number;
+  finished: boolean;
+}
+
 export interface SplatDemoApi {
   ready: boolean;
   load(config: DemoLoadConfig): Promise<DemoLoadResult>;
   start(): void;
+  beginStepped(fps: number): DemoSteppedInfo;
+  stepFrame(): DemoStepResult;
+  endStepped(): void;
   waitForFinish(): Promise<DemoFinishResult>;
   getState(): DemoState;
 }
@@ -1001,6 +1016,13 @@ export function initRecordHarness(deps: {
   let lastBeatIdx = -1;
   let lastAudioFrameIdx = -1;
 
+  let steppedActive = false;
+  let virtualPerfMs = 0;
+  let origPerfNow: (() => number) | null = null;
+  let stepDtMs = 1000 / 60;
+  let stepFrameIndex = 0;
+  let stepTotalFrames = 1;
+
   let finishResolve: ((result: DemoFinishResult) => void) | null = null;
   let finishPromise = new Promise<DemoFinishResult>((resolve) => {
     finishResolve = resolve;
@@ -1187,6 +1209,75 @@ export function initRecordHarness(deps: {
       startPerfMs = performance.now();
       lastTickMs = startPerfMs;
       requestAnimationFrame(tick);
+    },
+
+    beginStepped(fps: number): DemoSteppedInfo {
+      const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 60;
+      running = false;
+      finished = false;
+      renderedFrames = 0;
+      stepFrameIndex = 0;
+      stepDtMs = 1000 / safeFps;
+      stepTotalFrames = Math.max(1, Math.round(((endMs - startMs) / 1000) * safeFps));
+      lastBeatIdx = -1;
+      lastAudioFrameIdx = -1;
+      audioAgc.reset();
+
+      if (!origPerfNow) {
+        origPerfNow = performance.now.bind(performance);
+      }
+      virtualPerfMs = origPerfNow();
+      performance.now = () => virtualPerfMs;
+      steppedActive = true;
+
+      if (startMs < 8_000) {
+        stage.replayArtworkIntro();
+      }
+      return { totalFrames: stepTotalFrames, dtMs: stepDtMs };
+    },
+
+    stepFrame(): DemoStepResult {
+      if (!steppedActive) {
+        return {
+          frameIndex: stepFrameIndex,
+          totalFrames: stepTotalFrames,
+          timeMs: currentTimeMs,
+          finished: true,
+        };
+      }
+      virtualPerfMs += stepDtMs;
+      const elapsedMs = stepFrameIndex * stepDtMs;
+      currentTimeMs = startMs + elapsedMs;
+
+      const rawBands = sampleAudio(elapsedMs);
+      const frame = buildFrame(currentTimeMs, rawBands.rms);
+      const { bands: normBands, beat: normBeat } = audioAgc.update(
+        stepDtMs / 1000,
+        rawBands,
+        rawBands.rms,
+        rawBands.isBeat,
+        true
+      );
+
+      stage.render(frame, normBands, theme, normBeat);
+      renderedFrames += 1;
+      stepFrameIndex += 1;
+      finished = stepFrameIndex >= stepTotalFrames;
+
+      return {
+        frameIndex: stepFrameIndex,
+        totalFrames: stepTotalFrames,
+        timeMs: currentTimeMs,
+        finished,
+      };
+    },
+
+    endStepped(): void {
+      if (origPerfNow) {
+        performance.now = origPerfNow;
+        origPerfNow = null;
+      }
+      steppedActive = false;
     },
 
     waitForFinish(): Promise<DemoFinishResult> {

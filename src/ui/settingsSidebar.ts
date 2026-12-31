@@ -16,6 +16,7 @@ export interface SettingsSidebarCallbacks {
   onSnapOverlay(preset: OverlaySnapPreset): void;
   onNudgeOffset(scope: OffsetScope, deltaMs: number): void;
   onSetOffsetAbsolute(scope: OffsetScope, targetMs: number): void;
+  onClearTrackOffset(): void;
   onToggleNsfw(): void;
   onToggleZoom(): void;
   onSelectTransitionMode(mode: TransitionMode): void;
@@ -41,6 +42,7 @@ export interface SettingsSidebarState {
   overlayScale: number;
   overlayInkOpacity: number;
   offsetMs: number;
+  hasTrackOffsetOverride: boolean;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
   transitionMode: TransitionMode;
@@ -1039,6 +1041,24 @@ export function createSettingsSidebar(
   offsetHero.className = "sp-offset-hero";
   offsetHero.textContent = `${DEFAULT_OFFSET_MS >= 0 ? "+" : ""}${DEFAULT_OFFSET_MS}ms`;
 
+  const offsetMetaRow = document.createElement("div");
+  offsetMetaRow.style.display = "flex";
+  offsetMetaRow.style.alignItems = "center";
+  offsetMetaRow.style.justifyContent = "space-between";
+  offsetMetaRow.style.gap = "8px";
+  const offsetModeLabel = document.createElement("span");
+  offsetModeLabel.className = "sp-caption";
+  offsetModeLabel.style.margin = "0";
+  offsetModeLabel.textContent = "Global default";
+  const clearTrackOffsetBtn = makeBtn("Reset track offset", () => {
+    cb.onClearTrackOffset();
+  });
+  clearTrackOffsetBtn.style.padding = "2px 8px";
+  clearTrackOffsetBtn.style.fontSize = "10.5px";
+  clearTrackOffsetBtn.style.display = "none";
+  clearTrackOffsetBtn.title = "Clear saved offset for this track and fall back to Global default.";
+  offsetMetaRow.append(offsetModeLabel, clearTrackOffsetBtn);
+
   const offsetSlider = document.createElement("input");
   offsetSlider.type = "range";
   offsetSlider.className = "sp-range";
@@ -1079,7 +1099,7 @@ export function createSettingsSidebar(
   caption.className = "sp-caption";
   caption.textContent = "Early: −  ·  Late: +";
 
-  timingCard.append(offsetHero, offsetSlider, nudgeRow, caption);
+  timingCard.append(offsetHero, offsetMetaRow, offsetSlider, nudgeRow, caption);
   timingPane.append(scopeRow, timingCard);
 
   // Quiet footer
@@ -1161,9 +1181,13 @@ export function createSettingsSidebar(
         s.fontId,
         s.telemetryEnabled ? 1 : 0,
         s.showcaseActive ? 1 : 0,
+        s.hasTrackOffsetOverride ? 1 : 0,
       ].join("|");
       if (nextKey === cachedKey) return;
       cachedKey = nextKey;
+
+      offsetModeLabel.textContent = s.hasTrackOffsetOverride ? "Track offset" : "Global default";
+      clearTrackOffsetBtn.style.display = s.hasTrackOffsetOverride ? "inline-flex" : "none";
 
       // Display tab
       presetBtns.forEach((btn, id) => {

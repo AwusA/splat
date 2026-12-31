@@ -110,6 +110,63 @@ if (isRecordMode) {
   const OVERLAY_SCALE_KEY = "splat.overlayScale";
   const OVERLAY_INK_OPACITY_KEY = "splat.overlayInkOpacity";
   const AUDIO_SENSITIVITY_KEY = "splat.audioSensitivity";
+  const TRACK_OFFSETS_KEY = "splat.trackOffsets.v1";
+  const GLOBAL_OFFSET_KEY = "splat.globalOffsetMs";
+
+  function normalizeTrackKeyPart(raw: string): string {
+    return raw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function makeTrackOffsetKey(artist: string, title: string): string | null {
+    const t = normalizeTrackKeyPart(title);
+    if (!t || t === "effects showcase") return null;
+    const a = normalizeTrackKeyPart(artist);
+    return `${a}::${t}`;
+  }
+
+  function loadTrackOffsetMap(): Record<string, number> {
+    try {
+      const raw = window.localStorage.getItem(TRACK_OFFSETS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return parsed as Record<string, number>;
+    } catch {
+      return {};
+    }
+  }
+
+  function loadTrackOffset(key: string): number | null {
+    const map = loadTrackOffsetMap();
+    const val = map[key];
+    return typeof val === "number" && Number.isFinite(val)
+      ? Math.max(-2000, Math.min(2000, Math.round(val)))
+      : null;
+  }
+
+  function saveTrackOffset(key: string, offsetMs: number): void {
+    try {
+      const map = loadTrackOffsetMap();
+      map[key] = Math.max(-2000, Math.min(2000, Math.round(offsetMs)));
+      window.localStorage.setItem(TRACK_OFFSETS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function removeTrackOffset(key: string): void {
+    try {
+      const map = loadTrackOffsetMap();
+      delete map[key];
+      window.localStorage.setItem(TRACK_OFFSETS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function loadNumPref(key: string, fallback: number, min: number, max: number): number {
     try {
@@ -323,7 +380,10 @@ if (isRecordMode) {
     let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
     let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
     let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0);
-    let lastKnownGlobalOffset = 1000;
+    let lastKnownGlobalOffset = loadNumPref(GLOBAL_OFFSET_KEY, 0, -2000, 2000);
+    let activeTrackKey: string | null = null;
+    let lastAppliedTrackKey: string | null = null;
+    let hasTrackOffsetOverride = false;
 
     const debugHud = createDebugHud(root);
     if (loadBoolPref(TELEMETRY_KEY, false)) {
@@ -349,19 +409,33 @@ if (isRecordMode) {
       settingsSidebar.setStatusNote(note);
     };
 
+    const applyTrackOffsetDelta = (deltaMs: number) => {
+      if (deltaMs === 0) return;
+      void invoke<number>("nudge_offset", { deltaMs }).catch(() => {
+        // ignore if command fails while closing
+      });
+    };
+
     const nudgeOffset = (scope: OffsetScope, deltaMs: number) => {
       if (scope === "global") {
         void invoke<[number, number]>("nudge_global_offset", { deltaMs }).then(
           ([globalOffset, total]) => {
             lastKnownGlobalOffset = globalOffset;
+            savePref(GLOBAL_OFFSET_KEY, String(globalOffset));
             setStatus(
               `global ${globalOffset >= 0 ? "+" : ""}${globalOffset}ms (total ${total >= 0 ? "+" : ""}${total}ms)`
             );
           }
         );
       } else {
-        void invoke<number>("nudge_offset", { deltaMs }).then(() => {
-          setStatus("");
+        void invoke<number>("nudge_offset", { deltaMs }).then((total) => {
+          if (activeTrackKey && typeof total === "number" && Number.isFinite(total)) {
+            saveTrackOffset(activeTrackKey, total);
+            hasTrackOffsetOverride = true;
+            setStatus(`track ${total >= 0 ? "+" : ""}${Math.round(total)}ms (saved)`);
+          } else {
+            setStatus("");
+          }
         });
       }
     };
@@ -374,11 +448,29 @@ if (isRecordMode) {
           nudgeOffset("global", delta);
         }
       } else {
-        const delta = Math.round(targetMs - currentTotal);
+        const clamped = Math.max(-2000, Math.min(2000, Math.round(targetMs)));
+        if (activeTrackKey) {
+          saveTrackOffset(activeTrackKey, clamped);
+          hasTrackOffsetOverride = true;
+        }
+        const delta = Math.round(clamped - currentTotal);
         if (delta !== 0) {
-          nudgeOffset("track", delta);
+          applyTrackOffsetDelta(delta);
         }
       }
+    };
+
+    const clearTrackOffset = () => {
+      if (activeTrackKey) {
+        removeTrackOffset(activeTrackKey);
+      }
+      hasTrackOffsetOverride = false;
+      const currentTotal = getFrame().offsetMs;
+      const delta = Math.round(lastKnownGlobalOffset - currentTotal);
+      applyTrackOffsetDelta(delta);
+      setStatus(
+        `track offset cleared (global ${lastKnownGlobalOffset >= 0 ? "+" : ""}${lastKnownGlobalOffset}ms)`
+      );
     };
 
     const reloadSample = () => {
@@ -447,6 +539,7 @@ if (isRecordMode) {
       },
       onNudgeOffset: nudgeOffset,
       onSetOffsetAbsolute: setOffsetAbsolute,
+      onClearTrackOffset: clearTrackOffset,
       onToggleNsfw: () => {
         const enabled = stage.toggleNsfw();
         setStatus(`nsfw: ${enabled ? "on" : "off"}`);
@@ -656,6 +749,30 @@ if (isRecordMode) {
         const bands = sample ? sample.bands : getBands();
         const theme = sample ? sample.theme : getTheme();
         const beat = sample ? sample.beat : consumeBeat();
+
+        // Auto-apply saved per-track offset on track change (fallback to global default)
+        if (!sample) {
+          const nextTrackKey = makeTrackOffsetKey(frame.artist, frame.trackTitle);
+          activeTrackKey = nextTrackKey;
+          if (nextTrackKey && nextTrackKey !== lastAppliedTrackKey) {
+            lastAppliedTrackKey = nextTrackKey;
+            const saved = loadTrackOffset(nextTrackKey);
+            if (saved !== null) {
+              hasTrackOffsetOverride = true;
+              const delta = Math.round(saved - frame.offsetMs);
+              if (delta !== 0) {
+                applyTrackOffsetDelta(delta);
+              }
+            } else {
+              hasTrackOffsetOverride = false;
+              const delta = Math.round(lastKnownGlobalOffset - frame.offsetMs);
+              if (delta !== 0) {
+                applyTrackOffsetDelta(delta);
+              }
+            }
+          }
+        }
+
         const { bands: normBands, beat: normBeat } = audioAgc.update(
           dt,
           bands,
@@ -680,6 +797,7 @@ if (isRecordMode) {
           overlayScale,
           overlayInkOpacity,
           offsetMs: frame.offsetMs,
+          hasTrackOffsetOverride,
           nsfwEnabled: stageInfo.nsfwEnabled,
           zoomEnabled: stageInfo.zoomEnabled,
           transitionMode: stageInfo.transitionMode,

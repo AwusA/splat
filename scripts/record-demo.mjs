@@ -38,6 +38,7 @@ Options:
   --encoder <mode>      Video encoder: auto | nvenc | x264 (default: auto)
   --max-mb <number>     Single-pass target MP4 size cap in MB (no forced re-encode for clips > 30s when omitted)
   --webp                Also export an animated .webp alongside the .mp4 (opt-in)
+  --no-zoom             Disable focal word zoom during recording
   --audio <path>        Optional .mp3/.wav audio file (overrides YouTube audio; drives bands + muxed into mp4)
   --bpm <number>        Procedural beat tempo when --audio is omitted (default: 100)
   --art <path>          Optional cover art image for palette extraction (overrides YouTube thumbnail)
@@ -67,6 +68,7 @@ function parseArgs(argv) {
     encoder: "auto",
     maxMb: undefined,
     webp: false,
+    noZoom: false,
     audio: undefined,
     bpm: 100,
     art: undefined,
@@ -197,6 +199,10 @@ function parseArgs(argv) {
       }
       case "--webp": {
         args.webp = true;
+        break;
+      }
+      case "--no-zoom": {
+        args.noZoom = true;
         break;
       }
       case "--audio": {
@@ -1387,6 +1393,7 @@ async function main() {
         artDataUrl,
         preset: args.preset,
         font: args.font,
+        zoom: !args.noZoom,
       }
     );
 

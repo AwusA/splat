@@ -17,13 +17,13 @@ import {
 } from "../engine/motifTracker";
 import {
   buildTornBarPolygon,
-  deformTornBarForPeel,
   isNsfwWord,
   nsfwSeed,
   tornBarPadX,
 } from "../engine/nsfwWords";
 import { getCardstockPattern, isDarkHex, PaperIconSystem } from "../engine/paperIcons";
 import { scoreWordSentiment } from "../engine/sentiment";
+import { isFunctionWord, remapEstimatedLineProgress } from "../engine/syllableTiming";
 import {
   advanceWordEffect,
   blendHex,
@@ -371,15 +371,8 @@ const ATTACK_PER_FRAME = 0.22;
 const RELEASE_PER_FRAME = 0.06;
 const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
 
-const NSFW_PEEL_SEC = 0.78;
 const PAREN_SCALE = 0.5;
 const PAREN_ALPHA = 0.33;
-
-function easeInOutCubic(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
-}
 
 function easeInOutExpo(t: number): number {
   if (t <= 0) return 0;
@@ -2270,6 +2263,30 @@ export function createKineticStage(
       const baseDrawX = rowLeft + wm.xOffset;
 
       if (!isFxWord || !fx || !fx.triggered) {
+        // Subtle stepped "on 3s" base micro-motion on active words, damped to ~0.30x on function words
+        if (!wm.colorSpec && localP > 0 && localP < 1 && row.width > 0) {
+          const wStart = wm.xOffset / Math.max(1, row.width);
+          const wEnd = (wm.xOffset + wm.width) / Math.max(1, row.width);
+          const wSpan = Math.max(0.04, wEnd - wStart);
+          const rawCross = (localP - wStart) / wSpan;
+          if (rawCross > 0 && rawCross < 1) {
+            const crossQ = stepOnThrees(rawCross * 0.5) / 0.5;
+            const bump = Math.sin(Math.max(0, Math.min(1, crossQ)) * Math.PI);
+            const damp = isFunctionWord(wm.text) ? 0.3 : 1.0;
+            const scale = 1 + 0.032 * bump * damp;
+            const liftY = -2.0 * bump * damp;
+            const tilt = (wi % 2 === 0 ? 1 : -1) * 0.012 * bump * damp;
+            const cx = baseDrawX + wm.width * 0.5;
+            c.save();
+            c.translate(cx, drawY + liftY);
+            c.rotate(tilt);
+            c.scale(scale, scale);
+            c.translate(-cx, -drawY);
+            paintGlyph(wm.text, baseDrawX, drawY, wordStyle, outlineStyle);
+            c.restore();
+            return;
+          }
+        }
         paintGlyph(wm.text, baseDrawX, drawY, wordStyle, outlineStyle);
         return;
       }
@@ -3447,88 +3464,157 @@ export function createKineticStage(
       const seed = nsfwSeed(s.rowParity, wi);
 
       if (!nsfwEnabled) {
-        // Default OFF: instant 7px blur + verse-start slower sticker peel-down cardstock bar
-        c.save();
-        if ("filter" in c) c.filter = "blur(7px)";
-        c.fillStyle = makeRowSweepGradient(
-          c,
-          rowLeft,
-          rowWidth,
-          localP,
-          fgHex,
-          leadingTint,
-          dimHex,
-          layout.isRtl,
-          featherRatio
+        // Measure exact visual ink bounds so the tape sits squarely on cap-height midline
+        const m = c.measureText(wm.text);
+        const boxLeft = baseDrawX - (m.actualBoundingBoxLeft || 0);
+        const boxRight = baseDrawX + (m.actualBoundingBoxRight || wm.width);
+        const ascent = m.actualBoundingBoxAscent || layout.fontSize * 0.36;
+        const descent = m.actualBoundingBoxDescent || layout.fontSize * 0.36;
+        const boxW = Math.max(12, boxRight - boxLeft);
+        const cx = (boxLeft + boxRight) * 0.5;
+        const cy = drawY + (descent - ascent) * 0.5;
+        const halfH = Math.max(
+          layout.fontSize * 0.27,
+          (ascent + descent) * 0.5 + Math.max(3.5, layout.fontSize * 0.075)
         );
-        c.fillText(wm.text, baseDrawX, drawY);
-        c.restore();
+        const padX = tornBarPadX(layout.fontSize);
+        const halfW = boxW * 0.5 + padX;
+        const poly = buildTornBarPolygon(boxW, layout.fontSize, seed, halfH);
 
-        const peelP = easeInOutCubic(Math.min(1, s.playAgeSec / NSFW_PEEL_SEC));
-        if (peelP > 0.005) {
-          const basePoly = buildTornBarPolygon(wm.width, layout.fontSize, seed);
-          const poly = deformTornBarForPeel(basePoly, wm.width, layout.fontSize, peelP);
-          const padX = tornBarPadX(layout.fontSize);
-          const xL = -padX - 5;
-          const xR = wm.width + padX + 6;
-          const liftAmt = 1 - peelP;
-          const clipEndX = xL + (xR - xL) * Math.min(1, peelP + 0.1 * liftAmt);
+        // Deterministic hand-slapped tilt strictly between -1.5° and -2.0°
+        const tiltRad = -((1.5 + (((seed >>> 4) % 100) / 100) * 0.5) * Math.PI) / 180;
 
-          c.save();
-          c.translate(baseDrawX, drawY);
-          c.beginPath();
-          c.rect(xL, -layout.fontSize * 1.15, Math.max(0, clipEndX - xL), layout.fontSize * 2.1);
-          c.clip();
+        // Snappy 2-step slap-on strictly "on 3s" (8 fps) — zero blurred text peek-out
+        const stepIdx = Math.floor(stepOnThrees(s.playAgeSec) * 8);
+        let slapScale = 1.0;
+        let slapRot = tiltRad;
+        let shX = 3;
+        let shY = 4;
+        if (stepIdx <= 0) {
+          slapScale = 1.08;
+          slapRot = tiltRad - 0.018;
+          shX = 5;
+          shY = 6;
+        } else if (stepIdx === 1) {
+          slapScale = 1.02;
+          slapRot = tiltRad + 0.005;
+          shX = 3.5;
+          shY = 4.5;
+        }
 
+        const traceTape = () => {
           c.beginPath();
           poly.forEach(([px, py], idx) => {
             if (idx === 0) c.moveTo(px, py);
             else c.lineTo(px, py);
           });
           c.closePath();
+        };
 
-          // Softer wider lifted shadow while curling that tightens into a crisp hard offset shadow
-          const shBase = useDarkStrip ? 0.26 : 0.44;
-          c.shadowColor = `rgba(0, 0, 0, ${(shBase - liftAmt * 0.08).toFixed(3)})`;
-          c.shadowOffsetX = 3 + liftAmt * 6;
-          c.shadowOffsetY = 4 + liftAmt * 10;
-          c.shadowBlur = 2 + liftAmt * 12;
+        let rs = seed >>> 0;
+        const rand = (): number => {
+          rs = (Math.imul(1664525, rs) + 1013904223) >>> 0;
+          return rs / 0xffffffff;
+        };
 
-          const pat = getCardstockPattern(c, useDarkStrip);
-          if (pat) {
-            if (typeof pat.setTransform === "function" && typeof DOMMatrix !== "undefined") {
-              pat.setTransform(new DOMMatrix().translate((seed & 127), ((seed >>> 8) & 127)));
-            }
-            c.fillStyle = pat;
-          } else {
-            c.fillStyle = useDarkStrip ? "#161618" : "#efe9dc";
-          }
-          c.fill();
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(slapRot);
+        c.scale(slapScale, slapScale);
 
-          // Contrast reinforcement so cream stays crisp on dark & charcoal stays dark on light
-          c.shadowColor = "transparent";
-          c.shadowBlur = 0;
-          c.shadowOffsetX = 0;
-          c.shadowOffsetY = 0;
-          c.fillStyle = useDarkStrip ? "rgba(22, 22, 24, 0.34)" : "rgba(239, 233, 220, 0.24)";
-          c.fill();
+        // 1. Hard offset cutout shadow (zero blur / zero glow)
+        c.save();
+        c.translate(shX, shY);
+        traceTape();
+        c.fillStyle = useDarkStrip ? "rgba(12, 12, 14, 0.42)" : "rgba(0, 0, 0, 0.72)";
+        c.fill();
+        c.restore();
 
-          // Subtle crease sheen right along the smoothing line while sticker curls down
-          if (peelP > 0.05 && peelP < 0.96) {
-            const pressX = -padX + (wm.width + padX * 2) * peelP;
-            c.save();
-            c.clip();
-            const sheenGrad = c.createLinearGradient(pressX - 10, 0, pressX + 26, 0);
-            sheenGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-            sheenGrad.addColorStop(0.35, useDarkStrip ? "rgba(200, 206, 220, 0.22)" : "rgba(255, 253, 246, 0.42)");
-            sheenGrad.addColorStop(1, "rgba(0, 0, 0, 0.14)");
-            c.fillStyle = sheenGrad;
-            c.fillRect(pressX - 10, -layout.fontSize, 36, layout.fontSize * 2);
-            c.restore();
-          }
+        // 2. High-contrast matte censor-tape base fill
+        traceTape();
+        c.fillStyle = useDarkStrip ? "#191817" : "#ebe3d2";
+        c.fill();
 
-          c.restore();
+        // 3. Full-width procedural cardstock grain & understated redaction mark (zero tiling)
+        c.save();
+        c.clip();
+
+        // Subtle full-width paper tonal variation
+        const toneGrad = c.createLinearGradient(-halfW, 0, halfW, 0);
+        if (useDarkStrip) {
+          toneGrad.addColorStop(0, "rgba(255, 250, 240, 0.04)");
+          toneGrad.addColorStop(0.45, "rgba(0, 0, 0, 0.08)");
+          toneGrad.addColorStop(1, "rgba(255, 250, 240, 0.05)");
+        } else {
+          toneGrad.addColorStop(0, "rgba(60, 50, 38, 0.06)");
+          toneGrad.addColorStop(0.52, "rgba(255, 252, 244, 0.14)");
+          toneGrad.addColorStop(1, "rgba(60, 50, 38, 0.09)");
         }
+        c.fillStyle = toneGrad;
+        c.fillRect(-halfW - 6, -halfH - 4, (halfW + 6) * 2, (halfH + 4) * 2);
+
+        // Full-width horizontal cardstock fibers
+        const fiberCount = Math.max(8, Math.round(halfH * 0.65));
+        c.lineWidth = 0.75;
+        for (let fi = 0; fi < fiberCount; fi += 1) {
+          const fy = -halfH + 2 + rand() * Math.max(2, halfH * 2 - 4);
+          const fStart = -halfW - 2 + rand() * (halfW * 0.35);
+          const fEnd = fStart + halfW * (0.85 + rand() * 1.1);
+          const fCurve = (rand() - 0.5) * 1.6;
+          c.strokeStyle = useDarkStrip
+            ? `rgba(235, 228, 214, ${(0.04 + rand() * 0.045).toFixed(3)})`
+            : `rgba(68, 58, 46, ${(0.055 + rand() * 0.065).toFixed(3)})`;
+          c.beginPath();
+          c.moveTo(fStart, fy);
+          c.quadraticCurveTo((fStart + fEnd) * 0.5, fy + fCurve, fEnd, fy + (rand() - 0.5) * 0.8);
+          c.stroke();
+        }
+
+        // Sparse matte stipple flecks across full width
+        const fleckCount = Math.max(12, Math.min(28, Math.round(boxW * 0.14)));
+        for (let si = 0; si < fleckCount; si += 1) {
+          const sx = -halfW + rand() * (halfW * 2);
+          const sy = -halfH + rand() * (halfH * 2);
+          const sr = 0.7 + rand() * 0.9;
+          c.fillStyle = useDarkStrip
+            ? `rgba(232, 224, 210, ${(0.05 + rand() * 0.06).toFixed(3)})`
+            : `rgba(52, 44, 36, ${(0.06 + rand() * 0.08).toFixed(3)})`;
+          c.fillRect(sx, sy, sr, sr);
+        }
+
+        // Understated redaction strike + fine diagonal censor ticks
+        const markStroke = useDarkStrip
+          ? "rgba(235, 227, 210, 0.24)"
+          : "rgba(32, 28, 24, 0.24)";
+        c.strokeStyle = markStroke;
+        c.lineWidth = Math.max(1.2, Math.min(2.0, halfH * 0.1));
+        c.beginPath();
+        c.moveTo(-halfW + padX * 0.8, 0);
+        c.lineTo(halfW - padX * 0.8, 0);
+        c.stroke();
+
+        const tickSpacing = Math.max(9, Math.round(halfH * 0.65));
+        const tickHalfH = halfH * 0.42;
+        c.lineWidth = 1.0;
+        c.strokeStyle = useDarkStrip
+          ? "rgba(235, 227, 210, 0.14)"
+          : "rgba(32, 28, 24, 0.15)";
+        c.beginPath();
+        for (let tx = -halfW + padX; tx <= halfW - padX; tx += tickSpacing) {
+          c.moveTo(tx - tickHalfH * 0.5, tickHalfH);
+          c.lineTo(tx + tickHalfH * 0.5, -tickHalfH);
+        }
+        c.stroke();
+
+        c.restore();
+
+        // 4. Crisp outer ink border
+        traceTape();
+        c.strokeStyle = useDarkStrip ? "#0d0c0c" : "#24201c";
+        c.lineWidth = 1.25;
+        c.stroke();
+
+        c.restore();
         return;
       }
 
@@ -4969,6 +5055,10 @@ export function createKineticStage(
             };
             spokenSegIdx = 0;
           }
+          const effectiveLineProgress =
+            frame.wordSource === "estimated"
+              ? remapEstimatedLineProgress(frame.currentLine, frame.lineProgress)
+              : frame.lineProgress;
           const idx = Math.min(spokenSegIdx, spokenSlide.lines.length - 1);
           const span = Math.max(1, spokenSlide.charEnds[idx] - spokenSlide.charStarts[idx]);
           segText = spokenSlide.fullText;
@@ -4976,7 +5066,7 @@ export function createKineticStage(
             0,
             Math.min(
               1,
-              (spokenSlide.charStarts[idx] + Math.max(0, Math.min(1, frame.lineProgress)) * span) /
+              (spokenSlide.charStarts[idx] + Math.max(0, Math.min(1, effectiveLineProgress)) * span) /
                 spokenSlide.totalChars
             )
           );
@@ -4984,7 +5074,11 @@ export function createKineticStage(
         } else {
           spokenSlide = null;
           spokenSegIdx = 0;
-          const seg = resolveDisplayedSegment(frame.currentLine, frame.lineProgress);
+          const effectiveLineProgress =
+            frame.wordSource === "estimated"
+              ? remapEstimatedLineProgress(frame.currentLine, frame.lineProgress)
+              : frame.lineProgress;
+          const seg = resolveDisplayedSegment(frame.currentLine, effectiveLineProgress);
           segText = seg.text;
           segProgress = seg.progress;
           segKey = `${frame.currentLine}#${seg.partIdx}`;

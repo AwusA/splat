@@ -1,3 +1,4 @@
+import { wordTimingWeight } from "../engine/syllableTiming";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
 
 export interface ShowcaseLine {
@@ -91,20 +92,17 @@ function sampleWordInLine(
 ): { currentWord: string; wordProgress: number } {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length === 0) return { currentWord: "", wordProgress: 0 };
-  const totalChars = Math.max(
-    1,
-    words.reduce((acc, w) => acc + w.length, 0) + Math.max(0, words.length - 1)
-  );
-  const pos = Math.max(0, Math.min(1, progress)) * totalChars;
+  const weights = words.map((w) => wordTimingWeight(w));
+  const totalWeight = Math.max(1e-6, weights.reduce((acc, v) => acc + v, 0));
+  const pos = Math.max(0, Math.min(1, progress)) * totalWeight;
   let cursor = 0;
   for (let i = 0; i < words.length; i += 1) {
-    const w = words[i];
-    const end = cursor + w.length;
+    const end = cursor + weights[i];
     if (pos <= end || i === words.length - 1) {
-      const local = Math.max(0, Math.min(1, (pos - cursor) / Math.max(1, w.length)));
-      return { currentWord: w, wordProgress: local };
+      const local = Math.max(0, Math.min(1, (pos - cursor) / Math.max(1e-6, weights[i])));
+      return { currentWord: words[i], wordProgress: local };
     }
-    cursor = end + 1;
+    cursor = end;
   }
   return { currentWord: words[words.length - 1], wordProgress: 1 };
 }

@@ -111,13 +111,15 @@ export function tornBarPadX(fontSize: number): number {
 }
 
 /**
- * Generates a deterministic torn-paper cutout bar polygon centered vertically at y=0,
- * sized tightly to the word bounds so it never spills into neighboring words or rows.
+ * Generates a deterministic torn censor-tape polygon centered at (0, 0):
+ * - Crisp, straight top & bottom edges (<= ±0.45px micro-irregularity)
+ * - Jagged ripped paper ends strictly on the left & right edges
  */
 export function buildTornBarPolygon(
   width: number,
   fontSize: number,
-  seed: number
+  seed: number,
+  halfHeightOverride?: number
 ): [number, number][] {
   let s = seed >>> 0;
   const rand = (): number => {
@@ -126,37 +128,45 @@ export function buildTornBarPolygon(
   };
 
   const padX = tornBarPadX(fontSize);
-  const halfH = fontSize * 0.43;
-  const xL = -padX;
-  const xR = width + padX;
-  const segsX = Math.max(6, Math.min(14, Math.round((xR - xL) / 22)));
+  const halfW = width * 0.5 + padX;
+  const halfH = halfHeightOverride ?? fontSize * 0.34;
+  const segsX = Math.max(4, Math.min(10, Math.round((halfW * 2) / 28)));
+  const endTeeth = 6;
   const pts: [number, number][] = [];
 
-  // Top torn edge (left -> right)
+  // Top edge (left -> right): crisp & straight with micro-irregularity <= ±0.45px
   for (let i = 0; i <= segsX; i++) {
     const t = i / segsX;
-    const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 4.5;
-    pts.push([x, -halfH + jag]);
+    const x = -halfW + halfW * 2 * t;
+    const micro = i === 0 || i === segsX ? 0 : (rand() - 0.5) * 0.9;
+    pts.push([x, -halfH + micro]);
   }
 
   // Right jagged torn end (top -> bottom)
-  pts.push([xR + 1 + rand() * 2, -halfH * 0.35]);
-  pts.push([xR - 1.5 + rand() * 2, halfH * 0.08]);
-  pts.push([xR + 0.8 + rand() * 2.2, halfH * 0.45]);
+  for (let i = 1; i < endTeeth; i++) {
+    const t = i / endTeeth;
+    const y = -halfH + halfH * 2 * t;
+    const dir = i % 2 === 1 ? 1 : -1;
+    const jag = dir * (2.2 + rand() * 1.8);
+    pts.push([halfW + jag, y]);
+  }
 
-  // Bottom torn edge (right -> left)
+  // Bottom edge (right -> left): crisp & straight with micro-irregularity <= ±0.45px
   for (let i = segsX; i >= 0; i--) {
     const t = i / segsX;
-    const x = xL + (xR - xL) * t;
-    const jag = (rand() - 0.5) * 4.5;
-    pts.push([x, halfH + jag]);
+    const x = -halfW + halfW * 2 * t;
+    const micro = i === 0 || i === segsX ? 0 : (rand() - 0.5) * 0.9;
+    pts.push([x, halfH + micro]);
   }
 
   // Left jagged torn end (bottom -> top)
-  pts.push([xL - 0.8 - rand() * 2.2, halfH * 0.4]);
-  pts.push([xL + 1.5 - rand() * 2, -halfH * 0.05]);
-  pts.push([xL - 1 - rand() * 2, -halfH * 0.42]);
+  for (let i = 1; i < endTeeth; i++) {
+    const t = i / endTeeth;
+    const y = halfH - halfH * 2 * t;
+    const dir = i % 2 === 1 ? -1 : 1;
+    const jag = dir * (2.2 + rand() * 1.8);
+    pts.push([-halfW + jag, y]);
+  }
 
   return pts;
 }

@@ -1,4 +1,5 @@
 import type { AudioAgc } from "../engine/audioAgc";
+import { wordTimingWeight } from "../engine/syllableTiming";
 import type { KineticStage } from "../scenes/kineticStage";
 import {
   DISPLAY_FONTS,
@@ -69,6 +70,7 @@ export interface DemoLoadConfig {
   theme?: Partial<ThemeProfile> | null;
   preset?: string | null;
   font?: string | null;
+  zoom?: boolean;
 }
 
 export interface DemoLoadResult {
@@ -243,7 +245,7 @@ function buildEstimatedWords(
   if (tokens.length === 0) return [];
 
   const totalDur = Math.max(0, endMs - startMs);
-  const weights = tokens.map((w) => Math.max(1, Array.from(w).length));
+  const weights = tokens.map((w) => wordTimingWeight(w));
   const totalWeight = weights.reduce((acc, v) => acc + v, 0);
 
   const words: WordTiming[] = [];
@@ -1153,6 +1155,10 @@ export function initRecordHarness(deps: {
 
       if (config.preset) {
         applyPresetOverride(stage, config.preset);
+      }
+
+      if (config.zoom !== undefined && stage.isZoomEnabled() !== config.zoom) {
+        stage.toggleZoom();
       }
 
       if (config.font) {

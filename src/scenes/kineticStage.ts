@@ -27,8 +27,10 @@ import { scoreWordSentiment } from "../engine/sentiment";
 import {
   advanceWordEffect,
   blendHex,
+  buildDeckledTearPoints,
   drawWordEffectCrumbs,
   matchLineWordEffect,
+  stepOnThrees,
   type WordEffectState,
 } from "../engine/wordEffects";
 import {
@@ -62,10 +64,17 @@ import {
   type ResolvedTheme,
 } from "../styles/theme";
 import type { AudioBands, SyncFrame, ThemeProfile } from "../types/contracts";
+import {
+  ART_ABSORB_TOTAL_SEC,
+  ART_INTRO_MAX_TRACK_MS,
+  computeBlobAbsorbState,
+  createArtAbsorb,
+} from "./artAbsorb";
 import { createBlobMelt } from "./blobMelt";
 import { createDropBacklight, createDropDetector } from "./dropBacklight";
 import { createInkBlob } from "./inkBlob";
 import { createWordBurn } from "./wordBurn";
+import { createWordMaterials } from "./wordMaterials";
 
 export type GapStage = "active" | "hold" | "exit" | "interlude";
 export type IconSpawnStatus = "none" | "waiting" | "spawned" | "cooldown";
@@ -123,6 +132,9 @@ export interface KineticStageInfo {
   liveFg: string;
   liveAc1: string;
   liveAc2: string;
+  liveAc3: string;
+  liveAc4: string;
+  liveAc5: string;
 }
 
 export interface KineticStage {
@@ -154,6 +166,9 @@ export interface KineticStage {
   setSpokenWordMode(mode: SpokenWordMode): void;
   getSpokenWordMode(): SpokenWordMode;
   setIsYoutubeTranscript(isYt: boolean): void;
+  setBlobPalette(palette: string[] | null): void;
+  setArtwork(artDataUrl: string | null, artSource: "ok" | "fallback" | "none"): Promise<void>;
+  replayArtworkIntro(): boolean;
   getInfo(): KineticStageInfo;
   render(frame: SyncFrame, bands: AudioBands, themeProfile: ThemeProfile, beatTriggered: boolean): void;
   destroy(): void;
@@ -1188,6 +1203,9 @@ function buildFullFrameLayout(
   };
 }
 
+const FEATHER_RATIO_EXACT = 0.22;
+const FEATHER_RATIO_ESTIMATED = 0.42;
+
 function makeRowSweepGradient(
   ctx: CanvasRenderingContext2D,
   rowLeft: number,
@@ -1196,17 +1214,20 @@ function makeRowSweepGradient(
   fgHex: string,
   accentHex: string,
   dimHex: string,
-  isRtl = false
+  isRtl = false,
+  featherRatio = FEATHER_RATIO_ESTIMATED
 ): string | CanvasGradient {
   if (localP <= 0) return dimHex;
   if (localP >= 1) return fgHex;
 
-  // Sweep center across row with a wide ~38% feathered transition zone.
+  // Adaptive feather width: tighter for exact/aligned word timing, wider for estimated sweeps.
   // For RTL scripts (Arabic/Hebrew), sweep Right-to-Left cleanly.
-  const feather = Math.max(48, rowWidth * 0.38);
+  const minPx = featherRatio <= 0.28 ? 32 : 52;
+  const feather = Math.max(minPx, rowWidth * featherRatio);
+  const margin = featherRatio * 0.4;
   const center = isRtl
-    ? rowLeft + (1.15 - localP * 1.3) * rowWidth
-    : rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+    ? rowLeft + (1 + margin - localP * (1 + 2 * margin)) * rowWidth
+    : rowLeft + (-margin + localP * (1 + 2 * margin)) * rowWidth;
   const gStart = center - feather * 0.5;
   const gEnd = center + feather * 0.5;
 
@@ -1229,7 +1250,8 @@ function makeRowOutlineStyle(
   rowWidth: number,
   localP: number,
   scrimBright: number,
-  isRtl = false
+  isRtl = false,
+  featherRatio = FEATHER_RATIO_ESTIMATED
 ): string | CanvasGradient {
   const b = Math.max(0, Math.min(1, scrimBright));
   const peakA = OVERLAY_STROKE_DARK_ALPHA + (OVERLAY_STROKE_LIGHT_ALPHA - OVERLAY_STROKE_DARK_ALPHA) * b;
@@ -1243,10 +1265,12 @@ function makeRowOutlineStyle(
   if (localP <= 0) return unlit;
   if (localP >= 1) return lit;
 
-  const feather = Math.max(48, rowWidth * 0.38);
+  const minPx = featherRatio <= 0.28 ? 32 : 52;
+  const feather = Math.max(minPx, rowWidth * featherRatio);
+  const margin = featherRatio * 0.4;
   const center = isRtl
-    ? rowLeft + (1.15 - localP * 1.3) * rowWidth
-    : rowLeft + (-0.15 + localP * 1.3) * rowWidth;
+    ? rowLeft + (1 + margin - localP * (1 + 2 * margin)) * rowWidth
+    : rowLeft + (-margin + localP * (1 + 2 * margin)) * rowWidth;
   const grad = ctx.createLinearGradient(center - feather * 0.5, 0, center + feather * 0.5, 0);
   if (isRtl) {
     grad.addColorStop(0.0, unlit);
@@ -1283,8 +1307,10 @@ export function createKineticStage(
   const ctx = canvas.getContext("2d", { alpha: isOverlay });
   const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
+  const artAbsorb = createArtAbsorb();
   const blobMelt = createBlobMelt();
   const wordBurn = createWordBurn();
+  const wordMaterials = createWordMaterials();
   const dropDetector = createDropDetector();
   const dropBacklight = createDropBacklight();
   const paperIcons = new PaperIconSystem();
@@ -1419,34 +1445,53 @@ export function createKineticStage(
   let palFromFg: OklabColor = [1, 0, 0];
   let palFromAc1: OklabColor = [0.6, 0, 0];
   let palFromAc2: OklabColor = [0.6, 0, 0];
+  let palFromAc3: OklabColor = [0.6, 0, 0];
+  let palFromAc4: OklabColor = [0.6, 0, 0];
+  let palFromAc5: OklabColor = [0.6, 0, 0];
   let palFromScrim = 0;
 
   let palTargetBgHex = "#0e0e0e";
   let palTargetFgHex = "#f4f2ee";
   let palTargetAc1Hex = "#f4f2ee";
   let palTargetAc2Hex = "#f4f2ee";
+  let palTargetAc3Hex = "#f4f2ee";
+  let palTargetAc4Hex = "#f4f2ee";
+  let palTargetAc5Hex = "#f4f2ee";
   let palTargetScrim = 0;
   let palTargetBg: OklabColor = [0, 0, 0];
   let palTargetFg: OklabColor = [1, 0, 0];
   let palTargetAc1: OklabColor = [0.6, 0, 0];
   let palTargetAc2: OklabColor = [0.6, 0, 0];
+  let palTargetAc3: OklabColor = [0.6, 0, 0];
+  let palTargetAc4: OklabColor = [0.6, 0, 0];
+  let palTargetAc5: OklabColor = [0.6, 0, 0];
 
   let curBgOklab: OklabColor = [0, 0, 0];
   let curFgOklab: OklabColor = [1, 0, 0];
   let curAc1Oklab: OklabColor = [0.6, 0, 0];
   let curAc2Oklab: OklabColor = [0.6, 0, 0];
+  let curAc3Oklab: OklabColor = [0.6, 0, 0];
+  let curAc4Oklab: OklabColor = [0.6, 0, 0];
+  let curAc5Oklab: OklabColor = [0.6, 0, 0];
   let curBgHex = "#0e0e0e";
   let curFgHex = "#f4f2ee";
   let curAc1Hex = "#f4f2ee";
   let curAc2Hex = "#f4f2ee";
+  let curAc3Hex = "#f4f2ee";
+  let curAc4Hex = "#f4f2ee";
+  let curAc5Hex = "#f4f2ee";
   let curScrimBright = 0;
   let lastBodyBg = "";
+  let customBlobPalette: [string, string, string, string, string] | null = null;
 
   const applyPaletteTarget = (
     targetBg: string,
     targetFg: string,
     targetAc1: string,
     targetAc2: string,
+    targetAc3: string,
+    targetAc4: string,
+    targetAc5: string,
     targetScrim: number
   ) => {
     const safeBg = targetBg === "transparent" ? "#0e0e0e" : targetBg;
@@ -1456,19 +1501,31 @@ export function createKineticStage(
       palTargetFgHex = targetFg;
       palTargetAc1Hex = targetAc1;
       palTargetAc2Hex = targetAc2;
+      palTargetAc3Hex = targetAc3;
+      palTargetAc4Hex = targetAc4;
+      palTargetAc5Hex = targetAc5;
       palTargetScrim = targetScrim;
       palTargetBg = hexToOklab(safeBg);
       palTargetFg = hexToOklab(targetFg);
       palTargetAc1 = hexToOklab(targetAc1);
       palTargetAc2 = hexToOklab(targetAc2);
+      palTargetAc3 = hexToOklab(targetAc3);
+      palTargetAc4 = hexToOklab(targetAc4);
+      palTargetAc5 = hexToOklab(targetAc5);
       curBgOklab = palTargetBg;
       curFgOklab = palTargetFg;
       curAc1Oklab = palTargetAc1;
       curAc2Oklab = palTargetAc2;
+      curAc3Oklab = palTargetAc3;
+      curAc4Oklab = palTargetAc4;
+      curAc5Oklab = palTargetAc5;
       curBgHex = safeBg;
       curFgHex = targetFg;
       curAc1Hex = targetAc1;
       curAc2Hex = targetAc2;
+      curAc3Hex = targetAc3;
+      curAc4Hex = targetAc4;
+      curAc5Hex = targetAc5;
       curScrimBright = targetScrim;
       palElapsed = PALETTE_TRANSITION_SEC;
       return;
@@ -1479,23 +1536,35 @@ export function createKineticStage(
       targetFg !== palTargetFgHex ||
       targetAc1 !== palTargetAc1Hex ||
       targetAc2 !== palTargetAc2Hex ||
+      targetAc3 !== palTargetAc3Hex ||
+      targetAc4 !== palTargetAc4Hex ||
+      targetAc5 !== palTargetAc5Hex ||
       targetScrim !== palTargetScrim
     ) {
       palFromBg = curBgOklab;
       palFromFg = curFgOklab;
       palFromAc1 = curAc1Oklab;
       palFromAc2 = curAc2Oklab;
+      palFromAc3 = curAc3Oklab;
+      palFromAc4 = curAc4Oklab;
+      palFromAc5 = curAc5Oklab;
       palFromScrim = curScrimBright;
 
       palTargetBgHex = safeBg;
       palTargetFgHex = targetFg;
       palTargetAc1Hex = targetAc1;
       palTargetAc2Hex = targetAc2;
+      palTargetAc3Hex = targetAc3;
+      palTargetAc4Hex = targetAc4;
+      palTargetAc5Hex = targetAc5;
       palTargetScrim = targetScrim;
       palTargetBg = hexToOklab(safeBg);
       palTargetFg = hexToOklab(targetFg);
       palTargetAc1 = hexToOklab(targetAc1);
       palTargetAc2 = hexToOklab(targetAc2);
+      palTargetAc3 = hexToOklab(targetAc3);
+      palTargetAc4 = hexToOklab(targetAc4);
+      palTargetAc5 = hexToOklab(targetAc5);
       palElapsed = 0;
     }
   };
@@ -1506,9 +1575,21 @@ export function createKineticStage(
     targetFg: string,
     targetAc1: string,
     targetAc2: string,
+    targetAc3: string,
+    targetAc4: string,
+    targetAc5: string,
     targetScrim: number
   ) => {
-    applyPaletteTarget(targetBg, targetFg, targetAc1, targetAc2, targetScrim);
+    applyPaletteTarget(
+      targetBg,
+      targetFg,
+      targetAc1,
+      targetAc2,
+      targetAc3,
+      targetAc4,
+      targetAc5,
+      targetScrim
+    );
 
     if (palElapsed < PALETTE_TRANSITION_SEC) {
       palElapsed = Math.min(PALETTE_TRANSITION_SEC, palElapsed + dt);
@@ -1518,20 +1599,32 @@ export function createKineticStage(
         curFgOklab = palTargetFg;
         curAc1Oklab = palTargetAc1;
         curAc2Oklab = palTargetAc2;
+        curAc3Oklab = palTargetAc3;
+        curAc4Oklab = palTargetAc4;
+        curAc5Oklab = palTargetAc5;
         curBgHex = palTargetBgHex;
         curFgHex = palTargetFgHex;
         curAc1Hex = palTargetAc1Hex;
         curAc2Hex = palTargetAc2Hex;
+        curAc3Hex = palTargetAc3Hex;
+        curAc4Hex = palTargetAc4Hex;
+        curAc5Hex = palTargetAc5Hex;
         curScrimBright = palTargetScrim;
       } else {
         curBgOklab = lerpOklab(palFromBg, palTargetBg, u);
         curFgOklab = lerpOklab(palFromFg, palTargetFg, u);
         curAc1Oklab = lerpOklab(palFromAc1, palTargetAc1, u);
         curAc2Oklab = lerpOklab(palFromAc2, palTargetAc2, u);
+        curAc3Oklab = lerpOklab(palFromAc3, palTargetAc3, u);
+        curAc4Oklab = lerpOklab(palFromAc4, palTargetAc4, u);
+        curAc5Oklab = lerpOklab(palFromAc5, palTargetAc5, u);
         curBgHex = oklabToHex(curBgOklab);
         curFgHex = oklabToHex(curFgOklab);
         curAc1Hex = oklabToHex(curAc1Oklab);
         curAc2Hex = oklabToHex(curAc2Oklab);
+        curAc3Hex = oklabToHex(curAc3Oklab);
+        curAc4Hex = oklabToHex(curAc4Oklab);
+        curAc5Hex = oklabToHex(curAc5Oklab);
         curScrimBright = palFromScrim + (palTargetScrim - palFromScrim) * u;
       }
     }
@@ -1544,6 +1637,13 @@ export function createKineticStage(
 
   let activeFont: DisplayFont = getSavedDisplayFont();
   let lastTrackKey = "";
+  let artSourceState: "ok" | "fallback" | "none" = "none";
+  let artUrlState: string | null = null;
+  let artLoadSeq = 0;
+  let artIntroTriggeredForTrack = false;
+  let artIntroActive = false;
+  let artIntroElapsedSec = 0;
+  let artIntroSide: 1 | -1 = 1;
 
   if (activeFont.family) {
     void loadDisplayFont(activeFont).then(() => {
@@ -1773,6 +1873,11 @@ export function createKineticStage(
     c.globalAlpha = Math.max(0, Math.min(1, effectiveAlpha));
     c.drawImage(inkBlob.canvas, 0, 0, width, height);
     c.restore();
+    if (!isOverlay && artIntroActive && artAbsorb.isAvailable() && artAbsorb.hasTexture()) {
+      c.save();
+      c.drawImage(artAbsorb.canvas, 0, 0, width, height);
+      c.restore();
+    }
   };
 
   let dropFlashIntensity = 0;
@@ -1824,7 +1929,8 @@ export function createKineticStage(
     exitT = 0,
     applyCamera = false,
     textOnly = false,
-    alphaOverride = 1
+    alphaOverride = 1,
+    featherRatio = FEATHER_RATIO_ESTIMATED
   ) => {
     const { layout, progress } = s;
     const bgHex = curBgHex;
@@ -2025,7 +2131,67 @@ export function createKineticStage(
         return;
       }
 
-      // Position-aware double-exposure echo peel (2 misregistered zine screenprint copies)
+      const renderShaderMaterial = (
+        kind:
+          | "wet-drip"
+          | "fade-ghost"
+          | "freeze"
+          | "soft-blur"
+          | "echo-plate"
+          | "metallic-foil"
+          | "crystal-facet"
+          | "wood-block"
+          | "chalk-dust",
+        progressVal: number,
+        overrideFillStyle?: string | CanvasGradient,
+        drawAtX = baseDrawX,
+        drawAtY = drawY,
+        keepBufferOnly = false
+      ): { padX: number; padW: number; padH: number } | null => {
+        if (!wordMaterials.isAvailable() || progressVal <= 0.001) return null;
+        const padX = Math.max(14, Math.ceil(layout.fontSize * 0.22));
+        const padW = Math.max(16, Math.ceil(wm.width + padX * 2));
+        const padH = Math.max(24, Math.ceil(layout.fontSize * 1.55));
+        const seedX = (s.rowParity * 41 + wi * 59) & 127;
+        const seedY = (s.rowParity * 73 + wi * 31) & 127;
+        const mCtx = wordMaterials.beginWord(padW, padH, dpr);
+        if (!mCtx) return null;
+        mCtx.font = layout.fontCss;
+        setLetterSpacing(mCtx, layout.letterSpacingCss);
+        mCtx.textAlign = "left";
+        mCtx.textBaseline = "middle";
+        const activeStyle = overrideFillStyle ?? wordStyle;
+        // Align gradient fill cleanly inside offscreen buffer
+        if (typeof activeStyle === "string") {
+          mCtx.fillStyle = activeStyle;
+          mCtx.fillText(wm.text, padX, padH * 0.5);
+        } else {
+          mCtx.save();
+          mCtx.translate(-(baseDrawX - padX), 0);
+          mCtx.fillStyle = activeStyle;
+          mCtx.fillText(wm.text, baseDrawX, padH * 0.5);
+          mCtx.restore();
+        }
+        wordMaterials.uploadWord();
+        const ok = wordMaterials.render(
+          kind,
+          progressVal,
+          stepOnThrees(fx.elapsedSec),
+          padW,
+          padH,
+          dpr,
+          seedX,
+          seedY,
+          isDarkHex(fgHex)
+        );
+        if (!ok) return null;
+        if (!keepBufferOnly) {
+          c.drawImage(wordMaterials.canvas, drawAtX - padX, drawAtY - padH * 0.5, padW, padH);
+        }
+        return { padX, padW, padH };
+      };
+
+      // Slipping risograph overprint stack (3 stepped plates on 3s with halftone/grain stipple)
       if (fx.kind === "echo" && fx.echoAlpha > 0.005) {
         let ux = 0;
         let uy = 0;
@@ -2033,21 +2199,115 @@ export function createKineticStage(
         else if (fx.echoDir === "right") ux = 1;
         else if (fx.echoDir === "up") uy = -1;
         else uy = 1;
+        // Slight perpendicular press-sheet slip
+        const px = -uy * 0.22;
+        const py = ux * 0.22;
+        const tQ = stepOnThrees(fx.elapsedSec);
+        const useDark = isDarkHex(fgHex);
+
+        const plates: {
+          minT: number;
+          mult: number;
+          color: string;
+          alpha: number;
+          stipple: number;
+        }[] = [
+          { minT: 0.25, mult: 2.85, color: fgHex, alpha: (useDark ? 0.16 : 0.2) * fx.echoAlpha, stipple: 0.82 },
+          { minT: 0.125, mult: 1.9, color: curAc2Hex, alpha: (useDark ? 0.26 : 0.32) * fx.echoAlpha, stipple: 0.54 },
+          { minT: 0.0, mult: 1.0, color: curAc1Hex, alpha: (useDark ? 0.36 : 0.42) * fx.echoAlpha, stipple: 0.26 },
+        ];
+
+        for (const pl of plates) {
+          if (tQ < pl.minT) continue;
+          const ox = (ux + px) * fx.echoOffsetPx * pl.mult;
+          const oy = (uy + py) * fx.echoOffsetPx * pl.mult;
+          c.save();
+          c.globalAlpha *= pl.alpha;
+          const rendered = renderShaderMaterial(
+            "echo-plate",
+            pl.stipple,
+            pl.color,
+            baseDrawX + ox,
+            drawY + oy
+          );
+          if (!rendered) {
+            c.fillStyle = pl.color;
+            c.fillText(wm.text, baseDrawX + ox, drawY + oy);
+          }
+          c.restore();
+        }
+      }
+
+      // Organic multi-lobe watercolor / highlighter wash behind word (stepped on 3s)
+      if (fx.kind === "warm-glow" && fx.glowAlpha > 0.01) {
+        const useDark = isDarkHex(fgHex);
+        const washHex = blendHex(curAc1Hex, useDark ? "#e6b64c" : "#e0a43b", 0.58);
+        const rimHex = blendHex(washHex, useDark ? "#8b5c22" : "#6e471a", 0.42);
+        const seed = ((s.rowParity * 97 + wi * 53) & 0xffff) || 17;
+        const hashLobe = (k: number) => {
+          const x = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453;
+          return x - Math.floor(x);
+        };
+        const scale = 0.86 + 0.14 * fx.glowAlpha;
+        const rx = (wm.width * 0.5 + layout.fontSize * 0.24) * scale;
+        const ry = layout.fontSize * 0.56 * scale;
+        const cx = baseDrawX + wm.width * 0.5;
+        const buildWashPath = (offX: number, offY: number, phase: number, squashY: number) => {
+          const pts: [number, number][] = [];
+          const count = 14;
+          for (let i = 0; i < count; i += 1) {
+            const ang = (i / count) * Math.PI * 2;
+            const n = hashLobe(i + phase * 17);
+            const rMod = 0.86 + n * 0.26;
+            const sx = cx + offX + Math.cos(ang) * rx * rMod;
+            const sy = drawY + offY + Math.sin(ang) * ry * squashY * rMod;
+            pts.push([sx, sy]);
+          }
+          c.beginPath();
+          for (let i = 0; i < count; i += 1) {
+            const p0 = pts[(i + count - 1) % count];
+            const p1 = pts[i];
+            const p2 = pts[(i + 1) % count];
+            const mx1 = (p0[0] + p1[0]) * 0.5;
+            const my1 = (p0[1] + p1[1]) * 0.5;
+            const mx2 = (p1[0] + p2[0]) * 0.5;
+            const my2 = (p1[1] + p2[1]) * 0.5;
+            if (i === 0) c.moveTo(mx1, my1);
+            c.quadraticCurveTo(p1[0], p1[1], mx2, my2);
+          }
+          c.closePath();
+        };
 
         c.save();
-        c.globalAlpha *= fx.echoAlpha;
-        c.fillStyle = wordStyle;
-        c.fillText(wm.text, baseDrawX + ux * fx.echoOffsetPx, drawY + uy * fx.echoOffsetPx);
-        c.restore();
+        // Lobe 1: broader soft bleed
+        buildWashPath(0, 0, 1, 1.0);
+        c.fillStyle = washHex;
+        c.globalAlpha *= (useDark ? 0.26 : 0.24) * fx.glowAlpha;
+        c.fill();
 
-        c.save();
-        c.globalAlpha *= fx.echoAlpha * 0.5;
-        c.fillStyle = wordStyle;
-        c.fillText(
-          wm.text,
-          baseDrawX + ux * fx.echoOffsetPx * 1.85,
-          drawY + uy * fx.echoOffsetPx * 1.85
-        );
+        // Subtle cardstock grain overlay clipped inside wash
+        const pat = getCardstockPattern(c, useDark);
+        if (pat) {
+          c.save();
+          c.clip();
+          c.globalAlpha = 0.14 * fx.glowAlpha;
+          c.fillStyle = pat;
+          c.fillRect(cx - rx * 1.4, drawY - ry * 1.4, rx * 2.8, ry * 2.8);
+          c.restore();
+        }
+
+        // Lobe 2: slightly offset inner pigment pool
+        buildWashPath(rx * 0.06, -ry * 0.05, 2, 0.88);
+        c.fillStyle = washHex;
+        c.globalAlpha = (useDark ? 0.18 : 0.17) * fx.glowAlpha;
+        c.fill();
+
+        // Darker drying rim along outer lobe
+        buildWashPath(0, 0, 1, 1.0);
+        c.strokeStyle = rimHex;
+        c.lineWidth = 1.6;
+        c.globalAlpha = (useDark ? 0.24 : 0.22) * fx.glowAlpha;
+        c.stroke();
         c.restore();
       }
 
@@ -2076,45 +2336,39 @@ export function createKineticStage(
         const cosA = Math.cos(fx.spinAngleRad);
         const mainSx = clampEdge(cosA);
         const shade = 0.82 + 0.18 * Math.abs(cosA);
+        const lift = fx.spinSpeed;
         c.save();
         c.globalAlpha *= shade;
         c.translate(cx, drawY);
         c.scale(mainSx, 1);
         c.translate(-cx, -drawY);
+        if (lift > 0.01) {
+          c.shadowColor = `rgba(0, 0, 0, ${(0.14 + 0.24 * lift).toFixed(3)})`;
+          c.shadowOffsetX = 1.5 + 5.5 * lift;
+          c.shadowOffsetY = 2.0 + 7.5 * lift;
+          c.shadowBlur = 2 + 8 * lift;
+        }
         c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
         return;
       }
 
-      // Sharp / Cut: clean diagonal clip seam shifting upper half right & lower half left
+      // Sharp / Cut: surgical X-Acto slice with cast seam drop-shadow & stepped blade glint
       if (fx.kind === "sharp-cut") {
         const cx = baseDrawX + wm.width * 0.5;
         const padX = Math.max(24, wm.width * 0.65);
         const padY = layout.fontSize * 0.85;
-        const dy = Math.round(wm.width * 0.13);
+        const dy = Math.round(wm.width * 0.14);
         const x1 = cx - padX;
         const y1 = drawY + dy;
         const x2 = cx + padX;
         const y2 = drawY - dy;
+        const shiftY = fx.cutShiftPx * 0.25;
 
-        // Upper half shifted right
+        // Lower half shifted down-left
         c.save();
-        c.translate(fx.cutShiftPx, 0);
-        c.beginPath();
-        c.moveTo(x1 - 8, drawY - padY);
-        c.lineTo(x2 + 8, drawY - padY);
-        c.lineTo(x2 + 8, y2);
-        c.lineTo(x1 - 8, y1);
-        c.closePath();
-        c.clip();
-        c.fillStyle = wordStyle;
-        c.fillText(wm.text, baseDrawX, drawY);
-        c.restore();
-
-        // Lower half shifted left
-        c.save();
-        c.translate(-fx.cutShiftPx, 0);
+        c.translate(-fx.cutShiftPx, shiftY);
         c.beginPath();
         c.moveTo(x1 - 8, y1);
         c.lineTo(x2 + 8, y2);
@@ -2126,44 +2380,118 @@ export function createKineticStage(
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
 
-        // Crisp hairline cut seam
+        // Upper half shifted up-right with subtle cast paper drop-shadow along the seam
         c.save();
-        c.globalAlpha *= fx.cutFlashAlpha;
-        c.strokeStyle = fgHex;
-        c.lineWidth = 1;
+        c.translate(fx.cutShiftPx, -shiftY);
         c.beginPath();
-        c.moveTo(cx - wm.width * 0.52, drawY + dy * 0.72);
-        c.lineTo(cx + wm.width * 0.52, drawY - dy * 0.72);
-        c.stroke();
+        c.moveTo(x1 - 8, drawY - padY);
+        c.lineTo(x2 + 8, drawY - padY);
+        c.lineTo(x2 + 8, y2);
+        c.lineTo(x1 - 8, y1);
+        c.closePath();
+        c.clip();
+        c.shadowColor = "rgba(0, 0, 0, 0.34)";
+        c.shadowBlur = 3;
+        c.shadowOffsetX = -1;
+        c.shadowOffsetY = 2.5;
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
+
+        // Stepped razor blade glint flash
+        if (fx.cutFlashAlpha > 0.01) {
+          c.save();
+          c.globalAlpha *= fx.cutFlashAlpha;
+          c.strokeStyle = isDarkHex(fgHex) ? "#3a3630" : "#f7f4ec";
+          c.lineWidth = 1.5;
+          c.beginPath();
+          c.moveTo(cx - wm.width * 0.56, drawY + dy * 0.80);
+          c.lineTo(cx + wm.width * 0.56, drawY - dy * 0.80);
+          c.stroke();
+          c.restore();
+        }
         return;
       }
 
-      // Snap-split with opposing tilt & seam gap
+      // Snap-split: jagged fibrous deckled cardstock rip with raw paper-pulp rim
       if (fx.kind === "snap-split") {
         const midX = baseDrawX + wm.width * 0.5;
-        const padY = layout.fontSize * 0.85;
-        // Left half
+        const padY = layout.fontSize * 0.9;
+        const tearPts = buildDeckledTearPoints(
+          baseDrawX - 14,
+          baseDrawX + wm.width + 14,
+          drawY,
+          wm.width * 0.08,
+          nsfwSeed(s.rowParity, wi)
+        );
+        const darkInk = isDarkHex(fgHex);
+        const pulpRim = darkInk ? "#f7f4ec" : "#ece6d8";
+        const pulpStrokeW = Math.max(1.8, Math.min(3.2, layout.fontSize * 0.032));
+
+        const strokeTearEdge = () => {
+          c.beginPath();
+          tearPts.forEach(([px, py], idx) => {
+            if (idx === 0) c.moveTo(px, py);
+            else c.lineTo(px, py);
+          });
+          c.stroke();
+        };
+
+        // Upper half recoils up-left
         c.save();
-        c.translate(midX - fx.splitOffsetPx, drawY);
+        c.translate(midX - fx.splitOffsetPx * 0.65, drawY - fx.splitOffsetPx * 0.55);
         c.rotate(-fx.splitAngleRad);
         c.translate(-midX, -drawY);
         c.beginPath();
-        c.rect(baseDrawX - 18, drawY - padY, wm.width * 0.5 + 18, padY * 2);
+        c.moveTo(tearPts[0][0], drawY - padY);
+        c.lineTo(tearPts[tearPts.length - 1][0], drawY - padY);
+        for (let i = tearPts.length - 1; i >= 0; i -= 1) {
+          c.lineTo(tearPts[i][0], tearPts[i][1]);
+        }
+        c.closePath();
         c.clip();
         c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);
+        if (fx.splitOffsetPx > 0.4) {
+          c.strokeStyle = pulpRim;
+          c.lineWidth = pulpStrokeW;
+          c.lineJoin = "bevel";
+          strokeTearEdge();
+          if (darkInk) {
+            c.strokeStyle = "#bfb7a8";
+            c.lineWidth = 0.9;
+            strokeTearEdge();
+          }
+        }
         c.restore();
-        // Right half
+
+        // Lower half recoils down-right
         c.save();
-        c.translate(midX + fx.splitOffsetPx, drawY);
+        c.translate(midX + fx.splitOffsetPx * 0.65, drawY + fx.splitOffsetPx * 0.55);
         c.rotate(fx.splitAngleRad);
         c.translate(-midX, -drawY);
         c.beginPath();
-        c.rect(midX, drawY - padY, wm.width * 0.5 + 18, padY * 2);
+        c.moveTo(tearPts[0][0], tearPts[0][1]);
+        for (let i = 1; i < tearPts.length; i += 1) {
+          c.lineTo(tearPts[i][0], tearPts[i][1]);
+        }
+        c.lineTo(tearPts[tearPts.length - 1][0], drawY + padY);
+        c.lineTo(tearPts[0][0], drawY + padY);
+        c.closePath();
         c.clip();
         c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);
+        if (fx.splitOffsetPx > 0.4) {
+          c.strokeStyle = pulpRim;
+          c.lineWidth = pulpStrokeW;
+          c.lineJoin = "bevel";
+          strokeTearEdge();
+          if (darkInk) {
+            c.strokeStyle = "#bfb7a8";
+            c.lineWidth = 0.9;
+            strokeTearEdge();
+          }
+        }
         c.restore();
         return;
       }
@@ -2203,29 +2531,446 @@ export function createKineticStage(
       if (fx.kind === "float-drift") {
         const cx = baseDrawX + wm.width * 0.5;
         const gentleSx = 1 + Math.min(0.05, Math.max(0, fx.floatSpacingPx * 0.018));
+        const liftMag = Math.max(0, -fx.floatLiftPx);
         c.save();
         c.translate(cx, drawY + fx.floatLiftPx);
         c.scale(gentleSx, 1);
         c.translate(-cx, -drawY);
+        c.shadowColor = `rgba(0, 0, 0, ${isDarkHex(fgHex) ? "0.22" : "0.36"})`;
+        c.shadowOffsetX = 1.5 + liftMag * 0.65;
+        c.shadowOffsetY = 2.0 + liftMag * 1.15;
+        c.shadowBlur = 3 + liftMag * 0.9;
         c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
         return;
       }
 
+      if (fx.kind === "elastic-bounce") {
+        const useDark = isDarkHex(fgHex);
+        const cx = baseDrawX + wm.width * 0.5;
+        const baselineY = drawY + layout.fontSize * 0.28;
+        let sx = Number.isFinite(fx.scaleX) ? fx.scaleX : 1;
+        const sy = Number.isFinite(fx.scaleY) ? fx.scaleY : 1;
+        if (sx > 1 && wm.width > 0) {
+          const prevWm = wi > 0 ? row.words[wi - 1] : null;
+          const nextWm = wi < row.words.length - 1 ? row.words[wi + 1] : null;
+          const leftGap = prevWm
+            ? Math.max(0, (wm.xOffset - (prevWm.xOffset + prevWm.width)) * 0.45)
+            : Math.max(0, baseDrawX - 18);
+          const rightGap = nextWm
+            ? Math.max(0, (nextWm.xOffset - (wm.xOffset + wm.width)) * 0.45)
+            : Math.max(0, width - (baseDrawX + wm.width) - 18);
+          const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
+          const maxScaleX = Math.max(1.04, Math.min(1.16, 1 + (safeHalfExtra * 2) / Math.max(1, wm.width)));
+          sx = Math.min(sx, maxScaleX);
+        }
+        const liftMag = Math.max(0, -fx.floatLiftPx);
+        c.save();
+        c.translate(cx, baselineY + fx.floatLiftPx);
+        c.scale(sx, sy);
+        c.translate(-cx, -baselineY);
+        if (liftMag > 0.5) {
+          c.shadowColor = `rgba(0, 0, 0, ${useDark ? "0.24" : "0.40"})`;
+          c.shadowOffsetX = 1.2 + liftMag * 0.48;
+          c.shadowOffsetY = 2.0 + liftMag * 0.95;
+          c.shadowBlur = 2.5 + liftMag * 0.75;
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "quake-rumble") {
+        c.save();
+        c.translate(fx.electricJitterX, fx.electricJitterY);
+        if (fx.tempBlend > 0.6) {
+          c.save();
+          c.globalAlpha *= 0.18;
+          c.fillStyle = wordStyle;
+          c.fillText(wm.text, baseDrawX - fx.electricJitterX * 0.45, drawY - fx.electricJitterY * 0.45);
+          c.restore();
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "rewind-tape") {
+        const stepIdx = Math.floor(stepOnThrees(fx.elapsedSec) * 8);
+        if (stepIdx < 4) {
+          const notch = [0.14, 0.22, 0.10, 0.04][Math.max(0, stepIdx)];
+          const rewoundP = Math.max(0, localP - notch);
+          const rewoundStyle = makeRowSweepGradient(
+            c,
+            rowLeft,
+            row.width,
+            rewoundP,
+            fgHex,
+            leadingTint,
+            dimHex,
+            layout.isRtl,
+            featherRatio
+          );
+          const bandTop = drawY - layout.fontSize * 0.72;
+          const totalH = layout.fontSize * 1.44;
+          const bandHeights = [0.22, 0.14, 0.28, 0.14, 0.22];
+          const tearShifts = [0, -6.8, 5.4, -4.6, 0];
+          let cursorY = bandTop;
+          for (let bi = 0; bi < bandHeights.length; bi += 1) {
+            const bh = totalH * bandHeights[bi];
+            const shiftX = tearShifts[bi] * fx.tempBlend;
+            c.save();
+            c.beginPath();
+            c.rect(baseDrawX - 30, cursorY, wm.width + 60, bh + 0.5);
+            c.clip();
+            paintGlyph(wm.text, baseDrawX + shiftX, drawY, rewoundStyle, outlineStyle);
+            c.restore();
+            if (bi === 1 || bi === 3) {
+              c.save();
+              c.globalAlpha *= 0.55 * fx.tempBlend;
+              c.fillStyle = bi === 1 ? curAc1Hex : fgHex;
+              c.fillRect(baseDrawX - 10 + shiftX * 0.6, cursorY, wm.width * 0.62, 1.4);
+              c.fillRect(baseDrawX + wm.width * 0.68 - shiftX * 0.4, cursorY + bh - 1.4, wm.width * 0.36, 1.4);
+              c.restore();
+            }
+            cursorY += bh;
+          }
+          return;
+        }
+        paintGlyph(wm.text, baseDrawX, drawY, wordStyle, outlineStyle);
+        return;
+      }
+
+      if (fx.kind === "redact-stamp") {
+        c.save();
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+
+        if (fx.tempBlend > 0.01) {
+          const useDark = isDarkHex(fgHex);
+          const padX = Math.max(10, layout.fontSize * 0.18);
+          const totalW = wm.width + padX * 2;
+          const clipW = totalW * fx.tempBlend;
+          const seed = (s.rowParity * 31 + wi * 57) & 127;
+          const midY = drawY - layout.fontSize * 0.02;
+          const slopeY = -0.04 * wm.width;
+
+          c.beginPath();
+          c.rect(baseDrawX - padX, drawY - layout.fontSize * 0.72, clipW, layout.fontSize * 1.44);
+          c.clip();
+
+          c.lineCap = "round";
+          c.lineJoin = "round";
+          const xStart = baseDrawX - padX;
+          const xEnd = baseDrawX + wm.width + padX;
+          const ctrlX = baseDrawX + wm.width * (0.42 + ((seed % 11) - 5) * 0.02);
+          const ctrlY = midY + ((seed % 7) - 3) * 1.1;
+
+          // Thick dry-ink marker core slash
+          c.save();
+          c.strokeStyle = useDark ? "#181716" : "#121112";
+          c.globalAlpha *= useDark ? 0.76 : 0.72;
+          c.lineWidth = layout.fontSize * 0.24;
+          c.beginPath();
+          c.moveTo(xStart, midY - slopeY * 0.5);
+          c.quadraticCurveTo(ctrlX, ctrlY, xEnd, midY + slopeY * 0.5);
+          c.stroke();
+          c.restore();
+
+          // Rough dry-bristle edge streaks
+          const bristleOff = layout.fontSize * 0.11;
+          c.save();
+          c.strokeStyle = useDark ? "#181716" : blendHex(curAc1Hex, "#d84339", 0.45);
+          c.globalAlpha *= useDark ? 0.48 : 0.62;
+          c.lineWidth = layout.fontSize * 0.075;
+          c.beginPath();
+          c.moveTo(xStart + 3, midY - slopeY * 0.5 - bristleOff);
+          c.quadraticCurveTo(ctrlX - 6, ctrlY - bristleOff * 0.85, xEnd - 4, midY + slopeY * 0.5 - bristleOff * 1.05);
+          c.stroke();
+          c.beginPath();
+          c.moveTo(xStart + 2, midY - slopeY * 0.5 + bristleOff);
+          c.quadraticCurveTo(ctrlX + 8, ctrlY + bristleOff * 0.9, xEnd - 2, midY + slopeY * 0.5 + bristleOff * 0.85);
+          c.stroke();
+          c.restore();
+        }
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "bloom-grow") {
+        const cx = baseDrawX + wm.width * 0.5;
+        const baselineY = drawY + layout.fontSize * 0.28;
+        let sx = Number.isFinite(fx.scaleX) ? fx.scaleX : 1;
+        const sy = Number.isFinite(fx.scaleY) ? fx.scaleY : 1;
+        if (sx > 1 && wm.width > 0) {
+          const prevWm = wi > 0 ? row.words[wi - 1] : null;
+          const nextWm = wi < row.words.length - 1 ? row.words[wi + 1] : null;
+          const leftGap = prevWm
+            ? Math.max(0, (wm.xOffset - (prevWm.xOffset + prevWm.width)) * 0.45)
+            : Math.max(0, baseDrawX - 18);
+          const rightGap = nextWm
+            ? Math.max(0, (nextWm.xOffset - (wm.xOffset + wm.width)) * 0.45)
+            : Math.max(0, width - (baseDrawX + wm.width) - 18);
+          const safeHalfExtra = Math.max(0, Math.min(leftGap, rightGap));
+          const maxScaleX = Math.max(1.04, Math.min(1.12, 1 + (safeHalfExtra * 2) / Math.max(1, wm.width)));
+          sx = Math.min(sx, maxScaleX);
+        }
+        c.save();
+        c.translate(cx, baselineY);
+        c.scale(sx, sy);
+        c.translate(-cx, -baselineY);
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "tangle-scribble") {
+        const useDark = isDarkHex(fgHex);
+        const poseIdx = Math.floor(stepOnThrees(fx.elapsedSec) * 8) % 3;
+        const poseScale = [0.97, 1.04, 1.0][poseIdx] * (0.72 + 0.28 * fx.tempBlend);
+        const poseRot = [-0.045, 0.04, -0.02][poseIdx];
+        const m = c.measureText(wm.text);
+        const boxLeft = baseDrawX - (m.actualBoundingBoxLeft || 0);
+        const boxRight = baseDrawX + (m.actualBoundingBoxRight || wm.width);
+        const ascent = m.actualBoundingBoxAscent || layout.fontSize * 0.36;
+        const descent = m.actualBoundingBoxDescent || layout.fontSize * 0.36;
+        const cx = (boxLeft + boxRight) * 0.5;
+        const cy = drawY + (descent - ascent) * 0.5;
+        const rx = Math.max(24, (boxRight - boxLeft) * 0.56 + layout.fontSize * 0.14);
+        const ry = Math.max(18, (ascent + descent) * 0.62 + layout.fontSize * 0.12);
+
+        const buildCloudPath = () => {
+          const lobeCount = 10;
+          const pts: [number, number, number][] = [];
+          for (let i = 0; i < lobeCount; i += 1) {
+            const ang = (i / lobeCount) * Math.PI * 2 + poseIdx * 0.18;
+            const bump = 0.88 + 0.18 * Math.sin(i * 2.4 + poseIdx * 1.7);
+            const lx = Math.cos(ang) * rx * 0.72 * bump;
+            const ly = Math.sin(ang) * ry * 0.68 * bump;
+            const lr = Math.max(10, Math.min(rx, ry) * (0.48 + 0.14 * ((i + poseIdx) % 2)));
+            pts.push([lx, ly, lr]);
+          }
+          c.beginPath();
+          c.ellipse(0, 0, rx * 0.76, ry * 0.72, 0, 0, Math.PI * 2);
+          for (const [lx, ly, lr] of pts) {
+            c.moveTo(lx + lr, ly);
+            c.arc(lx, ly, lr, 0, Math.PI * 2);
+          }
+        };
+
+        c.save();
+        if (fx.tempBlend > 0.01) {
+          c.save();
+          c.translate(cx, cy);
+          c.rotate(poseRot);
+          c.scale(poseScale, poseScale);
+
+          // Flat offset cutout shadow
+          c.save();
+          c.translate(3, 4);
+          buildCloudPath();
+          c.fillStyle = useDark ? "rgba(0, 0, 0, 0.16)" : "rgba(0, 0, 0, 0.38)";
+          c.fill();
+          c.restore();
+
+          // Chunky neutral cream / warm-grey cardstock cloud fill
+          const cloudFill = useDark ? "#ded7c9" : "#3b3733";
+          buildCloudPath();
+          c.fillStyle = cloudFill;
+          c.fill();
+
+          // Subtle paper grain overlay clipped to the cloud silhouette
+          const pat = getCardstockPattern(c, !useDark);
+          if (pat) {
+            c.save();
+            c.clip();
+            c.globalAlpha = 0.24 * fx.tempBlend;
+            c.fillStyle = pat;
+            c.fillRect(-rx * 1.6, -ry * 1.6, rx * 3.2, ry * 3.2);
+            c.restore();
+          }
+
+          // Subtle warm rim edge around outer contour
+          buildCloudPath();
+          c.strokeStyle = useDark ? "#b5ad9e" : "#5c564f";
+          c.lineWidth = 1.4;
+          c.stroke();
+          c.restore();
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+
+      if (fx.kind === "liquid-wave") {
+        const tQ = stepOnThrees(fx.elapsedSec);
+        c.save();
+        c.fillStyle = wordStyle;
+        for (let ci = 0; ci < wm.text.length; ci += 1) {
+          const ch = wm.text[ci];
+          const xPrefix = c.measureText(wm.text.slice(0, ci)).width;
+          const chW = c.measureText(ch).width;
+          const chCx = baseDrawX + xPrefix + chW * 0.5;
+          const bobY = Math.sin(tQ * 4.8 - ci * 0.72) * layout.fontSize * 0.085 * fx.tempBlend;
+          const tilt = Math.cos(tQ * 4.8 - ci * 0.72) * 0.065 * fx.tempBlend;
+          c.save();
+          c.translate(chCx, drawY + bobY);
+          c.rotate(tilt);
+          c.translate(-chCx, -drawY);
+          c.fillText(ch, baseDrawX + xPrefix, drawY);
+          c.restore();
+        }
+        c.restore();
+        return;
+      }
+
       c.save();
       if (fx.kind === "fade-ghost") {
-        // Faint horizontal motion-blur / ink-bleed smear
-        const baseA = c.globalAlpha;
-        c.fillStyle = wordStyle;
-        c.globalAlpha = baseA * 0.14 * fx.wordAlpha;
-        c.fillText(wm.text, baseDrawX - 3, drawY);
-        c.fillText(wm.text, baseDrawX + 3, drawY);
-        c.globalAlpha = baseA * Math.max(0.18, fx.wordAlpha);
-        if (fx.blurPx > 0.08 && "filter" in c) {
-          c.filter = `blur(${fx.blurPx.toFixed(2)}px)`;
+        if (renderShaderMaterial("fade-ghost", fx.tempBlend)) {
+          c.restore();
+          return;
         }
+        c.globalAlpha *= Math.max(0.24, fx.wordAlpha);
+        c.fillStyle = wordStyle;
         c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (fx.kind === "wet-drip") {
+        if (renderShaderMaterial("wet-drip", fx.tempBlend)) {
+          c.restore();
+          return;
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (
+        fx.kind === "metallic-foil" ||
+        fx.kind === "crystal-facet" ||
+        fx.kind === "wood-block" ||
+        fx.kind === "chalk-dust"
+      ) {
+        if (renderShaderMaterial(fx.kind, fx.tempBlend)) {
+          c.restore();
+          return;
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (fx.kind === "neon-risograph") {
+        const useDark = isDarkHex(fgHex);
+        const plateAColor = blendHex(
+          scaleHexSaturation(curAc1Hex, 1.45),
+          useDark ? "#1c1a18" : "#fffdf5",
+          useDark ? 0.06 : 0.16
+        );
+        const plateBColor = blendHex(
+          scaleHexSaturation(curAc2Hex, 1.45),
+          useDark ? "#1c1a18" : "#fffdf5",
+          useDark ? 0.06 : 0.16
+        );
+        const stepIdx = Math.floor(stepOnThrees(fx.elapsedSec) * 8);
+        const jx = ((stepIdx % 3) - 1) * 0.9;
+        const jy = (((stepIdx + 1) % 3) - 1) * 0.7;
+        const pulse = stepIdx % 2 === 0 ? 1.0 : 0.84;
+
+        const plates = [
+          {
+            ox: (-2.8 + jx) * fx.tempBlend,
+            oy: (-1.5 + jy) * fx.tempBlend,
+            color: plateAColor,
+            stipple: 0.38,
+            alpha: (useDark ? 0.62 : 0.72) * fx.tempBlend * pulse,
+          },
+          {
+            ox: (2.8 - jx) * fx.tempBlend,
+            oy: (1.6 - jy) * fx.tempBlend,
+            color: plateBColor,
+            stipple: 0.46,
+            alpha: (useDark ? 0.56 : 0.66) * fx.tempBlend * (1.12 - pulse * 0.25),
+          },
+        ];
+
+        for (const pl of plates) {
+          c.save();
+          c.globalAlpha *= pl.alpha;
+          const rendered = renderShaderMaterial(
+            "echo-plate",
+            pl.stipple,
+            pl.color,
+            baseDrawX + pl.ox,
+            drawY + pl.oy
+          );
+          if (!rendered) {
+            c.fillStyle = pl.color;
+            c.fillText(wm.text, baseDrawX + pl.ox, drawY + pl.oy);
+          }
+          c.restore();
+        }
+
+        c.globalAlpha *= 0.92;
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
+      }
+      if (fx.kind === "fabric-stitch") {
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+
+        if (fx.tempBlend > 0.01) {
+          const useDark = isDarkHex(fgHex);
+          const m = c.measureText(wm.text);
+          const boxLeft = baseDrawX - (m.actualBoundingBoxLeft || 0);
+          const boxRight = baseDrawX + (m.actualBoundingBoxRight || wm.width);
+          const ascent = m.actualBoundingBoxAscent || layout.fontSize * 0.36;
+          const descent = m.actualBoundingBoxDescent || layout.fontSize * 0.36;
+          const boxW = Math.max(8, boxRight - boxLeft);
+          const pad = Math.max(4, layout.fontSize * 0.08);
+          const clipW = (boxW + pad * 2) * fx.tempBlend;
+
+          const stepIdx = Math.floor(stepOnThrees(fx.elapsedSec) * 8);
+          const dashLen = Math.max(3.5, layout.fontSize * 0.062);
+          const gapLen = Math.max(2.6, layout.fontSize * 0.048);
+          const wobX = stepIdx % 2 === 0 ? 0.35 : -0.35;
+          const wobY = stepIdx % 2 === 0 ? -0.25 : 0.25;
+          const baseW = Math.max(1.4, layout.fontSize * 0.024);
+          const threadColor = useDark
+            ? blendHex(curAc1Hex, "#f5e7ca", 0.48)
+            : blendHex(curAc1Hex, "#f0b468", 0.42);
+
+          c.save();
+          c.beginPath();
+          c.rect(boxLeft - pad, drawY - ascent - pad, clipW, ascent + descent + pad * 2);
+          c.clip();
+
+          c.lineCap = "round";
+          c.lineJoin = "round";
+          c.setLineDash([dashLen, gapLen]);
+          c.lineDashOffset = -(stepIdx % 2) * (dashLen * 0.45);
+
+          // Recessed needle-hole backing along the exact glyph perimeter
+          c.strokeStyle = "rgba(0, 0, 0, 0.34)";
+          c.lineWidth = baseW + 0.9;
+          c.strokeText(wm.text, baseDrawX + wobX, drawY + wobY);
+
+          // Crisp warm running-stitch thread locked to the font's letterforms
+          c.strokeStyle = threadColor;
+          c.lineWidth = baseW;
+          c.strokeText(wm.text, baseDrawX + wobX, drawY + wobY);
+
+          c.setLineDash([]);
+          c.restore();
+        }
         c.restore();
         return;
       }
@@ -2234,27 +2979,171 @@ export function createKineticStage(
         c.translate(cx, drawY + fx.heavyDropPx);
         c.rotate(fx.heavyTiltRad);
         c.translate(-cx, -drawY);
+        if (fx.tempBlend > 0.05) {
+          c.save();
+          c.strokeStyle = wordStyle;
+          c.lineWidth = 1.0 + 2.4 * fx.tempBlend;
+          c.lineJoin = "round";
+          c.globalAlpha *= 0.48 * fx.tempBlend;
+          c.strokeText(wm.text, baseDrawX, drawY);
+          c.restore();
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
       if (fx.kind === "electric") {
-        c.translate(fx.electricJitterX, fx.electricJitterY);
+        const stepIdx = Math.floor(stepOnThrees(fx.elapsedSec) * 8);
+        if (stepIdx < 3) {
+          const useDark = isDarkHex(fgHex);
+          // 1-2 frame AC1 / AC2 ink-plate misregistration jumps
+          if (stepIdx < 2) {
+            const jumpX = 4.2 - stepIdx * 1.5;
+            const jumpY = 1.5 - stepIdx * 0.4;
+            const dir = stepIdx % 2 === 0 ? 1 : -1;
+            c.save();
+            c.globalAlpha *= useDark ? 0.34 : 0.42;
+            c.fillStyle = curAc1Hex;
+            c.fillText(wm.text, baseDrawX + jumpX * dir, drawY - jumpY * dir);
+            c.restore();
+
+            c.save();
+            c.globalAlpha *= useDark ? 0.28 : 0.34;
+            c.fillStyle = curAc2Hex;
+            c.fillText(wm.text, baseDrawX - jumpX * dir, drawY + jumpY * dir);
+            c.restore();
+          }
+
+          // 4 contiguous horizontal scanline bands with stepped strip-offsets
+          const bandTop = drawY - layout.fontSize * 0.78;
+          const bandTotalH = layout.fontSize * 1.56;
+          const bandH = bandTotalH / 4;
+          const decay = 1 - stepIdx * 0.28;
+          const stripPatterns: [number, number, number, number][] = [
+            [-5.2, 3.6, -2.8, 0.0],
+            [4.4, -5.5, 3.0, -3.2],
+            [-3.0, 0.0, 4.8, -3.4],
+          ];
+          const offsets = stripPatterns[stepIdx];
+          for (let bi = 0; bi < 4; bi += 1) {
+            const by = bandTop + bi * bandH;
+            c.save();
+            c.beginPath();
+            c.rect(baseDrawX - 30, by, wm.width + 60, bandH + 0.5);
+            c.clip();
+            paintGlyph(wm.text, baseDrawX + offsets[bi] * decay, drawY, wordStyle, outlineStyle);
+            c.restore();
+          }
+          c.restore();
+          return;
+        }
+        paintGlyph(wm.text, baseDrawX, drawY, wordStyle, outlineStyle);
+        c.restore();
+        return;
       }
-      if (fx.kind === "soft-whisper" && fx.wordAlpha < 0.999) {
-        c.globalAlpha *= Math.max(0.15, fx.wordAlpha);
+      if (fx.kind === "loud-lift") {
+        if (fx.tempBlend > 0.05) {
+          c.save();
+          c.strokeStyle = wordStyle;
+          c.lineWidth = 1.2 + 1.8 * fx.tempBlend;
+          c.lineJoin = "round";
+          c.globalAlpha *= 0.52 * fx.tempBlend;
+          c.strokeText(wm.text, baseDrawX, drawY);
+          c.restore();
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
-      if (fx.kind === "heartbeat" && Math.abs(fx.heartScale - 1) > 0.001) {
+      if (fx.kind === "soft-whisper") {
         const cx = baseDrawX + wm.width * 0.5;
         c.translate(cx, drawY);
-        c.scale(fx.heartScale, fx.heartScale);
+        c.scale(fx.scaleX, fx.scaleY);
         c.translate(-cx, -drawY);
+        const savedAlpha = c.globalAlpha;
+        c.globalAlpha *= Math.max(0.62, fx.wordAlpha + 0.14);
+        if (renderShaderMaterial("fade-ghost", fx.tempBlend * 0.42)) {
+          c.restore();
+          return;
+        }
+        c.globalAlpha = savedAlpha * Math.max(0.15, fx.wordAlpha);
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
-      if (fx.kind === "soft-blur" && fx.blurPx > 0.08 && "filter" in c) {
-        c.filter = `blur(${fx.blurPx.toFixed(2)}px)`;
+      if (fx.kind === "heartbeat") {
+        if (Math.abs(fx.heartScale - 1) > 0.001) {
+          const cx = baseDrawX + wm.width * 0.5;
+          c.translate(cx, drawY);
+          c.scale(fx.heartScale, fx.heartScale);
+          c.translate(-cx, -drawY);
+        }
+        if (fx.tempBlend > 0.05) {
+          c.save();
+          c.strokeStyle = wordStyle;
+          c.lineWidth = 1.2 + 2.2 * fx.tempBlend;
+          c.lineJoin = "round";
+          c.globalAlpha *= 0.42 * fx.tempBlend;
+          c.strokeText(wm.text, baseDrawX + 0.6 * fx.tempBlend, drawY + 0.4 * fx.tempBlend);
+          c.restore();
+        }
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
-      if (fx.kind === "warm-glow" && fx.glowAlpha > 0.008) {
-        c.shadowColor = `rgba(239, 233, 220, ${fx.glowAlpha.toFixed(3)})`;
-        c.shadowBlur = 12 * (fx.glowAlpha / 0.38);
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 0;
+      if (fx.kind === "soft-blur") {
+        const tQ = stepOnThrees(fx.elapsedSec);
+        const useDark = isDarkHex(fgHex);
+        const driftX = (2.4 + Math.cos(tQ * 1.45 + wi * 1.7) * 3.4) * fx.tempBlend;
+        const driftY = (-1.1 + Math.sin(tQ * 1.15 + wi * 2.3) * 2.2) * fx.tempBlend;
+        const buf = renderShaderMaterial(
+          "soft-blur",
+          fx.tempBlend,
+          wordStyle,
+          baseDrawX,
+          drawY,
+          true
+        );
+        if (buf) {
+          c.save();
+          c.globalAlpha *= (useDark ? 0.3 : 0.35) * fx.tempBlend;
+          c.drawImage(
+            wordMaterials.canvas,
+            baseDrawX - buf.padX + driftX,
+            drawY - buf.padH * 0.5 + driftY,
+            buf.padW,
+            buf.padH
+          );
+          c.restore();
+
+          c.save();
+          c.globalAlpha *= 0.94;
+          c.drawImage(
+            wordMaterials.canvas,
+            baseDrawX - buf.padX,
+            drawY - buf.padH * 0.5,
+            buf.padW,
+            buf.padH
+          );
+          c.restore();
+          c.restore();
+          return;
+        }
+        // Clean Canvas 2D double-stamped offset fallback (no digital blur)
+        c.save();
+        c.globalAlpha *= (useDark ? 0.28 : 0.32) * fx.tempBlend;
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX + driftX, drawY + driftY);
+        c.restore();
+        c.globalAlpha *= 0.92;
+        c.fillStyle = wordStyle;
+        c.fillText(wm.text, baseDrawX, drawY);
+        c.restore();
+        return;
       }
       if (fx.kind === "heat") {
         const padX = Math.max(18, Math.ceil(layout.fontSize * 0.25));
@@ -2301,8 +3190,13 @@ export function createKineticStage(
         return;
       }
       if (fx.kind === "freeze") {
+        c.translate(fx.freezeJitterX, fx.freezeJitterY);
+        if (renderShaderMaterial("freeze", fx.tempBlend)) {
+          c.restore();
+          return;
+        }
         const useDark = isDarkHex(fgHex);
-        const frostHex = blendHex(fgHex, useDark ? "#3b6988" : "#b7d8eb", fx.tempBlend);
+        const frostHex = blendHex(fgHex, useDark ? "#436275" : "#d4e5ef", fx.tempBlend);
         const freezeStyle = makeRowSweepGradient(
           c,
           rowLeft,
@@ -2311,15 +3205,9 @@ export function createKineticStage(
           frostHex,
           frostHex,
           dimHex,
-          layout.isRtl
+          layout.isRtl,
+          featherRatio
         );
-        c.translate(fx.freezeJitterX, fx.freezeJitterY);
-        c.shadowColor = useDark
-          ? `rgba(60, 118, 160, ${(0.28 * fx.tempBlend).toFixed(3)})`
-          : `rgba(186, 224, 248, ${(0.38 * fx.tempBlend).toFixed(3)})`;
-        c.shadowBlur = 8 * fx.tempBlend;
-        c.shadowOffsetX = 0;
-        c.shadowOffsetY = 0;
         c.fillStyle = freezeStyle;
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
@@ -2346,7 +3234,17 @@ export function createKineticStage(
         // Default OFF: instant 7px blur + verse-start slower sticker peel-down cardstock bar
         c.save();
         if ("filter" in c) c.filter = "blur(7px)";
-        c.fillStyle = makeRowSweepGradient(c, rowLeft, rowWidth, localP, fgHex, leadingTint, dimHex);
+        c.fillStyle = makeRowSweepGradient(
+          c,
+          rowLeft,
+          rowWidth,
+          localP,
+          fgHex,
+          leadingTint,
+          dimHex,
+          layout.isRtl,
+          featherRatio
+        );
         c.fillText(wm.text, baseDrawX, drawY);
         c.restore();
 
@@ -2427,7 +3325,9 @@ export function createKineticStage(
         localP,
         crimsonHex,
         crimsonHex,
-        dimHex
+        dimHex,
+        layout.isRtl,
+        featherRatio
       );
       c.fillStyle = crimsonStyle;
       c.fillText(wm.text, baseDrawX, drawY);
@@ -2448,10 +3348,19 @@ export function createKineticStage(
         fgHex,
         leadingTint,
         dimHex,
-        layout.isRtl
+        layout.isRtl,
+        featherRatio
       );
       const outlineStyle = useOverlayBacking
-        ? makeRowOutlineStyle(c, rowLeft, row.width, localP, curScrimBright, layout.isRtl)
+        ? makeRowOutlineStyle(
+            c,
+            rowLeft,
+            row.width,
+            localP,
+            curScrimBright,
+            layout.isRtl,
+            featherRatio
+          )
         : null;
       if (layout.isRtl) {
         // Render shaped Arabic/Hebrew as a single run to preserve ligatures, sweeping right-to-left
@@ -2533,7 +3442,9 @@ export function createKineticStage(
               localP,
               resolveColorWordTint(wm.colorSpec, fgHex, moodSnapshot.saturationScale),
               leadingTint,
-              dimHex
+              dimHex,
+              layout.isRtl,
+              featherRatio
             )
           : baseStyle;
 
@@ -2700,9 +3611,11 @@ export function createKineticStage(
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
         const clipPad = row.hasNsfwWord
           ? 44
-          : row.trailingPunct || rowHasFx || row.hasAirQuote || motifWinner
-            ? 28
-            : 8;
+          : rowHasFx
+            ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
+            : row.trailingPunct || row.hasAirQuote || motifWinner
+              ? 28
+              : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -2713,7 +3626,7 @@ export function createKineticStage(
         c.restore();
       });
 
-      drawWordEffectCrumbs(c, s.wordFx, fgHex);
+      drawWordEffectCrumbs(c, s.wordFx, fgHex, curAc1Hex, curAc2Hex);
       c.restore();
       return;
     }
@@ -2741,9 +3654,11 @@ export function createKineticStage(
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
       const clipPad = row.hasNsfwWord
         ? 44
-        : row.trailingPunct || rowHasFx || row.hasAirQuote || motifWinner
-          ? 28
-          : 8;
+        : rowHasFx
+          ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
+          : row.trailingPunct || row.hasAirQuote || motifWinner
+            ? 28
+            : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -2754,7 +3669,7 @@ export function createKineticStage(
       renderMotifForRow(row, idx, rowLeft, drawY, localP);
       c.restore();
     });
-    drawWordEffectCrumbs(c, s.wordFx, fgHex);
+    drawWordEffectCrumbs(c, s.wordFx, fgHex, curAc1Hex, curAc2Hex);
     c.restore();
   };
 
@@ -3057,6 +3972,63 @@ export function createKineticStage(
         }
       }
     },
+    setBlobPalette(palette: string[] | null): void {
+      if (palette && palette.length >= 5) {
+        customBlobPalette = [
+          palette[0],
+          palette[1],
+          palette[2],
+          palette[3],
+          palette[4],
+        ];
+      } else {
+        customBlobPalette = null;
+      }
+    },
+    async setArtwork(
+      artDataUrl: string | null,
+      artSource: "ok" | "fallback" | "none"
+    ): Promise<void> {
+      const seq = ++artLoadSeq;
+      artSourceState = artSource;
+      if (artSource !== "ok" || !artDataUrl) {
+        artUrlState = null;
+        artAbsorb.setImage(null);
+        artIntroActive = false;
+        return;
+      }
+      if (artUrlState === artDataUrl && artAbsorb.hasTexture()) {
+        return;
+      }
+      artUrlState = artDataUrl;
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      try {
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("artwork decode failed"));
+          img.src = artDataUrl;
+        });
+      } catch {
+        if (seq === artLoadSeq) {
+          artAbsorb.setImage(null);
+        }
+        return;
+      }
+      if (seq === artLoadSeq) {
+        artAbsorb.setImage(img);
+      }
+    },
+    replayArtworkIntro(): boolean {
+      if (isOverlay || !artAbsorb.isAvailable() || !artAbsorb.hasTexture() || artSourceState !== "ok") {
+        return false;
+      }
+      artIntroSide = artIntroSide === 1 ? -1 : 1;
+      artIntroTriggeredForTrack = true;
+      artIntroActive = true;
+      artIntroElapsedSec = 0;
+      return true;
+    },
     getInfo(): KineticStageInfo {
       const cooldownRemMs = Math.max(
         0,
@@ -3129,6 +4101,9 @@ export function createKineticStage(
         liveFg: curFgHex,
         liveAc1: curAc1Hex,
         liveAc2: curAc2Hex,
+        liveAc3: curAc3Hex,
+        liveAc4: curAc4Hex,
+        liveAc5: curAc5Hex,
       };
     },
     render(frame, bands, themeProfile, beatTriggered): void {
@@ -3157,6 +4132,9 @@ export function createKineticStage(
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
       if (trackKey !== lastTrackKey && frame.trackTitle) {
         lastTrackKey = trackKey;
+        artIntroTriggeredForTrack = false;
+        artIntroActive = false;
+        artIntroElapsedSec = 0;
         activeScene = null;
         outgoingScene = null;
         meltActive = false;
@@ -3195,6 +4173,10 @@ export function createKineticStage(
 
       const theme = resolveTheme(themeProfile);
       const hasLine = frame.currentLine.trim().length > 0 && frame.wordSource !== "none";
+      const sweepFeatherRatio =
+        frame.wordSource === "exact" || frame.wordSource === "aligned_live"
+          ? FEATHER_RATIO_EXACT
+          : FEATHER_RATIO_ESTIMATED;
 
       const prevGapElapsedMs = gapElapsedMs;
 
@@ -3303,16 +4285,34 @@ export function createKineticStage(
       const satHighTau = rawHigh > satHighEnv ? 0.04 : 0.16;
       satHighEnv += (rawHigh - satHighEnv) * (1 - Math.exp(-dt / satHighTau));
 
-      // Satellite 2 (Top-Left): smooth mids / guitar / vocals
-      const satMidTau = rawMid > satMidEnv ? 0.24 : 0.58;
+      // Satellite 2 (Top-Left): mids / guitar / vocals — snappy response matching TR
+      const satMidTau = rawMid > satMidEnv ? 0.04 : 0.16;
       satMidEnv += (rawMid - satMidEnv) * (1 - Math.exp(-dt / satMidTau));
 
-      // Satellite 3 (Bottom-Right): slower, heavier bass counterbalance bloom
-      const satBassTau = rawBass > satBassEnv ? 0.14 : 0.62;
+      // Satellite 3 (Bottom-Right): bass / kick — snappy response matching TR
+      const satBassTau = rawBass > satBassEnv ? 0.04 : 0.16;
       satBassEnv += (rawBass - satBassEnv) * (1 - Math.exp(-dt / satBassTau));
 
       const targetAc1 = presetId === "high-contrast" ? "#ffe600" : theme.accent;
       const targetAc2 = presetId === "editorial-stack" ? theme.mutedAccent : theme.accent2;
+      const targetAc3 =
+        presetId === "high-contrast"
+          ? "#ff4d6d"
+          : customBlobPalette
+            ? customBlobPalette[2]
+            : targetAc1;
+      const targetAc4 =
+        presetId === "high-contrast"
+          ? "#4cc9f0"
+          : customBlobPalette
+            ? customBlobPalette[3]
+            : targetAc2;
+      const targetAc5 =
+        presetId === "high-contrast"
+          ? "#f4f2ee"
+          : customBlobPalette
+            ? customBlobPalette[4]
+            : targetAc1;
       const fallbackBg = presetId === "editorial-stack" ? "#111519" : "#0e0e0e";
       const targetBg = !isOverlay && activeScene ? activeScene.bgHex : fallbackBg;
       const targetFg = isOverlay
@@ -3328,8 +4328,42 @@ export function createKineticStage(
         targetFg,
         targetAc1,
         targetAc2,
+        targetAc3,
+        targetAc4,
+        targetAc5,
         isOverlay && overlayBackdropBright ? 1 : 0
       );
+
+      // Track-start artwork absorption intro (skipped in overlay mode, missing art, or seeks past intro window)
+      if (!isOverlay && artAbsorb.isAvailable()) {
+        if (!artIntroTriggeredForTrack) {
+          if (frame.timeMs >= ART_INTRO_MAX_TRACK_MS) {
+            artIntroTriggeredForTrack = true;
+          } else if (artSourceState === "ok" && artAbsorb.hasTexture() && frame.isPlaying) {
+            artIntroSide = artIntroSide === 1 ? -1 : 1;
+            artIntroTriggeredForTrack = true;
+            artIntroActive = true;
+            artIntroElapsedSec = 0;
+          }
+        }
+        if (artIntroActive) {
+          if (frame.timeMs >= ART_INTRO_MAX_TRACK_MS + 4_000) {
+            artIntroActive = false;
+          } else {
+            artIntroElapsedSec += dt;
+            if (artIntroElapsedSec >= ART_ABSORB_TOTAL_SEC) {
+              artIntroActive = false;
+            }
+          }
+        }
+      } else {
+        artIntroActive = false;
+      }
+
+      const absorbState =
+        !isOverlay && artIntroActive
+          ? computeBlobAbsorbState(artIntroElapsedSec, artIntroSide)
+          : undefined;
 
       if (inkEnabled && inkBlob.isAvailable()) {
         inkBlob.render(
@@ -3352,7 +4386,20 @@ export function createKineticStage(
             satHigh: satHighEnv * interludeMix,
             satMid: satMidEnv * interludeMix,
             satBass: satBassEnv * interludeMix,
-          }
+          },
+          absorbState,
+          [curAc3Hex, curAc4Hex, curAc5Hex]
+        );
+      }
+
+      if (!isOverlay && artIntroActive && artAbsorb.isAvailable() && artAbsorb.hasTexture()) {
+        artAbsorb.render(
+          artIntroElapsedSec,
+          width,
+          height,
+          blobCenterX,
+          blobCenterY,
+          artIntroSide
         );
       }
 
@@ -3460,31 +4507,40 @@ export function createKineticStage(
 
       const stepSceneWordFx = (s: SceneSnapshot | null) => {
         if (!s || !s.wordFx) return;
+        const fontSize = s.layout.fontSize;
         let seamX = width * 0.5;
         let seamY = height * 0.5;
         let wordW = 80;
-        const fontSize = s.layout.fontSize;
-        if (
-          s.wordFx.kind === "snap-split" ||
-          s.wordFx.kind === "heat" ||
-          s.wordFx.kind === "freeze" ||
-          s.wordFx.kind === "electric" ||
-          s.wordFx.kind === "wet-drip"
-        ) {
-          const row = s.layout.rows[s.wordFx.rowIdx];
-          const wm = row?.words[s.wordFx.wordIdx];
-          if (row && wm) {
-            const isCascade = s.move === "staggered-cascade";
-            const rowLeft = isCascade
-              ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows, width)
-              : width * 0.5 - row.width * 0.5;
-            const topY = height * 0.5 - s.layout.totalHeight * 0.5;
-            seamX = rowLeft + wm.xOffset + wm.width * 0.5;
-            seamY = topY + s.wordFx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
-            wordW = wm.width;
-          }
+        let wordH = fontSize;
+        const row = s.layout.rows[s.wordFx.rowIdx];
+        const wm = row?.words[s.wordFx.wordIdx];
+        if (row && wm) {
+          const isCascade = s.move === "staggered-cascade";
+          const rowLeft = isCascade
+            ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows, width)
+            : width * 0.5 - row.width * 0.5;
+          const topY = height * 0.5 - s.layout.totalHeight * 0.5;
+          const rowCenterY =
+            topY + s.wordFx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
+
+          ctx.save();
+          ctx.font = s.layout.fontCss;
+          setLetterSpacing(ctx, s.layout.letterSpacingCss);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          const m = ctx.measureText(wm.text);
+          ctx.restore();
+
+          const boxLeft = rowLeft + wm.xOffset - (m.actualBoundingBoxLeft || 0);
+          const boxRight = rowLeft + wm.xOffset + (m.actualBoundingBoxRight || wm.width);
+          const ascent = m.actualBoundingBoxAscent || fontSize * 0.36;
+          const descent = m.actualBoundingBoxDescent || fontSize * 0.36;
+          seamX = (boxLeft + boxRight) * 0.5;
+          seamY = rowCenterY + (descent - ascent) * 0.5;
+          wordW = Math.max(8, boxRight - boxLeft);
+          wordH = Math.max(fontSize * 0.55, ascent + descent);
         }
-        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, fontSize);
+        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, wordH);
       };
 
       if (!hasLine) {
@@ -3516,7 +4572,7 @@ export function createKineticStage(
           advanceAirQuotes(activeScene);
           stepSceneWordFx(activeScene);
           activeScene.progress = 1.0;
-          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
         } else if (activeScene && !gapExitStarted) {
           // Kick off the user's selected transition into blob-only instrumental mode
           gapExitStarted = true;
@@ -3525,7 +4581,7 @@ export function createKineticStage(
           if (transitionMode === "blob-melt") {
             const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
             if (snapCtx) {
-              drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+              drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
               blobMelt.uploadSnapshot();
               meltActive = true;
               meltStartSec = nowSec;
@@ -3571,13 +4627,13 @@ export function createKineticStage(
             // Clean fade exit — keep activeScene for GAP_FADE_EXIT_MS with pure opacity fade
             outgoingScene = null;
             meltActive = false;
-            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
           }
         } else if (activeScene && transitionMode === "fade" && gapElapsedMs < GAP_HOLD_MS + GAP_FADE_EXIT_MS) {
           currentGapStage = "exit";
           activeScene.progress = 1.0;
           const exitT = Math.min(1, (gapElapsedMs - GAP_HOLD_MS) / GAP_FADE_EXIT_MS);
-          drawScene(ctx, activeScene, nowSec, 0, 1, exitT, true);
+          drawScene(ctx, activeScene, nowSec, 0, 1, exitT, true, false, 1, sweepFeatherRatio);
         } else {
           // Stage 2 (ambient ink) & Stage 3 (instrumental interlude)
           currentGapStage = inStage3 ? "interlude" : "exit";
@@ -3639,7 +4695,7 @@ export function createKineticStage(
                       ? "btt"
                       : "ttb";
               applyClipForWipe(ctx, invDir, 1 - eased);
-              drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, true, true, 1);
+              drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
               ctx.restore();
               if (!isOverlay) {
                 drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
@@ -3751,7 +4807,7 @@ export function createKineticStage(
             if (transitionMode === "blob-melt") {
               const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
               if (snapCtx) {
-                drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+                drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
                 blobMelt.uploadSnapshot();
                 meltActive = true;
                 meltStartSec = nowSec;
@@ -3805,6 +4861,9 @@ export function createKineticStage(
             isOverlay ? (overlayBackdropBright ? "#14161a" : "#f4f2ee") : activeScene.fgHex,
             targetAc1,
             targetAc2,
+            targetAc3,
+            targetAc4,
+            targetAc5,
             isOverlay && overlayBackdropBright ? 1 : 0
           );
 
@@ -4026,19 +5085,19 @@ export function createKineticStage(
                     : "ttb";
             ctx.save();
             applyClipForWipe(ctx, invDir, 1 - eased);
-            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, true, 1);
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, true, 1, sweepFeatherRatio);
             ctx.restore();
 
             ctx.save();
             applyClipForWipe(ctx, wipeDir, eased);
-            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, true, 1);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
             ctx.restore();
           } else {
-            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false);
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, false, 1, sweepFeatherRatio);
 
             ctx.save();
             applyClipForWipe(ctx, wipeDir, eased);
-            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
             ctx.restore();
 
             drawShutterBar(ctx, wipeDir, wipeT, wipeColor);
@@ -4047,11 +5106,11 @@ export function createKineticStage(
           const meltT = Math.max(0, (nowSec - meltStartSec) / BLOB_MELT_DUR_SEC);
           if (meltT >= 1) {
             meltActive = false;
-            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
           } else {
             // Delay incoming verse gently so the outgoing Blob Melt reads cleanly first
             const incomingAlpha = easeOutCubic(Math.max(0, Math.min(1, (meltT - 0.20) / 0.55)));
-            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, incomingAlpha);
+            drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, incomingAlpha, sweepFeatherRatio);
 
             const rendered = blobMelt.render(
               meltT,
@@ -4074,7 +5133,7 @@ export function createKineticStage(
           }
         } else {
           outgoingScene = null;
-          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true);
+          drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
         }
 
         // Smoothly exit instrumental title card if a new lyric arrived during Stage 3
@@ -4097,7 +5156,9 @@ export function createKineticStage(
       window.removeEventListener("storage", onStorage);
       blobMelt.destroy();
       wordBurn.destroy();
+      wordMaterials.destroy();
       dropBacklight.destroy();
+      artAbsorb.destroy();
       inkBlob.destroy();
     },
   };

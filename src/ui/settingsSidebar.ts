@@ -29,6 +29,7 @@ export interface SettingsSidebarCallbacks {
   onCycleFont(step: 1 | -1): void;
   onToggleTelemetry(): void;
   onReloadSample(): void;
+  onToggleShowcase(): void;
 }
 
 export interface SettingsSidebarState {
@@ -51,6 +52,7 @@ export interface SettingsSidebarState {
   fontId: DisplayFontId;
   fontLabel: string;
   telemetryEnabled: boolean;
+  showcaseActive: boolean;
 }
 
 export interface SettingsSidebar {
@@ -115,6 +117,42 @@ function injectSettingsStyles(): void {
 .sp-settings-trigger:active {
   transform: translate(1px, 1px);
   box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.65);
+}
+
+.sp-showcase-stop {
+  position: fixed;
+  top: 16px;
+  right: 100px;
+  z-index: 75;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(240, 206, 122, 0.55);
+  background: #241f14;
+  color: #f3d88a;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+}
+.sp-showcase-stop.is-visible {
+  display: inline-flex;
+}
+.sp-showcase-stop:hover {
+  border-color: #f3d88a;
+  background: #2e2616;
+}
+
+.sp-showcase-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .sp-settings-card {
@@ -539,6 +577,17 @@ export function createSettingsSidebar(
     setOpen(!open);
   });
 
+  const stopShowcaseBtn = document.createElement("button");
+  stopShowcaseBtn.type = "button";
+  stopShowcaseBtn.className = "sp-showcase-stop";
+  stopShowcaseBtn.textContent = "Stop Showcase";
+  stopShowcaseBtn.title = "Stop Effects Showcase and return to live playback (Esc)";
+  stopShowcaseBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    stopShowcaseBtn.blur();
+    cb.onToggleShowcase();
+  });
+
   // Floating cardstock card
   const card = document.createElement("aside");
   card.className = "sp-settings-card";
@@ -831,7 +880,14 @@ export function createSettingsSidebar(
   spokenRow.append(spokenLbl, spokenSeg);
   extrasGroup.append(iconsRow.row, zoomRow.row, nsfwRow.row, spokenRow);
 
-  displayPane.append(presetField, fontField, transField, inkGroup, extrasGroup);
+  const showcaseBtn = makeBtn(
+    "Play Effects Showcase",
+    cb.onToggleShowcase,
+    "sp-btn sp-showcase-btn"
+  );
+  showcaseBtn.title = "Preview all semantic word effects back-to-back without playing a track.";
+
+  displayPane.append(presetField, fontField, transField, inkGroup, extrasGroup, showcaseBtn);
 
   // ==================== TAB 2: OVERLAY ====================
   const overlayPane = panes.get("overlay")!;
@@ -940,14 +996,14 @@ export function createSettingsSidebar(
   scopeTrackBtn.classList.add("is-active");
   scopeSeg.append(scopeTrackBtn, scopeGlobalBtn);
 
-  const DEFAULT_OFFSET_MS = 1000;
+  const DEFAULT_OFFSET_MS = 0;
   const resetBtn = makeBtn("Reset", () => {
-    offsetHero.textContent = `+${DEFAULT_OFFSET_MS}ms`;
+    offsetHero.textContent = `${DEFAULT_OFFSET_MS >= 0 ? "+" : ""}${DEFAULT_OFFSET_MS}ms`;
     offsetSlider.value = String(DEFAULT_OFFSET_MS);
     lastRenderedOffset = DEFAULT_OFFSET_MS;
     cb.onSetOffsetAbsolute(offsetScope, DEFAULT_OFFSET_MS);
   });
-  resetBtn.title = "Reset offset to default (+1000ms).";
+  resetBtn.title = "Reset offset to default (0ms).";
   resetBtn.style.padding = "4px 10px";
   scopeRow.append(scopeSeg, resetBtn);
 
@@ -956,7 +1012,7 @@ export function createSettingsSidebar(
 
   const offsetHero = document.createElement("div");
   offsetHero.className = "sp-offset-hero";
-  offsetHero.textContent = `+${DEFAULT_OFFSET_MS}ms`;
+  offsetHero.textContent = `${DEFAULT_OFFSET_MS >= 0 ? "+" : ""}${DEFAULT_OFFSET_MS}ms`;
 
   const offsetSlider = document.createElement("input");
   offsetSlider.type = "range";
@@ -1013,13 +1069,20 @@ export function createSettingsSidebar(
   footer.append(statusEl, keys);
 
   card.append(header, tabBar, displayPane, overlayPane, timingPane, footer);
-  root.append(card, triggerBtn);
+  root.append(card, triggerBtn, stopShowcaseBtn);
+
+  let lastShowcaseActive = false;
+
+  const syncShowcaseStopPill = () => {
+    stopShowcaseBtn.classList.toggle("is-visible", lastShowcaseActive && !open);
+  };
 
   const setOpen = (next: boolean) => {
     open = next;
     triggerBtn.setAttribute("aria-expanded", String(open));
     triggerBtn.style.display = open ? "none" : "inline-flex";
     card.classList.toggle("is-open", open);
+    syncShowcaseStopPill();
   };
 
   return {
@@ -1066,6 +1129,7 @@ export function createSettingsSidebar(
         s.spokenWordMode,
         s.fontId,
         s.telemetryEnabled ? 1 : 0,
+        s.showcaseActive ? 1 : 0,
       ].join("|");
       if (nextKey === cachedKey) return;
       cachedKey = nextKey;
@@ -1093,6 +1157,14 @@ export function createSettingsSidebar(
       setToggleVisual(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
       setToggleVisual(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
       setToggleVisual(nsfwRow.btn, s.nsfwEnabled, s.nsfwEnabled ? "ON" : "OFF", "crimson");
+      lastShowcaseActive = s.showcaseActive;
+      setToggleVisual(
+        showcaseBtn,
+        s.showcaseActive,
+        s.showcaseActive ? "Stop Showcase" : "Play Effects Showcase",
+        "warn"
+      );
+      syncShowcaseStopPill();
       spokenBtns.forEach((btn, id) => {
         btn.classList.toggle("is-active", id === s.spokenWordMode);
       });

@@ -13,7 +13,8 @@ export interface DebugHud {
     beatTriggered: boolean,
     stageInfo: KineticStageInfo,
     audioSensitivity?: number,
-    artSource?: "ok" | "fallback" | "none"
+    artSource?: "ok" | "fallback" | "none",
+    artDataUrl?: string | null
   ): void;
 }
 
@@ -518,11 +519,55 @@ function injectTelemetryStyles(): void {
   color: rgba(242, 242, 240, 0.42);
 }
 
+.sp-tel-palette-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+.sp-tel-art-preview {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1.5px solid rgba(242, 242, 240, 0.22);
+  background: #0f0f11;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+.sp-tel-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: none;
+}
+.sp-tel-art-preview.has-art .sp-tel-art-img {
+  display: block;
+}
+.sp-tel-art-empty {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(242, 242, 240, 0.32);
+  text-align: center;
+  line-height: 1.1;
+}
+.sp-tel-art-preview.has-art .sp-tel-art-empty {
+  display: none;
+}
+
 .sp-tel-swatches {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 10px;
-  margin-top: 2px;
+  margin-top: 0;
 }
 .sp-tel-swatch {
   display: inline-flex;
@@ -554,6 +599,37 @@ function injectTelemetryStyles(): void {
   font-weight: 600;
   color: rgba(242, 242, 240, 0.86);
   text-transform: uppercase;
+}
+.sp-tel-extra-swatches {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+  margin-top: 2px;
+}
+.sp-tel-mini-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sp-tel-mini-box {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  border: 1px solid rgba(242, 242, 240, 0.28);
+  box-sizing: border-box;
+}
+.sp-tel-mini-hex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 9px;
+  font-weight: 600;
+  color: rgba(242, 242, 240, 0.68);
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sp-tel-footer {
@@ -839,6 +915,19 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const barHigh = makeBar("high", "#6bc7e8");
   const barRms = makeBar("rms", "#f2f2f0");
 
+  const paletteRow = document.createElement("div");
+  paletteRow.className = "sp-tel-palette-row";
+  const artPreview = document.createElement("div");
+  artPreview.className = "sp-tel-art-preview";
+  artPreview.title = "Extracted album artwork (none)";
+  const artImg = document.createElement("img");
+  artImg.className = "sp-tel-art-img";
+  artImg.alt = "Album artwork";
+  const artEmpty = document.createElement("span");
+  artEmpty.className = "sp-tel-art-empty";
+  artEmpty.textContent = "no art";
+  artPreview.append(artImg, artEmpty);
+
   const swatches = document.createElement("div");
   swatches.className = "sp-tel-swatches";
   const makeSwatch = (role: string) => {
@@ -860,7 +949,27 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   const swAccent = makeSwatch("ac1");
   const swAccent2 = makeSwatch("ac2");
 
-  col4.col.append(barsWrap, swatches);
+  paletteRow.append(artPreview, swatches);
+
+  const extraSwatches = document.createElement("div");
+  extraSwatches.className = "sp-tel-extra-swatches";
+  const makeMiniSwatch = (role: string) => {
+    const wrap = document.createElement("div");
+    wrap.className = "sp-tel-mini-swatch";
+    wrap.title = role.toUpperCase();
+    const box = document.createElement("span");
+    box.className = "sp-tel-mini-box";
+    const hex = document.createElement("span");
+    hex.className = "sp-tel-mini-hex";
+    wrap.append(box, hex);
+    extraSwatches.appendChild(wrap);
+    return { wrap, box, hex, role: role.toUpperCase() };
+  };
+  const swAccent3 = makeMiniSwatch("ac3");
+  const swAccent4 = makeMiniSwatch("ac4");
+  const swAccent5 = makeMiniSwatch("ac5");
+
+  col4.col.append(barsWrap, paletteRow, extraSwatches);
 
   // ==================== FOOTER SHORTCUT STRIP ====================
   const footer = document.createElement("div");
@@ -906,6 +1015,8 @@ export function createDebugHud(root: HTMLElement): DebugHud {
   let prevRmsW = "";
   let prevBeatStyleKey = "";
   let prevDropStyleKey = "";
+  let prevArtDataUrl: string | null | undefined = undefined;
+  let prevArtSource: string | undefined = undefined;
 
   const setText = (el: HTMLElement, next: string) => {
     if (el.textContent !== next) el.textContent = next;
@@ -947,7 +1058,16 @@ export function createDebugHud(root: HTMLElement): DebugHud {
     setStatusNote(note: string): void {
       pendingNote = note;
     },
-    render(frame, bands, theme, beatTriggered, stageInfo, audioSensitivity = 0.8, artSource = "none"): void {
+    render(
+      frame,
+      bands,
+      theme,
+      beatTriggered,
+      stageInfo,
+      audioSensitivity = 0.8,
+      artSource = "none",
+      artDataUrl = null
+    ): void {
       const now = performance.now();
       const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
@@ -1127,6 +1247,20 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       setText(artPill, `ART ${artSource}`);
       artPill.classList.toggle("is-ok", artSource === "ok");
       artPill.classList.toggle("is-fallback", artSource === "fallback");
+      if (prevArtSource !== artSource) {
+        prevArtSource = artSource;
+        artPreview.title = `Extracted album artwork (${artSource})`;
+      }
+      if (prevArtDataUrl !== artDataUrl) {
+        prevArtDataUrl = artDataUrl;
+        if (artDataUrl) {
+          artImg.src = artDataUrl;
+          artPreview.classList.add("has-art");
+        } else {
+          artImg.removeAttribute("src");
+          artPreview.classList.remove("has-art");
+        }
+      }
 
       // Col 4: Audio & Palette
       const bassP = clamp01(bands.bass) * 100;
@@ -1234,6 +1368,20 @@ export function createDebugHud(root: HTMLElement): DebugHud {
       if (swAccent2.hex.textContent !== dispAc2) {
         swAccent2.box.style.background = dispAc2;
         swAccent2.hex.textContent = dispAc2;
+      }
+      const dispAc3 = stageInfo.liveAc3 || dispAc1;
+      const dispAc4 = stageInfo.liveAc4 || dispAc2;
+      const dispAc5 = stageInfo.liveAc5 || dispAc1;
+      for (const [sw, hex] of [
+        [swAccent3, dispAc3],
+        [swAccent4, dispAc4],
+        [swAccent5, dispAc5],
+      ] as const) {
+        if (sw.hex.textContent !== hex) {
+          sw.box.style.background = hex;
+          sw.hex.textContent = hex;
+          sw.wrap.title = `${sw.role} ${hex.toUpperCase()}`;
+        }
       }
     },
   };

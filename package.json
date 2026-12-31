@@ -1,11 +1,12 @@
 {
   "name": "splat",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build:icons": "node scripts/build-icon-index.mjs",
+    "record:demo": "node scripts/record-demo.mjs",
     "build": "tsc && vite build",
     "tauri": "tauri"
   },
@@ -16,6 +17,7 @@
     "@iconify-json/game-icons": "^1.2.4",
     "@iconify-json/mdi": "^1.2.3",
     "@tauri-apps/cli": "^2",
+    "playwright": "^1.66.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.0"
   }

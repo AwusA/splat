@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioRingBuffer, TARGET_SAMPLE_RATE};
 use crate::clock::{InterpolatedClock, WindowCaptureStatus};
-use crate::lyrics::WordTiming;
+use crate::lyrics::{are_word_timings_sane, WordTiming};
 use crate::models::{AlignerState, LyricSource, WordSource};
 use crate::LyricState;
 
@@ -196,6 +196,11 @@ pub fn accept_alignment_response(
             start_ms,
             end_ms,
         });
+    }
+    let line_start = words.first()?.start_ms;
+    let line_end = words.last()?.end_ms;
+    if !are_word_timings_sane(&words, line_start, line_end) {
+        return None;
     }
     Some(words)
 }

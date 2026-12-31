@@ -17,6 +17,13 @@ export interface BlobDeform {
   satBass: number;  // [0, 1] Satellite 3 (BR) — slower, heavier bass counterbalance bloom
 }
 
+export interface BlobAbsorbState {
+  fill: number;      // [0, 1] pigment bleed from entry angle into full marbled ink
+  entryDirX: number; // Normalized entry direction X (WebGL Y-up)
+  entryDirY: number; // Normalized entry direction Y (WebGL Y-up)
+  swellBoost: number; // Gentle damped radial swell while absorbing
+}
+
 export interface InkBlobRenderer {
   canvas: HTMLCanvasElement;
   isAvailable(): boolean;
@@ -32,7 +39,9 @@ export interface InkBlobRenderer {
     centerYNorm: number,
     reactivityScale?: number,
     saturationScale?: number,
-    deform?: BlobDeform
+    deform?: BlobDeform,
+    absorb?: BlobAbsorbState,
+    extraAccents?: [string, string, string]
   ): void;
   destroy(): void;
 }
@@ -79,6 +88,11 @@ uniform float u_sat_bass;
 uniform vec3 u_color1;
 uniform vec3 u_color2;
 uniform vec3 u_color3;
+uniform vec3 u_color4;
+uniform vec3 u_color5;
+uniform float u_absorb_fill;
+uniform vec2 u_absorb_dir;
+uniform float u_absorb_swell;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -161,20 +175,19 @@ void main() {
 
   // Main big blob + 3 satellite blobs with distinct per-band roles (no uniform squash mirroring)
   float rMain, rTL, rBR, rTR;
-  float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, u_press, u_swell, u_grit, rMain);
+  float dMain = blobSignedDist(p, 0.34, u_scale, 0.0, u_press, u_swell + u_absorb_swell, u_grit, rMain);
 
-  // Satellite 2 (Top-Left) — Mids / Guitar / Vocals: smooth organic swell, drift & roughness
-  float midDrift = (0.018 + 0.012 * u_sat_mid) * u_scale;
-  vec2 cTL = vec2(-0.48, 0.27) * u_scale * (1.0 + u_sat_mid * 0.08)
-           + vec2(sin(u_time * 0.42 + 1.1), cos(u_time * 0.35 + 0.4)) * midDrift;
-  float satMidGrit = min(1.0, u_grit * 1.35 + u_sat_mid * 0.25);
-  float dTL = blobSignedDist(p - cTL, 0.072, u_scale, 2.1, 0.0, u_sat_mid * 0.85, satMidGrit, rTL);
+  // Satellite 2 (Top-Left) — Mids / Guitar / Vocals: snappy micro-scale pop, radial nudge & drift matching TR
+  float midDrift = (0.015 + 0.018 * u_sat_mid) * u_scale;
+  vec2 cTL = vec2(-0.48, 0.27) * u_scale * (1.0 + u_sat_mid * 0.14)
+           + vec2(sin(u_sat_time * 0.68 + 1.1), cos(u_sat_time * 0.58 + 0.4)) * midDrift;
+  float dTL = blobSignedDist(p - cTL, 0.072 * (1.0 + u_sat_mid * 0.14), u_scale, 2.1, 0.0, u_sat_mid * 0.72, u_sat_mid * 0.25, rTL);
 
-  // Satellite 3 (Bottom-Right) — Bass / Kick: slower, heavier counterbalance bloom (zero bounce)
-  float bassDrift = 0.014 * u_scale;
+  // Satellite 3 (Bottom-Right) — Bass / Kick: snappy micro-scale pop, radial nudge & drift matching TR
+  float bassDrift = (0.015 + 0.018 * u_sat_bass) * u_scale;
   vec2 cBR = vec2(0.50, -0.26) * u_scale * (1.0 + u_sat_bass * 0.14)
-           + vec2(cos(u_time * 0.29 + 2.4), sin(u_time * 0.33 + 1.7)) * bassDrift;
-  float dBR = blobSignedDist(p - cBR, 0.064, u_scale, 4.3, 0.0, u_sat_bass * 1.05, u_grit * 0.20, rBR);
+           + vec2(cos(u_sat_time * 0.68 + 2.4), sin(u_sat_time * 0.58 + 1.7)) * bassDrift;
+  float dBR = blobSignedDist(p - cBR, 0.064 * (1.0 + u_sat_bass * 0.14), u_scale, 4.3, 0.0, u_sat_bass * 0.72, u_sat_bass * 0.25, rBR);
 
   // Satellite 1 (Top-Right) — Hi-hats / Highs: snappy micro-scale pop, radial nudge & crisp rim
   float highDrift = (0.015 + 0.018 * u_sat_high) * u_scale;
@@ -210,10 +223,31 @@ void main() {
   );
 
   float f = fbm(np + warpAmt * r);
+  float f2 = fbm(np * 1.18 + warpAmt * vec2(r.y, -r.x) + vec2(4.3, -2.7));
 
-  // Blend accent, accent2, and softly shifted complement like marbled ink
-  vec3 col = mix(u_color1, u_color2, smoothstep(0.18, 0.62, f));
-  col = mix(col, u_color3, smoothstep(0.55, 0.90, length(q) * 0.65 + r.x * 0.35));
+  // Layer 5 real palette swatches like wet marbling ink:
+  // AC1 anchor (~40-50%), AC2 secondary veins (~20-25%), AC3-AC5 swirling pockets (~25-35% combined)
+  float m2 = smoothstep(0.52, 0.68, f) * 0.90;
+  float m3 = smoothstep(0.58, 0.72, f2) * (1.0 - m2 * 0.65) * 0.88;
+  float m4 = smoothstep(0.61, 0.74, q.x * 0.55 + r.y * 0.45) * (1.0 - m2 * 0.55) * (1.0 - m3 * 0.55) * 0.86;
+  float m5 = smoothstep(0.62, 0.75, (1.0 - f) * 0.50 + f2 * 0.50) * (1.0 - m2 * 0.50) * (1.0 - m3 * 0.50) * (1.0 - m4 * 0.50) * 0.84;
+
+  vec3 mainCol = mix(u_color1, u_color2, m2);
+  mainCol = mix(mainCol, u_color3, m3);
+  mainCol = mix(mainCol, u_color4, m4);
+  mainCol = mix(mainCol, u_color5, m5);
+  vec3 ac1Lift = mix(u_color1, vec3(1.0), 0.28);
+  mainCol = mix(mainCol, ac1Lift, smoothstep(0.70, 0.93, length(q) * 0.55 + r.x * 0.45) * 0.16);
+
+  // Distinct satellite pigment roles echoing the full 5-color palette
+  vec3 col = mainCol;
+  if (dTL < dMain && dTL <= dBR && dTL <= dTR) {
+    col = mix(u_color1, u_color3, smoothstep(0.54, 0.74, f) * 0.48);
+  } else if (dBR < dMain && dBR <= dTL && dBR <= dTR) {
+    col = mix(u_color4, u_color1, smoothstep(0.52, 0.72, f2) * 0.45);
+  } else if (dTR < dMain && dTR <= dTL && dTR <= dBR) {
+    col = mix(u_color2, u_color5, smoothstep(0.52, 0.72, f) * 0.42);
+  }
 
   // Normalize internal depth shading per blob so smaller blobs stay just as vibrant
   float depthMain = smoothstep(0.0, -rMain * 0.85, dMain);
@@ -230,7 +264,7 @@ void main() {
   float rim = smoothstep(-0.075, -0.002, edgeDist) * (1.0 - smoothstep(-0.002, 0.025, edgeDist));
   float trRim = smoothstep(-0.032, -0.001, dTR) * (1.0 - smoothstep(-0.001, 0.014, dTR));
   float rimShimmer = 0.68 + 0.32 * sin(atan(p.y, p.x) * 19.0 + u_time * 6.0);
-  vec3 rimColor = mix(u_color2, vec3(1.0), 0.45);
+  vec3 rimColor = mix(u_color1, vec3(1.0), 0.42);
   col += rimColor * rim * (0.22 + u_high * 0.48 + u_shimmer * 0.30 * rimShimmer);
   col += mix(u_color2, vec3(1.0), 0.62) * trRim * u_sat_high * 0.42;
 
@@ -238,9 +272,21 @@ void main() {
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = clamp(mix(vec3(luma), col, u_saturation), 0.0, 1.0);
 
-  vec3 auraCol = mix(u_color1, u_color2, 0.5);
+  vec3 auraCol = mix(u_color1, u_color2, 0.25);
   float auraLuma = dot(auraCol, vec3(0.2126, 0.7152, 0.0722));
   auraCol = clamp(mix(vec3(auraLuma), auraCol, u_saturation), 0.0, 1.0);
+
+  // Smooth directional pigment bleed from entry angle during artwork absorption
+  if (u_absorb_fill < 0.999) {
+    vec2 dirNorm = normalize(u_absorb_dir + vec2(1e-5, 0.0));
+    float along = dot(normalize(p + vec2(1e-5, 0.0)), dirNorm) * 0.5 + 0.5;
+    float radial = length(p) / max(0.25, u_scale * 0.48);
+    float wave = (1.0 - along) * 0.55 + radial * 0.35 + (1.0 - f) * 0.30;
+    float bleed = smoothstep(wave - 0.18, wave + 0.22, u_absorb_fill * 1.38);
+    vec3 neutralBase = vec3(0.14, 0.14, 0.155) * (0.85 + 0.20 * interiorDepth);
+    col = mix(neutralBase, col, bleed);
+    auraCol = mix(vec3(0.14, 0.14, 0.155), auraCol, bleed);
+  }
 
   // Subtle vignette fade near outer rim of silhouette
   float alpha = clamp(mask, 0.0, 1.0);
@@ -299,14 +345,14 @@ function rgbToUnitVec3(hex: string): [number, number, number] {
 
 function softComplementRgb(hex: string): [number, number, number] {
   const [r, g, b] = hexToRgb(hex);
-  // Rotate RGB channels softly toward a warm/luminous complement without neon harshness.
-  const cr = (255 - r) * 0.65 + g * 0.35;
-  const cg = (255 - g) * 0.62 + b * 0.38;
-  const cb = (255 - b) * 0.65 + r * 0.35;
+  // Subtle luminous lift of AC1 instead of an inverted opposite hue that fights AC1 dominance.
+  const cr = r + (255 - r) * 0.28;
+  const cg = g + (255 - g) * 0.28;
+  const cb = b + (255 - b) * 0.28;
   return [
-    Math.max(0.18, Math.min(0.96, cr / 255)),
-    Math.max(0.18, Math.min(0.96, cg / 255)),
-    Math.max(0.18, Math.min(0.96, cb / 255)),
+    Math.max(0.12, Math.min(0.98, cr / 255)),
+    Math.max(0.12, Math.min(0.98, cg / 255)),
+    Math.max(0.12, Math.min(0.98, cb / 255)),
   ];
 }
 
@@ -403,6 +449,11 @@ export function createInkBlob(): InkBlobRenderer {
   const locColor1 = gl.getUniformLocation(program, "u_color1");
   const locColor2 = gl.getUniformLocation(program, "u_color2");
   const locColor3 = gl.getUniformLocation(program, "u_color3");
+  const locColor4 = gl.getUniformLocation(program, "u_color4");
+  const locColor5 = gl.getUniformLocation(program, "u_color5");
+  const locAbsorbFill = gl.getUniformLocation(program, "u_absorb_fill");
+  const locAbsorbDir = gl.getUniformLocation(program, "u_absorb_dir");
+  const locAbsorbSwell = gl.getUniformLocation(program, "u_absorb_swell");
 
   let timeAcc = 0;
   let satTimeAcc = 0;
@@ -425,7 +476,9 @@ export function createInkBlob(): InkBlobRenderer {
       centerYNorm,
       reactivityScale = 1.0,
       saturationScale = 1.0,
-      deform
+      deform,
+      absorb,
+      extraAccents
     ): void {
       // 0.75x internal resolution keeps soft organic blob silky at 60fps.
       const targetW = Math.max(64, Math.floor(width * 0.75));
@@ -453,12 +506,15 @@ export function createInkBlob(): InkBlobRenderer {
       const dSatBass = Math.max(0, Math.min(1.0, deform?.satBass ?? 0));
 
       timeAcc += dtSec * (0.68 + rRms * 0.5) * (0.65 + 0.35 * react);
-      satTimeAcc += dtSec * (0.65 + dSatHigh * 2.2 + dShimmer * 0.8);
+      const satEnergy = Math.max(dSatHigh, dSatMid, dSatBass);
+      satTimeAcc += dtSec * (0.65 + satEnergy * 2.2 + dShimmer * 0.8);
       swirlAcc += dtSec * (0.48 + rMid * 1.15 + rRms * 0.85 + dGrit * 0.45) * react;
 
       const c1 = rgbToUnitVec3(accentHex);
       const c2 = rgbToUnitVec3(accent2Hex);
-      const c3 = softComplementRgb(accentHex);
+      const c3 = extraAccents ? rgbToUnitVec3(extraAccents[0]) : softComplementRgb(accentHex);
+      const c4 = extraAccents ? rgbToUnitVec3(extraAccents[1]) : c1;
+      const c5 = extraAccents ? rgbToUnitVec3(extraAccents[2]) : c2;
 
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -487,6 +543,11 @@ export function createInkBlob(): InkBlobRenderer {
       gl.uniform3f(locColor1, c1[0], c1[1], c1[2]);
       gl.uniform3f(locColor2, c2[0], c2[1], c2[2]);
       gl.uniform3f(locColor3, c3[0], c3[1], c3[2]);
+      gl.uniform3f(locColor4, c4[0], c4[1], c4[2]);
+      gl.uniform3f(locColor5, c5[0], c5[1], c5[2]);
+      gl.uniform1f(locAbsorbFill, absorb ? Math.max(0, Math.min(1, absorb.fill)) : 1.0);
+      gl.uniform2f(locAbsorbDir, absorb ? absorb.entryDirX : 1.0, absorb ? absorb.entryDirY : 0.0);
+      gl.uniform1f(locAbsorbSwell, absorb ? Math.max(0, Math.min(0.6, absorb.swellBoost)) : 0.0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },

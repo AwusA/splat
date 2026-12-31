@@ -56,7 +56,7 @@ pub fn config_file_path() -> PathBuf {
     app_cache_root().join("config.json")
 }
 
-pub const DEFAULT_GLOBAL_OFFSET_MS: i64 = 1000;
+pub const DEFAULT_GLOBAL_OFFSET_MS: i64 = 0;
 
 fn default_global_offset_ms() -> i64 {
     DEFAULT_GLOBAL_OFFSET_MS

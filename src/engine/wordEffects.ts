@@ -18,7 +18,20 @@ export type WordEffectKind =
   | "wet-drip"
   | "float-drift"
   | "spin-dizzy"
-  | "sharp-cut";
+  | "sharp-cut"
+  | "metallic-foil"
+  | "crystal-facet"
+  | "wood-block"
+  | "chalk-dust"
+  | "neon-risograph"
+  | "fabric-stitch"
+  | "elastic-bounce"
+  | "quake-rumble"
+  | "rewind-tape"
+  | "redact-stamp"
+  | "bloom-grow"
+  | "tangle-scribble"
+  | "liquid-wave";
 
 export type EchoDirection = "left" | "right" | "up" | "down";
 
@@ -71,6 +84,44 @@ interface SparkTick {
   y: number;
   angle: number;
   len: number;
+  kink: number;
+  age: number;
+  life: number;
+}
+
+interface WarmGlint {
+  x: number;
+  y: number;
+  size: number;
+  rot: number;
+  age: number;
+  life: number;
+  style?: "warm" | "crystal";
+}
+
+interface DustSpeck {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  age: number;
+  life: number;
+  grav?: number;
+  petal?: boolean;
+  accent?: boolean;
+}
+
+interface CloudProp {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  rotSpeed: number;
+  size: number;
+  shape: "card" | "star" | "swirl" | "blot";
+  tintIdx: 0 | 1 | 2;
   age: number;
   life: number;
 }
@@ -131,6 +182,9 @@ export interface WordEffectState {
   iceFlecks: IceFleck[];
   sparkTicks: SparkTick[];
   inkRunners: InkRunner[];
+  warmGlints: WarmGlint[];
+  dustSpecks: DustSpeck[];
+  cloudProps: CloudProp[];
 }
 
 interface EffectRule {
@@ -223,7 +277,6 @@ const WORD_RULES: Record<string, EffectRule> = {
   buzz: { kind: "electric", priority: 9 },
   static: { kind: "electric", priority: 9 },
   wire: { kind: "electric", priority: 9 },
-  neon: { kind: "electric", priority: 9 },
   glitch: { kind: "electric", priority: 9 },
   voltage: { kind: "electric", priority: 9 },
   // Wet / melt / drip
@@ -235,7 +288,6 @@ const WORD_RULES: Record<string, EffectRule> = {
   wet: { kind: "wet-drip", priority: 9 },
   drown: { kind: "wet-drip", priority: 9 },
   pour: { kind: "wet-drip", priority: 9 },
-  ocean: { kind: "wet-drip", priority: 9 },
   spill: { kind: "wet-drip", priority: 9 },
   melt: { kind: "wet-drip", priority: 9 },
   // Float / drift
@@ -294,6 +346,125 @@ const WORD_RULES: Record<string, EffectRule> = {
   snow: { kind: "freeze", priority: 9 },
   winter: { kind: "freeze", priority: 9 },
   numb: { kind: "freeze", priority: 9 },
+  // Metallic foil (stacks on top of colorWords.ts swatches)
+  gold: { kind: "metallic-foil", priority: 9 },
+  golden: { kind: "metallic-foil", priority: 9 },
+  silver: { kind: "metallic-foil", priority: 9 },
+  bronze: { kind: "metallic-foil", priority: 9 },
+  copper: { kind: "metallic-foil", priority: 9 },
+  chrome: { kind: "metallic-foil", priority: 9 },
+  brass: { kind: "metallic-foil", priority: 9 },
+  platinum: { kind: "metallic-foil", priority: 9 },
+  // Crystal / faceted glass (keep `mirror` in `echo`)
+  diamond: { kind: "crystal-facet", priority: 9 },
+  diamonds: { kind: "crystal-facet", priority: 9 },
+  crystal: { kind: "crystal-facet", priority: 9 },
+  glass: { kind: "crystal-facet", priority: 9 },
+  prism: { kind: "crystal-facet", priority: 9 },
+  gem: { kind: "crystal-facet", priority: 9 },
+  jewel: { kind: "crystal-facet", priority: 9 },
+  // Woodblock / linocut
+  wood: { kind: "wood-block", priority: 8 },
+  wooden: { kind: "wood-block", priority: 8 },
+  timber: { kind: "wood-block", priority: 8 },
+  bark: { kind: "wood-block", priority: 8 },
+  oak: { kind: "wood-block", priority: 8 },
+  pine: { kind: "wood-block", priority: 8 },
+  forest: { kind: "wood-block", priority: 8 },
+  carved: { kind: "wood-block", priority: 8 },
+  // Chalk / pastel dust (inherits colorWords.ts swatch on `chalk`)
+  chalk: { kind: "chalk-dust", priority: 8 },
+  dust: { kind: "chalk-dust", priority: 8 },
+  dusty: { kind: "chalk-dust", priority: 8 },
+  sand: { kind: "chalk-dust", priority: 8 },
+  ash: { kind: "chalk-dust", priority: 8 },
+  ashes: { kind: "chalk-dust", priority: 8 },
+  powdery: { kind: "chalk-dust", priority: 8 },
+  crumble: { kind: "chalk-dust", priority: 8 },
+  soil: { kind: "chalk-dust", priority: 8 },
+  dirt: { kind: "chalk-dust", priority: 8 },
+  // Fluorescent neon risograph overprint (`neon` moved out of `electric`)
+  neon: { kind: "neon-risograph", priority: 9 },
+  laser: { kind: "neon-risograph", priority: 9 },
+  fluorescent: { kind: "neon-risograph", priority: 9 },
+  acid: { kind: "neon-risograph", priority: 9 },
+  radioactive: { kind: "neon-risograph", priority: 9 },
+  // Hand-stitched running stitch
+  thread: { kind: "fabric-stitch", priority: 8 },
+  stitch: { kind: "fabric-stitch", priority: 8 },
+  stitched: { kind: "fabric-stitch", priority: 8 },
+  sew: { kind: "fabric-stitch", priority: 8 },
+  sewn: { kind: "fabric-stitch", priority: 8 },
+  patch: { kind: "fabric-stitch", priority: 8 },
+  quilt: { kind: "fabric-stitch", priority: 8 },
+  velvet: { kind: "fabric-stitch", priority: 8 },
+  silk: { kind: "fabric-stitch", priority: 8 },
+  denim: { kind: "fabric-stitch", priority: 8 },
+  // Elastic squash-and-stretch hop
+  bounce: { kind: "elastic-bounce", priority: 9 },
+  bouncing: { kind: "elastic-bounce", priority: 9 },
+  jump: { kind: "elastic-bounce", priority: 9 },
+  spring: { kind: "elastic-bounce", priority: 9 },
+  boing: { kind: "elastic-bounce", priority: 9 },
+  hop: { kind: "elastic-bounce", priority: 9 },
+  ricochet: { kind: "elastic-bounce", priority: 9 },
+  rebound: { kind: "elastic-bounce", priority: 9 },
+  // Camera-register quake jitter
+  shake: { kind: "quake-rumble", priority: 9 },
+  shaking: { kind: "quake-rumble", priority: 9 },
+  quake: { kind: "quake-rumble", priority: 9 },
+  earthquake: { kind: "quake-rumble", priority: 9 },
+  rumble: { kind: "quake-rumble", priority: 9 },
+  crash: { kind: "quake-rumble", priority: 9 },
+  boom: { kind: "quake-rumble", priority: 9 },
+  bang: { kind: "quake-rumble", priority: 9 },
+  slam: { kind: "quake-rumble", priority: 9 },
+  thunder: { kind: "quake-rumble", priority: 9 },
+  // VHS rewind scrub & tracking tear
+  rewind: { kind: "rewind-tape", priority: 10 },
+  back: { kind: "rewind-tape", priority: 10 },
+  backwards: { kind: "rewind-tape", priority: 10 },
+  reverse: { kind: "rewind-tape", priority: 10 },
+  undo: { kind: "rewind-tape", priority: 10 },
+  flashback: { kind: "rewind-tape", priority: 10 },
+  yesterday: { kind: "rewind-tape", priority: 10 },
+  // Aggressive marker strike-through redaction
+  secret: { kind: "redact-stamp", priority: 9 },
+  hidden: { kind: "redact-stamp", priority: 9 },
+  lie: { kind: "redact-stamp", priority: 9 },
+  lies: { kind: "redact-stamp", priority: 9 },
+  liar: { kind: "redact-stamp", priority: 9 },
+  censored: { kind: "redact-stamp", priority: 9 },
+  erase: { kind: "redact-stamp", priority: 9 },
+  erased: { kind: "redact-stamp", priority: 9 },
+  delete: { kind: "redact-stamp", priority: 9 },
+  cross: { kind: "redact-stamp", priority: 9 },
+  // Baseline bloom / grow with drifting pollen petals (keep `rise` / `float` out)
+  grow: { kind: "bloom-grow", priority: 8 },
+  growing: { kind: "bloom-grow", priority: 8 },
+  bloom: { kind: "bloom-grow", priority: 8 },
+  flower: { kind: "bloom-grow", priority: 8 },
+  blossom: { kind: "bloom-grow", priority: 8 },
+  expand: { kind: "bloom-grow", priority: 8 },
+  swell: { kind: "bloom-grow", priority: 8 },
+  // Frantic looping graphite pencil scribble
+  mess: { kind: "tangle-scribble", priority: 9 },
+  messy: { kind: "tangle-scribble", priority: 9 },
+  chaos: { kind: "tangle-scribble", priority: 9 },
+  chaotic: { kind: "tangle-scribble", priority: 9 },
+  crazy: { kind: "tangle-scribble", priority: 9 },
+  mad: { kind: "tangle-scribble", priority: 9 },
+  lost: { kind: "tangle-scribble", priority: 9 },
+  tangled: { kind: "tangle-scribble", priority: 9 },
+  confused: { kind: "tangle-scribble", priority: 9 },
+  // Gentle per-letter sine-wave bob (`ocean` moved out of `wet-drip`; keep `drunk` in `spin-dizzy`)
+  wave: { kind: "liquid-wave", priority: 8 },
+  waves: { kind: "liquid-wave", priority: 8 },
+  ocean: { kind: "liquid-wave", priority: 8 },
+  tide: { kind: "liquid-wave", priority: 8 },
+  surf: { kind: "liquid-wave", priority: 8 },
+  ripple: { kind: "liquid-wave", priority: 8 },
+  sway: { kind: "liquid-wave", priority: 8 },
 };
 
 export function blendHex(fromHex: string, toHex: string, t: number): string {
@@ -340,53 +511,218 @@ function spawnSmokeWisps(centerX: number, centerY: number, wordW: number, fontSi
   return wisps;
 }
 
+export function stepOnThrees(t: number): number {
+  return Math.floor(Math.max(0, t) * 8) / 8;
+}
+
+/**
+ * Generates a deterministic jagged deckled paper-tear polyline spanning `[xStart, xEnd]`
+ * around `yCenter`, matching the fibrous cutout aesthetic of the torn-paper NSFW tape.
+ */
+export function buildDeckledTearPoints(
+  xStart: number,
+  xEnd: number,
+  yCenter: number,
+  tiltDy: number,
+  seed: number
+): [number, number][] {
+  let s = seed >>> 0;
+  const rand = (): number => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0xffffffff;
+  };
+  const segs = Math.max(8, Math.min(18, Math.round((xEnd - xStart) / 14)));
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= segs; i += 1) {
+    const t = i / segs;
+    const x = xStart + (xEnd - xStart) * t;
+    const baseY = yCenter + (t - 0.5) * tiltDy;
+    const jag = i === 0 || i === segs ? (rand() - 0.5) * 2.5 : (rand() - 0.5) * 8.5;
+    pts.push([x, baseY + jag]);
+  }
+  return pts;
+}
+
 function spawnIceFlecks(centerX: number, centerY: number, wordW: number, fontSize: number): IceFleck[] {
-  const halfW = Math.max(16, wordW * 0.44);
-  const halfH = Math.max(10, fontSize * 0.24);
-  return [
-    {
-      x: centerX - halfW,
-      y: centerY - halfH,
-      size: Math.max(4, Math.min(7, fontSize * 0.075)),
-      phase: 0.0,
-      age: 0,
-      life: 1.4,
-    },
-    {
-      x: centerX + halfW,
-      y: centerY + halfH * 0.72,
-      size: Math.max(3.5, Math.min(6, fontSize * 0.062)),
-      phase: 1.2,
-      age: 0,
-      life: 1.5,
-    },
-  ];
+  const halfW = Math.max(16, wordW * 0.46);
+  const halfH = Math.max(10, fontSize * 0.28);
+  const count = 4;
+  const flecks: IceFleck[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const vert = i < 2 ? -1 : 1;
+    flecks.push({
+      x: centerX + side * (halfW * (0.72 + (i % 3) * 0.14)),
+      y: centerY + vert * (halfH * (0.65 + ((i + 1) % 2) * 0.28)),
+      size: Math.max(4.5, Math.min(9.5, fontSize * (0.07 + (i % 2) * 0.028))),
+      phase: i * 1.4,
+      age: -i * 0.08,
+      life: 1.8,
+    });
+  }
+  return flecks;
 }
 
 function spawnSparkTicks(centerX: number, centerY: number, wordW: number, fontSize: number): SparkTick[] {
   const hw = Math.max(18, wordW * 0.50);
   const hh = Math.max(10, fontSize * 0.28);
   return [
-    { x: centerX - hw, y: centerY - hh, angle: -2.42, len: 9 + Math.random() * 5, age: 0, life: 0.24 },
-    { x: centerX + hw, y: centerY - hh * 0.85, angle: -0.68, len: 10 + Math.random() * 5, age: 0, life: 0.28 },
-    { x: centerX + hw * 0.88, y: centerY + hh, angle: 0.58, len: 8 + Math.random() * 4, age: 0, life: 0.22 },
+    { x: centerX - hw, y: centerY - hh, angle: -2.42, len: 11 + Math.random() * 6, kink: 3.4 + Math.random() * 1.4, age: 0, life: 0.375 },
+    { x: centerX + hw, y: centerY - hh * 0.85, angle: -0.68, len: 12 + Math.random() * 5, kink: -(3.2 + Math.random() * 1.6), age: 0, life: 0.375 },
+    { x: centerX + hw * 0.88, y: centerY + hh, angle: 0.58, len: 11 + Math.random() * 5, kink: 3.2 + Math.random() * 1.4, age: -0.125, life: 0.375 },
   ];
 }
 
+function spawnWarmGlints(centerX: number, centerY: number, wordW: number, fontSize: number): WarmGlint[] {
+  const hw = Math.max(18, wordW * 0.48);
+  const hh = Math.max(10, fontSize * 0.32);
+  const baseSize = Math.max(4.5, Math.min(8.5, fontSize * 0.085));
+  return [
+    { x: centerX - hw * 0.94, y: centerY - hh * 0.95, size: baseSize * 1.02, rot: -0.14, age: 0, life: 1.8 },
+    { x: centerX + hw * 0.98, y: centerY - hh * 0.72, size: baseSize * 0.82, rot: 0.22, age: -0.125, life: 1.8 },
+    { x: centerX + hw * 0.76, y: centerY + hh * 0.92, size: baseSize * 0.68, rot: -0.28, age: -0.25, life: 1.8 },
+  ];
+}
+
+function spawnCrystalGlints(centerX: number, centerY: number, wordW: number, fontSize: number): WarmGlint[] {
+  const hw = Math.max(18, wordW * 0.49);
+  const hh = Math.max(10, fontSize * 0.34);
+  const baseSize = Math.max(4.8, Math.min(9.0, fontSize * 0.092));
+  return [
+    { x: centerX - hw * 0.92, y: centerY - hh * 0.88, size: baseSize * 1.04, rot: 0.08, age: 0, life: 1.8, style: "crystal" },
+    { x: centerX + hw * 0.96, y: centerY - hh * 0.76, size: baseSize * 0.86, rot: -0.18, age: -0.125, life: 1.8, style: "crystal" },
+    { x: centerX + hw * 0.68, y: centerY + hh * 0.90, size: baseSize * 0.70, rot: 0.24, age: -0.25, life: 1.8, style: "crystal" },
+  ];
+}
+
+function spawnDustSpecks(centerX: number, centerY: number, wordW: number, fontSize: number): DustSpeck[] {
+  const count = 9;
+  const baseY = centerY + fontSize * 0.30;
+  const halfW = Math.max(14, wordW * 0.44);
+  const specks: DustSpeck[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const spread = ((i / (count - 1)) - 0.5) * 2;
+    specks.push({
+      x: centerX + spread * halfW,
+      y: baseY + (Math.random() - 0.5) * 4,
+      vx: side * (24 + Math.random() * 40),
+      vy: -(8 + Math.random() * 14),
+      size: 1.2 + Math.random() * 1.3,
+      age: -0.125, // puff on the landing step (frame 1)
+      life: 0.50,
+    });
+  }
+  return specks;
+}
+
+function spawnChalkDust(centerX: number, centerY: number, wordW: number, fontSize: number): DustSpeck[] {
+  const count = 10;
+  const halfW = Math.max(14, wordW * 0.46);
+  const specks: DustSpeck[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const spread = ((i / (count - 1)) - 0.5) * 2;
+    specks.push({
+      x: centerX + spread * halfW + (Math.random() - 0.5) * 5,
+      y: centerY + fontSize * (0.18 + Math.random() * 0.14),
+      vx: side * (3 + Math.random() * 8),
+      vy: 10 + Math.random() * 14,
+      size: 1.1 + Math.random() * 1.2,
+      age: -Math.random() * 0.375,
+      life: 1.25,
+      grav: 14,
+    });
+  }
+  return specks;
+}
+
+function spawnQuakeDust(centerX: number, centerY: number, wordW: number, fontSize: number): DustSpeck[] {
+  const count = 8;
+  const baseY = centerY + fontSize * 0.30;
+  const halfW = Math.max(14, wordW * 0.45);
+  const specks: DustSpeck[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const spread = ((i / (count - 1)) - 0.5) * 2;
+    specks.push({
+      x: centerX + spread * halfW,
+      y: baseY + (Math.random() - 0.5) * 3,
+      vx: side * (22 + Math.random() * 34),
+      vy: -(10 + Math.random() * 16),
+      size: 1.2 + Math.random() * 1.3,
+      age: 0,
+      life: 0.50,
+      grav: 75,
+    });
+  }
+  return specks;
+}
+
+function spawnBloomFlecks(centerX: number, centerY: number, wordW: number, fontSize: number): DustSpeck[] {
+  const count = 4;
+  const topY = centerY - fontSize * 0.34;
+  const halfW = Math.max(14, wordW * 0.40);
+  const specks: DustSpeck[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const spread = ((i / (count - 1)) - 0.5) * 2;
+    specks.push({
+      x: centerX + spread * halfW,
+      y: topY + (Math.random() - 0.5) * 5,
+      vx: side * (8 + Math.random() * 14),
+      vy: -(16 + Math.random() * 14),
+      size: 2.4 + Math.random() * 1.4,
+      age: -Math.random() * 0.25,
+      life: 1.35,
+      grav: -8,
+      petal: true,
+      accent: i % 2 === 0,
+    });
+  }
+  return specks;
+}
+
+function spawnCloudProps(centerX: number, centerY: number, wordW: number, wordH: number): CloudProp[] {
+  const shapes: CloudProp["shape"][] = ["card", "star", "swirl", "blot", "card", "star"];
+  const sizeBase = Math.max(4.5, Math.min(9.0, wordH * 0.14));
+  const props: CloudProp[] = [];
+  for (let i = 0; i < shapes.length; i += 1) {
+    const ang = (i / shapes.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.45 - 0.3;
+    const speedX = 42 + Math.random() * 44;
+    const speedY = 34 + Math.random() * 34;
+    const dir = i % 2 === 0 ? 1 : -1;
+    props.push({
+      x: centerX + Math.cos(ang) * Math.min(18, wordW * 0.18),
+      y: centerY + Math.sin(ang) * Math.min(10, wordH * 0.16),
+      vx: Math.cos(ang) * speedX,
+      vy: Math.sin(ang) * speedY - 26,
+      rot: Math.random() * Math.PI * 2,
+      rotSpeed: dir * (2.2 + Math.random() * 2.3),
+      size: sizeBase * (0.85 + Math.random() * 0.35),
+      shape: shapes[i],
+      tintIdx: (i % 3) as 0 | 1 | 2,
+      age: -Math.random() * 0.25,
+      life: 1.15,
+    });
+  }
+  return props;
+}
+
 function spawnInkRunners(centerX: number, centerY: number, wordW: number, fontSize: number): InkRunner[] {
-  const count = wordW > 140 ? 3 : 2;
-  const topY = centerY + fontSize * 0.26;
-  const spread = Math.max(20, wordW * 0.62);
+  const count = wordW > 120 ? 3 : 2;
+  const topY = centerY + fontSize * 0.22;
+  const spread = Math.max(20, wordW * 0.58);
   const runners: InkRunner[] = [];
   for (let i = 0; i < count; i++) {
     const frac = i / (count - 1);
     runners.push({
       x: centerX + (frac - 0.5) * spread + (Math.random() - 0.5) * 6,
       topY,
-      maxLen: Math.max(12, Math.min(28, fontSize * (0.20 + Math.random() * 0.14))),
-      width: Math.max(1.8, Math.min(3.2, fontSize * 0.032)),
-      age: -i * 0.10,
-      dur: 0.72 + Math.random() * 0.30,
+      maxLen: Math.max(14, Math.min(26, fontSize * (0.20 + Math.random() * 0.14))),
+      width: Math.max(4.0, Math.min(6.2, fontSize * 0.056)),
+      age: -i * 0.125,
+      dur: 0.875 + Math.random() * 0.25,
     });
   }
   return runners;
@@ -402,27 +738,27 @@ function easeOutCubic(t: number): number {
 }
 
 function spawnCrumbs(seamX: number, seamY: number): CrumbParticle[] {
-  const count = 4;
+  const count = 3;
   const crumbs: CrumbParticle[] = [];
   for (let i = 0; i < count; i++) {
     const dir = i % 2 === 0 ? -1 : 1;
-    const size = 4 + Math.random() * 4.5;
-    // Irregular 4-5 vertex cardstock nibble
-    const nVerts = i % 2 === 0 ? 4 : 5;
+    const size = 5.5 + Math.random() * 5.0;
+    // Irregular jagged torn cardstock scrap (5-6 vertices)
+    const nVerts = i % 2 === 0 ? 5 : 6;
     const verts: [number, number][] = [];
     for (let v = 0; v < nVerts; v++) {
-      const a = (v / nVerts) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const r = size * (0.6 + Math.random() * 0.55);
-      verts.push([Math.cos(a) * r, Math.sin(a) * r]);
+      const a = (v / nVerts) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+      const r = size * (0.52 + Math.random() * 0.65);
+      verts.push([Math.cos(a) * r, Math.sin(a) * r * 0.72]);
     }
     crumbs.push({
-      originX: seamX + (Math.random() - 0.5) * 8,
-      originY: seamY + (Math.random() - 0.5) * 18,
-      vx: dir * (18 + Math.random() * 28),
-      vy: -38 - Math.random() * 32,
-      rotSpeed: dir * (3.2 + Math.random() * 3.8),
+      originX: seamX + (i - 1) * 14 + (Math.random() - 0.5) * 6,
+      originY: seamY + (Math.random() - 0.5) * 12,
+      vx: dir * (22 + Math.random() * 26),
+      vy: -36 - Math.random() * 28,
+      rotSpeed: dir * (2.6 + Math.random() * 3.4),
       age: 0,
-      life: 1.05 + Math.random() * 0.45,
+      life: 1.15 + Math.random() * 0.35,
       size,
       texOffsetX: Math.random() * 128,
       texOffsetY: Math.random() * 128,
@@ -541,27 +877,10 @@ export function matchLineWordEffect(
     iceFlecks: [],
     sparkTicks: [],
     inkRunners: [],
+    warmGlints: [],
+    dustSpecks: [],
+    cloudProps: [],
   };
-}
-
-function stepSpring(
-  val: number,
-  vel: number,
-  target: number,
-  omega: number,
-  zeta: number,
-  dt: number
-): [number, number] {
-  const steps = dt > 0.02 ? 2 : 1;
-  const h = dt / steps;
-  let x = val;
-  let v = vel;
-  for (let i = 0; i < steps; i++) {
-    const acc = -omega * omega * (x - target) - 2 * zeta * omega * v;
-    v += acc * h;
-    x += v * h;
-  }
-  return [x, v];
 }
 
 export function advanceWordEffect(
@@ -589,17 +908,33 @@ export function advanceWordEffect(
       fx.verseLift = 0;
       fx.verseLiftVel = 0.72; // ~1.05x peak damped lift
     } else if (fx.kind === "heat") {
+      fx.tempBlend = 0.28;
+      fx.heatLiftPx = 0;
       fx.smokeWisps = spawnSmokeWisps(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "freeze") {
       fx.iceFlecks = spawnIceFlecks(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "electric") {
       fx.sparkTicks = spawnSparkTicks(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "warm-glow") {
+      fx.warmGlints = spawnWarmGlints(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "crystal-facet") {
+      fx.warmGlints = spawnCrystalGlints(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "chalk-dust") {
+      fx.dustSpecks = spawnChalkDust(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "quake-rumble") {
+      fx.dustSpecks = spawnQuakeDust(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "bloom-grow") {
+      fx.dustSpecks = spawnBloomFlecks(seamX, seamY, wordWidth, fontSize);
+    } else if (fx.kind === "tangle-scribble") {
+      fx.cloudProps = spawnCloudProps(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "wet-drip") {
       fx.inkRunners = spawnInkRunners(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "heavy") {
-      fx.heavyDropPx = 0;
-      fx.heavyDropVel = 52;
-      fx.heavyTiltRad = 0;
+      fx.heavyDropPx = 4.6;
+      fx.heavyDropVel = 0;
+      fx.heavyTiltRad = 0.015;
+      fx.tempBlend = 0.55;
+      fx.dustSpecks = spawnDustSpecks(seamX, seamY, wordWidth, fontSize);
     } else if (fx.kind === "spin-dizzy") {
       fx.spinAngleRad = 0;
       fx.spinSpeed = 1.0;
@@ -611,7 +946,8 @@ export function advanceWordEffect(
 
   switch (fx.kind) {
     case "spacing-expand": {
-      const e = easeOutCubic(t / 0.42);
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.375));
       fx.scaleX = 1.0 + 0.22 * e;
       fx.scaleY = 1.0 - 0.05 * e;
       fx.spacingOffsetPx = 0;
@@ -619,7 +955,8 @@ export function advanceWordEffect(
       break;
     }
     case "spacing-tighten": {
-      const e = easeOutCubic(t / 0.36);
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.375));
       fx.scaleX = 1.0 - 0.16 * e;
       fx.scaleY = 1.0 + 0.06 * e;
       fx.spacingOffsetPx = 0;
@@ -627,24 +964,27 @@ export function advanceWordEffect(
       break;
     }
     case "fade-ghost": {
-      const e = easeOutCubic(t / 0.60);
-      fx.wordAlpha = 1.0 - e * 0.72; // settles at 0.28
-      fx.blurPx = e * 2.2;
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(tQ / 0.85);
+      fx.tempBlend = e;
+      fx.wordAlpha = 1.0 - e * 0.72; // fallback settles at 0.28
+      fx.blurPx = 0;
       break;
     }
     case "echo": {
-      const e = easeOutCubic(t / 0.45);
-      fx.echoOffsetPx = e * 11;
-      fx.echoAlpha = 0.22 * e;
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.5));
+      fx.echoOffsetPx = e * 10.5;
+      fx.echoAlpha = e;
       break;
     }
     case "snap-split": {
-      const [sx, sv] = stepSpring(fx.splitOffsetPx, fx.splitVel, 0.8, 16.0, 0.48, dt);
-      const [sa, sav] = stepSpring(fx.splitAngleRad, fx.splitAngleVel, 0.015, 16.0, 0.48, dt);
-      fx.splitOffsetPx = sx;
-      fx.splitVel = sv;
-      fx.splitAngleRad = sa;
-      fx.splitAngleVel = sav;
+      // Strictly stepped "on 3s" damped cardstock rip recoil (0 -> 5.8px -> 2.8px)
+      const tQ = stepOnThrees(t);
+      const snap = easeOutCubic(Math.min(1, tQ / 0.25));
+      const settle = tQ <= 0.25 ? 0 : easeOutCubic(Math.min(1, (tQ - 0.25) / 0.35));
+      fx.splitOffsetPx = 5.8 * snap + (2.8 - 5.8) * settle;
+      fx.splitAngleRad = 0.068 * snap + (0.028 - 0.068) * settle;
       if (fx.crumbs.length > 0) {
         const alive: CrumbParticle[] = [];
         for (const c of fx.crumbs) {
@@ -656,43 +996,65 @@ export function advanceWordEffect(
       break;
     }
     case "soft-whisper": {
-      const e = easeOutCubic(t / 0.35);
-      fx.wordAlpha = 1.0 - e * 0.44; // settles at 0.56
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.375));
+      fx.wordAlpha = 1.0 - e * 0.36; // settles at 0.64
+      fx.scaleX = 1.0 - e * 0.08;
+      fx.scaleY = 1.0 - e * 0.08;
+      fx.tempBlend = e;
       break;
     }
     case "loud-lift": {
-      const [lv, lvv] = stepSpring(fx.verseLift, fx.verseLiftVel, 0, 17.0, 0.46, dt);
-      fx.verseLift = Math.max(-0.01, Math.min(0.06, lv));
-      fx.verseLiftVel = Math.abs(lv) < 0.0005 && Math.abs(lvv) < 0.005 ? 0 : lvv;
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      const lifts = [0.052, 0.032, 0.014, 0.004, 0];
+      const bleeds = [1.0, 0.72, 0.42, 0.24, 0.16];
+      const idx = Math.min(4, Math.max(0, stepIdx));
+      fx.verseLift = lifts[idx];
+      fx.verseLiftVel = 0;
+      fx.tempBlend = bleeds[idx];
       break;
     }
     case "heartbeat": {
-      // Calm lub-dub scale bump over 0.55s: 1.0 -> 1.05 -> 1.01 -> 1.04 -> 1.0
-      const u = t / 0.55;
-      if (u >= 1) {
-        fx.heartScale = 1.0;
-      } else if (u < 0.22) {
-        fx.heartScale = 1.0 + 0.05 * Math.sin((u / 0.22) * (Math.PI * 0.5));
-      } else if (u < 0.46) {
-        fx.heartScale = 1.05 - 0.04 * Math.sin(((u - 0.22) / 0.24) * (Math.PI * 0.5));
-      } else if (u < 0.68) {
-        fx.heartScale = 1.01 + 0.03 * Math.sin(((u - 0.46) / 0.22) * (Math.PI * 0.5));
+      // Double rubber-stamp lub-dub stepped strictly "on 3s"
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      if (stepIdx === 0) {
+        fx.heartScale = 1.06;
+        fx.tempBlend = 1.0;
+      } else if (stepIdx === 1) {
+        fx.heartScale = 1.015;
+        fx.tempBlend = 0.25;
+      } else if (stepIdx === 2) {
+        fx.heartScale = 1.045;
+        fx.tempBlend = 0.85;
+      } else if (stepIdx === 3) {
+        fx.heartScale = 1.01;
+        fx.tempBlend = 0.20;
       } else {
-        fx.heartScale = 1.04 - 0.04 * easeOutCubic((u - 0.68) / 0.32);
+        fx.heartScale = 1.0;
+        fx.tempBlend = 0.0;
       }
       break;
     }
     case "soft-blur": {
-      fx.blurPx = easeOutCubic(t / 0.3) * 3.2;
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.5));
+      fx.tempBlend = e;
+      fx.blurPx = e * 2.8;
       break;
     }
     case "warm-glow": {
-      fx.glowAlpha = easeOutCubic(t / 0.3) * 0.38;
+      const tQ = stepOnThrees(t);
+      fx.glowAlpha = easeOutCubic(Math.min(1, tQ / 0.5));
+      for (const g of fx.warmGlints) {
+        g.age += dt;
+      }
       break;
     }
     case "heat": {
-      fx.tempBlend = Math.max(0, Math.min(1, t / 2.25));
-      fx.heatLiftPx = -2.5 * easeOutCubic(t / 1.2);
+      fx.tempBlend = Math.max(0, Math.min(1, 0.28 + 0.72 * (t / 1.65)));
+      fx.heatLiftPx = 0;
       if (fx.smokeWisps.length > 0) {
         const alive: SmokeWisp[] = [];
         for (const w of fx.smokeWisps) {
@@ -704,11 +1066,14 @@ export function advanceWordEffect(
       break;
     }
     case "freeze": {
-      fx.tempBlend = easeOutCubic(t / 0.28);
-      if (t < 0.20) {
-        const decay = 1 - t / 0.20;
-        fx.freezeJitterX = Math.sin(t * 92) * 2.2 * decay;
-        fx.freezeJitterY = Math.cos(t * 110) * 1.1 * decay;
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(tQ / 0.45);
+      if (tQ < 0.25) {
+        const stepIdx = Math.floor(tQ * 8);
+        const sign = stepIdx % 2 === 0 ? 1 : -1;
+        const decay = 1 - tQ / 0.25;
+        fx.freezeJitterX = sign * 2.2 * decay;
+        fx.freezeJitterY = -sign * 0.9 * decay;
         fx.freezeLocked = false;
       } else {
         fx.freezeJitterX = 0;
@@ -723,20 +1088,52 @@ export function advanceWordEffect(
       break;
     }
     case "heavy": {
-      const [y, vy] = stepSpring(fx.heavyDropPx, fx.heavyDropVel, 6.2, 13.5, 0.58, dt);
-      fx.heavyDropPx = y;
-      fx.heavyDropVel = vy;
-      fx.heavyTiltRad = easeOutCubic(t / 0.40) * 0.024; // ~1.4 deg settle
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      if (stepIdx <= 0) {
+        fx.heavyDropPx = 4.6;
+        fx.heavyTiltRad = 0.015;
+        fx.tempBlend = 0.55;
+      } else if (stepIdx === 1) {
+        fx.heavyDropPx = 7.4;
+        fx.heavyTiltRad = 0.030;
+        fx.tempBlend = 1.0;
+      } else if (stepIdx === 2) {
+        fx.heavyDropPx = 6.2;
+        fx.heavyTiltRad = 0.024;
+        fx.tempBlend = 0.55;
+      } else {
+        fx.heavyDropPx = 6.2;
+        fx.heavyTiltRad = 0.024;
+        fx.tempBlend = 0.18;
+      }
+      fx.heavyDropVel = 0;
+      if (fx.dustSpecks.length > 0) {
+        const alive: DustSpeck[] = [];
+        for (const d of fx.dustSpecks) {
+          d.age += dt;
+          if (d.age < d.life) alive.push(d);
+        }
+        fx.dustSpecks = alive;
+      }
       break;
     }
     case "electric": {
-      if (t < 0.125) {
-        const decay = 1 - t / 0.125;
-        fx.electricJitterX = Math.sin(t * 165) * 2.4 * decay;
-        fx.electricJitterY = Math.cos(t * 210) * 1.2 * decay;
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      if (stepIdx < 3) {
+        const jumps: [number, number][] = [
+          [2.2, -0.8],
+          [-1.8, 0.9],
+          [0.9, -0.4],
+        ];
+        fx.electricJitterX = jumps[stepIdx][0];
+        fx.electricJitterY = jumps[stepIdx][1];
+        fx.tempBlend = (3 - stepIdx) / 3;
       } else {
         fx.electricJitterX = 0;
         fx.electricJitterY = 0;
+        fx.tempBlend = 0;
       }
       if (fx.sparkTicks.length > 0) {
         const alive: SparkTick[] = [];
@@ -749,35 +1146,175 @@ export function advanceWordEffect(
       break;
     }
     case "wet-drip": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(tQ / 0.55);
       for (const r of fx.inkRunners) {
         r.age += dt;
       }
       break;
     }
     case "float-drift": {
-      const e = easeOutCubic(t / 0.48);
-      fx.floatLiftPx = -5.5 * e + Math.sin(t * 2.6) * 2.5 * e;
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.5));
+      fx.floatLiftPx = -6.0 * e + Math.sin(tQ * 2.6) * 2.4 * e;
       fx.floatSpacingPx = 2.6 * e;
       break;
     }
     case "spin-dizzy": {
-      const dur = 1.35;
-      if (t >= dur) {
+      const tQ = stepOnThrees(t);
+      const dur = 1.25;
+      if (tQ >= dur) {
         fx.spinAngleRad = Math.PI;
         fx.spinSpeed = 0;
       } else {
-        const u = t / dur;
+        const u = tQ / dur;
         const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
-        const totalRad = Math.PI; // single slow 180 deg vertical-pole turn landing inverted
-        fx.spinAngleRad = totalRad * eased;
-        fx.spinSpeed = Math.pow(Math.sin(Math.PI * u), 1.6);
+        fx.spinAngleRad = Math.PI * eased;
+        fx.spinSpeed = Math.pow(Math.sin(Math.PI * u), 1.4);
       }
       break;
     }
     case "sharp-cut": {
-      const e = easeOutCubic(t / 0.18);
-      fx.cutShiftPx = 2.8 * e;
-      fx.cutFlashAlpha = t < 0.25 ? 0.55 - (t / 0.25) * 0.37 : 0.18;
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(tQ / 0.25);
+      fx.cutShiftPx = 3.8 * e;
+      fx.cutFlashAlpha = tQ < 0.25 ? 0.85 * (1 - tQ / 0.25) : 0.0;
+      break;
+    }
+    case "metallic-foil":
+    case "wood-block": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
+      break;
+    }
+    case "crystal-facet": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
+      for (const g of fx.warmGlints) {
+        g.age += dt;
+      }
+      break;
+    }
+    case "chalk-dust": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
+      if (fx.dustSpecks.length > 0) {
+        const alive: DustSpeck[] = [];
+        for (const d of fx.dustSpecks) {
+          d.age += dt;
+          if (d.age < d.life) alive.push(d);
+        }
+        fx.dustSpecks = alive;
+      }
+      break;
+    }
+    case "neon-risograph": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
+      break;
+    }
+    case "fabric-stitch": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = Math.min(1, tQ / 0.75);
+      break;
+    }
+    case "elastic-bounce": {
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      const frames: [number, number, number][] = [
+        [1.12, 0.88, 2.4],   // 0: anticipation squash
+        [0.90, 1.14, -9.5],  // 1: launch stretch
+        [0.96, 1.05, -12.0], // 2: apex
+        [1.09, 0.91, 1.8],   // 3: landing squash
+        [0.97, 1.04, -3.8],  // 4: mini rebound
+        [1.02, 0.98, 0.5],   // 5: settle
+      ];
+      if (stepIdx < frames.length) {
+        const [sx, sy, lift] = frames[Math.max(0, stepIdx)];
+        fx.scaleX = sx;
+        fx.scaleY = sy;
+        fx.floatLiftPx = lift;
+      } else {
+        fx.scaleX = 1.0;
+        fx.scaleY = 1.0;
+        fx.floatLiftPx = 0;
+      }
+      break;
+    }
+    case "quake-rumble": {
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      const jitter: [number, number][] = [
+        [-3.8, 2.4],
+        [3.4, -2.6],
+        [-2.5, -1.8],
+        [1.8, 1.5],
+        [-0.9, -0.7],
+      ];
+      if (stepIdx < jitter.length) {
+        const [jx, jy] = jitter[Math.max(0, stepIdx)];
+        fx.electricJitterX = jx;
+        fx.electricJitterY = jy;
+        fx.tempBlend = (5 - stepIdx) / 5;
+      } else {
+        fx.electricJitterX = 0;
+        fx.electricJitterY = 0;
+        fx.tempBlend = 0;
+      }
+      if (fx.dustSpecks.length > 0) {
+        const alive: DustSpeck[] = [];
+        for (const d of fx.dustSpecks) {
+          d.age += dt;
+          if (d.age < d.life) alive.push(d);
+        }
+        fx.dustSpecks = alive;
+      }
+      break;
+    }
+    case "rewind-tape": {
+      const tQ = stepOnThrees(t);
+      const stepIdx = Math.floor(tQ * 8);
+      const scrub = [1.0, 0.85, 0.50, 0.22];
+      fx.tempBlend = stepIdx < scrub.length ? scrub[Math.max(0, stepIdx)] : 0;
+      break;
+    }
+    case "redact-stamp": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = Math.min(1, tQ / 0.375);
+      break;
+    }
+    case "bloom-grow": {
+      const tQ = stepOnThrees(t);
+      const e = easeOutCubic(Math.min(1, tQ / 0.5));
+      fx.scaleX = 1.0 + 0.08 * e;
+      fx.scaleY = 1.0 + 0.14 * e;
+      fx.tempBlend = e;
+      if (fx.dustSpecks.length > 0) {
+        const alive: DustSpeck[] = [];
+        for (const d of fx.dustSpecks) {
+          d.age += dt;
+          if (d.age < d.life) alive.push(d);
+        }
+        fx.dustSpecks = alive;
+      }
+      break;
+    }
+    case "tangle-scribble": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
+      if (fx.cloudProps.length > 0) {
+        const alive: CloudProp[] = [];
+        for (const p of fx.cloudProps) {
+          p.age += dt;
+          if (p.age < p.life) alive.push(p);
+        }
+        fx.cloudProps = alive;
+      }
+      break;
+    }
+    case "liquid-wave": {
+      const tQ = stepOnThrees(t);
+      fx.tempBlend = easeOutCubic(Math.min(1, tQ / 0.375));
       break;
     }
   }
@@ -789,7 +1326,9 @@ export function advanceWordEffect(
 export function drawWordEffectCrumbs(
   ctx: CanvasRenderingContext2D,
   fx: WordEffectState | null,
-  fgHex: string
+  fgHex: string,
+  ac1Hex?: string,
+  ac2Hex?: string
 ): void {
   if (!fx) return;
   const hasCrumbs = fx.crumbs.length > 0;
@@ -797,53 +1336,280 @@ export function drawWordEffectCrumbs(
   const hasFlecks = fx.iceFlecks.length > 0;
   const hasSparks = fx.sparkTicks.length > 0;
   const hasRunners = fx.inkRunners.length > 0;
-  if (!hasCrumbs && !hasSmoke && !hasFlecks && !hasSparks && !hasRunners) return;
+  const hasGlints = fx.warmGlints.length > 0;
+  const hasDust = fx.dustSpecks.length > 0;
+  const hasCloudProps = fx.cloudProps.length > 0;
+  if (
+    !hasCrumbs &&
+    !hasSmoke &&
+    !hasFlecks &&
+    !hasSparks &&
+    !hasRunners &&
+    !hasGlints &&
+    !hasDust &&
+    !hasCloudProps
+  )
+    return;
 
   const useDark = isDarkHex(fgHex);
 
-  // Crisp editorial pen-scratch spark ticks (electric effect)
+  // Cartoon fight-cloud cutout props popping & tumbling outward "on 3s" (tangle-scribble)
+  if (hasCloudProps) {
+    const cloudGrav = 115;
+    const creamHex = useDark ? "#e6dfd1" : "#f2ece0";
+    ctx.save();
+    for (const p of fx.cloudProps) {
+      if (p.age < 0) continue;
+      const ageQ = stepOnThrees(p.age);
+      const rem = Math.max(0, p.life - ageQ);
+      if (rem <= 0.01) continue;
+      const alpha = rem < 0.35 ? rem / 0.35 : 1;
+      const x = p.x + p.vx * ageQ;
+      const y = p.y + p.vy * ageQ + 0.5 * cloudGrav * ageQ * ageQ;
+      const rot = p.rot + p.rotSpeed * ageQ;
+      const rawTint = p.tintIdx === 0 ? ac1Hex ?? creamHex : p.tintIdx === 1 ? ac2Hex ?? creamHex : creamHex;
+      const fill = p.tintIdx === 2 ? creamHex : blendHex(rawTint, useDark ? "#d8d1c4" : "#3a3530", 0.32);
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.94;
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = useDark ? "rgba(40, 36, 32, 0.35)" : "rgba(245, 240, 232, 0.35)";
+      ctx.lineWidth = 0.8;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.25)";
+      ctx.shadowOffsetX = 1.5;
+      ctx.shadowOffsetY = 2;
+      ctx.shadowBlur = 0;
+
+      if (p.shape === "card") {
+        const w = p.size * 1.45;
+        const h = p.size * 0.95;
+        ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+      } else if (p.shape === "star") {
+        const rO = p.size * 1.05;
+        const rI = rO * 0.32;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i += 1) {
+          const ang = (i * Math.PI) / 4;
+          const r = i % 2 === 0 ? rO : rI;
+          const sx = Math.cos(ang) * r;
+          const sy = Math.sin(ang) * r;
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.shape === "swirl") {
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 1.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 0.55, 0, Math.PI * 1.45);
+        ctx.stroke();
+      } else {
+        // Mini ink blot
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 0.52, 0, Math.PI * 2);
+        ctx.arc(p.size * 0.36, -p.size * 0.22, p.size * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Baseline ink-dust specks & floating bloom pollen/petal flecks stepped "on 3s"
+  if (hasDust) {
+    ctx.save();
+    for (const d of fx.dustSpecks) {
+      if (d.age < 0) continue;
+      const dustGrav = d.grav ?? 60;
+      const ageQ = stepOnThrees(d.age);
+      const u = Math.max(0, Math.min(1, ageQ / d.life));
+      if (u >= 1) continue;
+      const alpha = (1 - u) * 0.85;
+      if (alpha <= 0.02) continue;
+      const x = d.x + d.vx * ageQ;
+      const y = d.y + d.vy * ageQ + 0.5 * dustGrav * ageQ * ageQ;
+      ctx.globalAlpha = alpha;
+      if (d.petal) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(ageQ * 2.2 + d.x * 0.15);
+        ctx.fillStyle = d.accent && ac1Hex ? ac1Hex : fgHex;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, d.size * 0.9, d.size * 0.52, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = fgHex;
+        ctx.fillRect(x - d.size * 0.5, y - d.size * 0.5, d.size, d.size);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Hand-scratched graphite/ink zigzag lightning ticks stepped "on 3s" (electric effect)
   if (hasSparks) {
     ctx.save();
     ctx.strokeStyle = fgHex;
-    ctx.lineWidth = 1.4;
     ctx.lineCap = "round";
+    ctx.lineJoin = "miter";
     for (const s of fx.sparkTicks) {
-      const u = Math.max(0, Math.min(1, s.age / s.life));
-      const alpha = (1 - u) * 0.9;
+      if (s.age < 0) continue;
+      const ageQ = stepOnThrees(s.age);
+      const u = Math.max(0, Math.min(1, ageQ / s.life));
+      if (u >= 1) continue;
+      const alpha = (1 - u * 0.65) * 0.9;
       if (alpha <= 0.02) continue;
-      const dist = u * 7;
-      const x1 = s.x + Math.cos(s.angle) * dist;
-      const y1 = s.y + Math.sin(s.angle) * dist;
-      const x2 = x1 + Math.cos(s.angle) * s.len * (1 - u * 0.45);
-      const y2 = y1 + Math.sin(s.angle) * s.len * (1 - u * 0.45);
+
+      const cos = Math.cos(s.angle);
+      const sin = Math.sin(s.angle);
+      const perpX = -sin;
+      const perpY = cos;
+      const shift = u * 3.5;
+      const len = s.len * (0.85 + 0.15 * (1 - u));
+      const x0 = s.x + cos * shift;
+      const y0 = s.y + sin * shift;
+      const x1 = x0 + cos * (len * 0.36) + perpX * s.kink * 0.68;
+      const y1 = y0 + sin * (len * 0.36) + perpY * s.kink * 0.68;
+      const x2 = x0 + cos * (len * 0.64) - perpX * s.kink * 0.56;
+      const y2 = y0 + sin * (len * 0.64) - perpY * s.kink * 0.56;
+      const x3 = x0 + cos * len + perpX * s.kink * 0.18;
+      const y3 = y0 + sin * len + perpY * s.kink * 0.18;
+
       ctx.globalAlpha = alpha;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
       ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.stroke();
+
+      // Secondary offset graphite double-scratch
+      ctx.globalAlpha = alpha * 0.5;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(x0 + perpX * 1.1, y0 + perpY * 1.1);
+      ctx.lineTo(x1 + perpX * 0.9, y1 + perpY * 0.9);
+      ctx.lineTo(x2 + perpX * 0.9, y2 + perpY * 0.9);
+      ctx.lineTo(x3 + perpX * 1.1, y3 + perpY * 1.1);
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  // Vertical fountain-pen ink-bleed runners (wet-drip effect)
+  // Tiny 4-point paper-cutout glint stars popping "on 3s" (warm-glow effect)
+  if (hasGlints) {
+    ctx.save();
+    for (const g of fx.warmGlints) {
+      if (g.age < 0) continue;
+      const ageQ = stepOnThrees(g.age);
+      const stepIdx = Math.floor(ageQ * 8);
+      let scale = 0.95;
+      if (stepIdx === 0) scale = 0.45;
+      else if (stepIdx === 1) scale = 1.12;
+      else scale = 0.95 * (stepIdx % 2 === 0 ? 1.08 : 0.92);
+
+      const rOuter = g.size * scale;
+      const rInner = rOuter * 0.28;
+
+      ctx.save();
+      ctx.translate(g.x, g.y);
+      ctx.rotate(g.rot + (stepIdx % 2 === 0 ? 0.04 : -0.04));
+      ctx.globalAlpha = stepIdx === 0 ? 0.72 : 0.92;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.22)";
+      ctx.shadowBlur = 2.5;
+      ctx.shadowOffsetX = 0.8;
+      ctx.shadowOffsetY = 1.2;
+
+      ctx.beginPath();
+      for (let i = 0; i < 8; i += 1) {
+        const ang = (i * Math.PI) / 4;
+        const r = i % 2 === 0 ? rOuter : rInner;
+        const px = Math.cos(ang) * r;
+        const py = Math.sin(ang) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+
+      if (g.style === "crystal") {
+        if (useDark) {
+          ctx.fillStyle = "#eef5fa";
+          ctx.fill();
+          ctx.shadowColor = "transparent";
+          ctx.strokeStyle = "#3d5970";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = "#f4f9fd";
+          ctx.fill();
+          ctx.shadowColor = "transparent";
+          ctx.strokeStyle = "#8faec4";
+          ctx.lineWidth = 0.85;
+          ctx.stroke();
+        }
+      } else if (useDark) {
+        ctx.fillStyle = ac1Hex ?? "#c98924";
+        ctx.fill();
+        ctx.shadowColor = "transparent";
+        ctx.fillStyle = "rgba(230, 182, 76, 0.55)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 246, 224, 0.72)";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#f5e6bf";
+        ctx.fill();
+        ctx.shadowColor = "transparent";
+        ctx.strokeStyle = "#b89c5e";
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Viscous rounded ink beads creeping downward "on 3s" (wet-drip effect)
   if (hasRunners) {
     ctx.save();
     ctx.fillStyle = fgHex;
-    ctx.strokeStyle = fgHex;
-    ctx.lineCap = "round";
     for (const r of fx.inkRunners) {
       if (r.age < 0) continue;
-      const u = Math.max(0, Math.min(1, r.age / r.dur));
+      const ageQ = stepOnThrees(r.age);
+      const u = Math.max(0, Math.min(1, ageQ / r.dur));
       const len = r.maxLen * easeOutCubic(u);
-      if (len < 1.5) continue;
-      ctx.globalAlpha = 0.62 * Math.min(1, u * 2.2);
-      ctx.lineWidth = r.width;
+      const meniscusR = r.width * (0.45 + 0.32 * easeOutCubic(Math.min(1, u * 2.5)));
+      ctx.globalAlpha = 0.82 * Math.min(1, 0.4 + u * 1.8);
+
+      // Swollen baseline meniscus bead
       ctx.beginPath();
-      ctx.moveTo(r.x, r.topY);
-      ctx.lineTo(r.x, r.topY + len);
-      ctx.stroke();
+      ctx.ellipse(r.x, r.topY, meniscusR * 1.25, meniscusR * 0.72, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (len < 2) continue;
+      const wobble = Math.sin(ageQ * 5.2 + r.x * 0.13) * 1.4 * u;
+      const tipX = r.x + wobble;
+      const tipY = r.topY + len;
+      const neckW = r.width * 0.30;
+      const tipR = r.width * (0.62 + 0.28 * Math.min(1, u * 1.4));
+
+      // Tapered viscous runner body with pinched neck
       ctx.beginPath();
-      ctx.arc(r.x, r.topY + len, r.width * 0.72, 0, Math.PI * 2);
+      ctx.moveTo(r.x - meniscusR * 0.85, r.topY);
+      ctx.quadraticCurveTo(r.x - neckW + wobble * 0.35, r.topY + len * 0.55, tipX - tipR * 0.65, tipY - tipR * 0.25);
+      ctx.lineTo(tipX + tipR * 0.65, tipY - tipR * 0.25);
+      ctx.quadraticCurveTo(r.x + neckW + wobble * 0.35, r.topY + len * 0.55, r.x + meniscusR * 0.85, r.topY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Bulbous rounded ink droplet tip
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, tipR, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -880,32 +1646,32 @@ export function drawWordEffectCrumbs(
     ctx.restore();
   }
 
-  // Tiny crisp ice flecks (freeze effect)
+  // Angular crystalline frost-vellum paper shards stepped "on 3s" (freeze effect)
   if (hasFlecks) {
     ctx.save();
     for (const f of fx.iceFlecks) {
-      const fadeIn = Math.min(1, f.age / 0.16);
-      const shimmer = 0.68 + 0.32 * Math.sin(f.age * 3.8 + f.phase);
-      const alpha = fadeIn * shimmer * 0.78;
-      if (alpha <= 0.02) continue;
+      if (f.age < 0) continue;
+      const ageQ = stepOnThrees(f.age);
+      const grow = easeOutCubic(Math.min(1, ageQ / 0.35));
+      if (grow <= 0.05) continue;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = 0.88 * grow;
       ctx.translate(f.x, f.y);
-      ctx.fillStyle = useDark ? "#3b6988" : "#d8eefb";
-      const s = f.size;
-      const t = s * 0.24;
+      ctx.rotate(f.phase * 0.7);
+      const s = f.size * (0.45 + 0.55 * grow);
+      ctx.fillStyle = useDark ? "#4a6b80" : "#d8eaf4";
+      ctx.strokeStyle = useDark ? "#2c414f" : "#9db8c9";
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(0, -s);
-      ctx.lineTo(t, -t);
-      ctx.lineTo(s, 0);
-      ctx.lineTo(t, t);
-      ctx.lineTo(0, s);
-      ctx.lineTo(-t, t);
-      ctx.lineTo(-s, 0);
-      ctx.lineTo(-t, -t);
+      ctx.moveTo(0, -s * 1.15);
+      ctx.lineTo(s * 0.52, -s * 0.18);
+      ctx.lineTo(s * 0.28, s * 0.92);
+      ctx.lineTo(-s * 0.38, s * 0.36);
+      ctx.lineTo(-s * 0.58, -s * 0.42);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
     ctx.restore();

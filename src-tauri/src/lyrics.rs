@@ -1,6 +1,86 @@
 use crate::models::WordSource;
 
-pub const MAX_LINE_DURATION_MS: i64 = 6_000;
+pub const MAX_LINE_DURATION_MS: i64 = 10_000;
+pub const LINE_LEAD_IN_MS: i64 = 140;
+
+pub const SANE_MIN_MULTIWORD_LEN: usize = 4;
+pub const SANE_MAX_MID_WORD_SHARE_5PLUS: f32 = 0.45;
+pub const SANE_MAX_MID_WORD_SHARE_4WORD: f32 = 0.55;
+pub const SANE_CRUSHED_WORD_MS: i64 = 55;
+pub const SANE_MAX_CRUSHED_RATIO: f32 = 0.30;
+pub const SANE_TAIL_STACK_FRAC: f32 = 0.15;
+pub const SANE_TAIL_STACK_MAX_WORDS: usize = 3;
+pub const SANE_BOUNDS_TOLERANCE_MS: i64 = 150;
+
+/// Rejects collapsed/stuck GPU or cached word alignments (mid-line word hogging,
+/// crushed/zero-width pileups, trailing tail stacking, or non-monotonic timestamps)
+/// while preserving healthy fast lines and ballads with a held final note.
+pub fn are_word_timings_sane(words: &[WordTiming], line_start: i64, line_end: i64) -> bool {
+    if words.is_empty() || line_end <= line_start {
+        return false;
+    }
+
+    let mut prev_start = i64::MIN;
+    let mut prev_end = i64::MIN;
+    for w in words {
+        if w.start_ms < 0
+            || w.end_ms < w.start_ms
+            || w.start_ms < prev_start
+            || w.start_ms < prev_end
+            || w.start_ms < line_start - SANE_BOUNDS_TOLERANCE_MS
+            || w.end_ms > line_end + SANE_BOUNDS_TOLERANCE_MS
+        {
+            return false;
+        }
+        prev_start = w.start_ms;
+        prev_end = w.end_ms;
+    }
+
+    if words.len() < SANE_MIN_MULTIWORD_LEN {
+        return true;
+    }
+
+    let line_dur = (line_end - line_start).max(1) as f32;
+    let max_mid_share = if words.len() >= 5 {
+        SANE_MAX_MID_WORD_SHARE_5PLUS
+    } else {
+        SANE_MAX_MID_WORD_SHARE_4WORD
+    };
+
+    // Single-word hog check (exempt final word so singers can hold the last note)
+    for w in &words[..words.len() - 1] {
+        let dur = (w.end_ms - w.start_ms) as f32;
+        if dur / line_dur > max_mid_share {
+            return false;
+        }
+    }
+
+    // Crushed-word ratio check
+    let crushed_count = words
+        .iter()
+        .filter(|w| (w.end_ms - w.start_ms) < SANE_CRUSHED_WORD_MS)
+        .count();
+    if (crushed_count as f32 / words.len() as f32) >= SANE_MAX_CRUSHED_RATIO {
+        return false;
+    }
+
+    // Consecutive trailing crushed words check (2+ at end)
+    let len = words.len();
+    if (words[len - 1].end_ms - words[len - 1].start_ms) < SANE_CRUSHED_WORD_MS
+        && (words[len - 2].end_ms - words[len - 2].start_ms) < SANE_CRUSHED_WORD_MS
+    {
+        return false;
+    }
+
+    // Tail pileup check (>= 3 words starting in final 15% of line)
+    let tail_cutoff = line_start + (line_dur * (1.0 - SANE_TAIL_STACK_FRAC)).round() as i64;
+    let tail_stacked = words.iter().filter(|w| w.start_ms >= tail_cutoff).count();
+    if tail_stacked >= SANE_TAIL_STACK_MAX_WORDS {
+        return false;
+    }
+
+    true
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordTiming {
@@ -303,18 +383,35 @@ pub fn parse_lrc(input: &str) -> ParsedLyrics {
                     .max(raw.start_ms)
             };
 
-            lines.push(LyricLine {
-                start_ms: raw.start_ms,
-                end_ms: line_end_ms,
-                text: full_text,
-                words,
-                word_source: WordSource::Exact,
-            });
+            if are_word_timings_sane(&words, raw.start_ms, line_end_ms) {
+                lines.push(LyricLine {
+                    start_ms: raw.start_ms,
+                    end_ms: line_end_ms,
+                    text: full_text,
+                    words,
+                    word_source: WordSource::Exact,
+                });
+            } else {
+                let est_end = next_start
+                    .map(|n| (n - LINE_LEAD_IN_MS).max(raw.start_ms).min(raw.start_ms + MAX_LINE_DURATION_MS))
+                    .unwrap_or(raw.start_ms + MAX_LINE_DURATION_MS);
+                let est_words = build_estimated_words(&full_text, raw.start_ms, est_end);
+                lines.push(LyricLine {
+                    start_ms: raw.start_ms,
+                    end_ms: est_end,
+                    text: full_text,
+                    words: est_words,
+                    word_source: WordSource::Estimated,
+                });
+            }
         } else {
-            let words = build_estimated_words(&raw.body, raw.start_ms, capped_end);
+            let est_end = next_start
+                .map(|n| (n - LINE_LEAD_IN_MS).max(raw.start_ms).min(raw.start_ms + MAX_LINE_DURATION_MS))
+                .unwrap_or(raw.start_ms + MAX_LINE_DURATION_MS);
+            let words = build_estimated_words(&raw.body, raw.start_ms, est_end);
             lines.push(LyricLine {
                 start_ms: raw.start_ms,
-                end_ms: capped_end,
+                end_ms: est_end,
                 text: raw.body.clone(),
                 words,
                 word_source: WordSource::Estimated,
@@ -334,15 +431,39 @@ impl ParsedLyrics {
         // Find the last line whose start_ms <= time_ms.
         let active_idx = self.lines.iter().rposition(|l| l.start_ms <= time_ms);
 
-        let next_line_from = |start_idx: usize| -> String {
+        let next_line_idx_from = |start_idx: usize| -> Option<usize> {
             self.lines[start_idx..]
                 .iter()
-                .find(|l| !l.text.is_empty())
-                .map(|l| l.text.clone())
+                .position(|l| !l.text.is_empty())
+                .map(|rel| start_idx + rel)
+        };
+        let next_line_from = |start_idx: usize| -> String {
+            next_line_idx_from(start_idx)
+                .map(|i| self.lines[i].text.clone())
                 .unwrap_or_default()
         };
 
+        let lead_in_lookup = |start_idx: usize| -> Option<LyricLookup> {
+            let up_idx = next_line_idx_from(start_idx)?;
+            let upcoming = &self.lines[up_idx];
+            if upcoming.start_ms > time_ms && (upcoming.start_ms - time_ms) <= LINE_LEAD_IN_MS {
+                Some(LyricLookup {
+                    current_word: String::new(),
+                    current_line: upcoming.text.clone(),
+                    next_line: next_line_from(up_idx + 1),
+                    word_progress: 0.0,
+                    line_progress: 0.0,
+                    word_source: upcoming.word_source,
+                })
+            } else {
+                None
+            }
+        };
+
         let Some(idx) = active_idx else {
+            if let Some(lead) = lead_in_lookup(0) {
+                return lead;
+            }
             return LyricLookup {
                 next_line: next_line_from(0),
                 ..Default::default()
@@ -353,6 +474,9 @@ impl ParsedLyrics {
         let next_line = next_line_from(idx + 1);
 
         if line.text.is_empty() || time_ms >= line.end_ms {
+            if let Some(lead) = lead_in_lookup(idx + 1) {
+                return lead;
+            }
             return LyricLookup {
                 next_line,
                 ..Default::default()
@@ -511,23 +635,23 @@ mod tests {
     }
 
     #[test]
-    fn estimated_pacing_splits_by_char_count_and_caps_at_six_seconds() {
+    fn estimated_pacing_splits_by_char_count_and_caps_at_ten_seconds() {
         let lrc = "\
 [00:00.00] aa bbbbbbbb
-[00:10.00] next line
+[00:15.00] next line
 ";
         let parsed = parse_lrc(lrc);
         let first = &parsed.lines[0];
         assert_eq!(first.word_source, WordSource::Estimated);
-        assert_eq!(first.end_ms, 6000); // capped at 6s
+        assert_eq!(first.end_ms, 10_000); // capped at 10s
         assert_eq!(first.words.len(), 2);
-        // "aa" = 2 chars, "bbbbbbbb" = 8 chars => 20% / 80% of 6000ms
+        // "aa" = 2 chars, "bbbbbbbb" = 8 chars => 20% / 80% of 10000ms
         assert_eq!(first.words[0].start_ms, 0);
-        assert_eq!(first.words[0].end_ms, 1200);
-        assert_eq!(first.words[1].start_ms, 1200);
-        assert_eq!(first.words[1].end_ms, 6000);
+        assert_eq!(first.words[0].end_ms, 2_000);
+        assert_eq!(first.words[1].start_ms, 2_000);
+        assert_eq!(first.words[1].end_ms, 10_000);
 
-        let est = parsed.lookup(1500);
+        let est = parsed.lookup(2_500);
         assert_eq!(est.current_word, "bbbbbbbb");
         assert_eq!(est.word_source, WordSource::Estimated);
         assert!((est.line_progress - 0.25).abs() < 1e-4);
@@ -545,11 +669,29 @@ mod tests {
 [00:05.00] Second line here
 ";
         let parsed = parse_lrc(lrc);
-        assert_eq!(parsed.lines[0].end_ms, 2000);
+        assert_eq!(parsed.lines[0].end_ms, 2000 - LINE_LEAD_IN_MS);
         let during_gap = parsed.lookup(3000);
         assert_eq!(during_gap.word_source, WordSource::None);
         assert_eq!(during_gap.current_word, "");
         assert_eq!(during_gap.next_line, "Second line here");
+    }
+
+    #[test]
+    fn lead_in_previews_upcoming_line_within_140ms_window() {
+        let lrc = "[00:02.00] Opening line\n[00:08.00] Second line\n";
+        let parsed = parse_lrc(lrc);
+
+        let far = parsed.lookup(1_700);
+        assert_eq!(far.word_source, WordSource::None);
+        assert_eq!(far.current_line, "");
+        assert_eq!(far.next_line, "Opening line");
+
+        let lead = parsed.lookup(1_900);
+        assert_eq!(lead.word_source, WordSource::Estimated);
+        assert_eq!(lead.current_line, "Opening line");
+        assert_eq!(lead.current_word, "");
+        assert_eq!(lead.line_progress, 0.0);
+        assert_eq!(lead.next_line, "Second line");
     }
 
     #[test]
@@ -604,11 +746,49 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_rap_alignment_falls_back_to_estimated() {
+        // Word 3 hogs 1500ms while remaining 5 words are squished into 100ms
+        let lrc = "\
+[00:00.00] <00:00.00> one <00:00.20> two <00:00.40> freeze <00:01.90> four <00:01.92> five <00:01.94> six <00:01.96> seven <00:01.98> eight <00:02.00>
+[00:03.00] next line
+";
+        let parsed = parse_lrc(lrc);
+        let first = &parsed.lines[0];
+        assert_eq!(first.word_source, WordSource::Estimated);
+        assert_eq!(first.text, "one two freeze four five six seven eight");
+        assert!(!first.text.contains('<'));
+    }
+
+    #[test]
+    fn healthy_fast_rap_alignment_stays_exact() {
+        let lrc = "\
+[00:00.00] <00:00.00> move <00:00.20> quick <00:00.42> keep <00:00.62> flow <00:00.84> right <00:01.08> now <00:01.30>
+[00:01.50] next bar
+";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines[0].word_source, WordSource::Exact);
+        assert_eq!(parsed.lines[0].words.len(), 6);
+    }
+
+    #[test]
+    fn ballad_with_held_final_word_stays_exact() {
+        // Words 1-4 are 250-350ms; final word is legitimately held for 2200ms
+        let lrc = "\
+[00:00.00] <00:00.00> stay <00:00.28> here <00:00.56> with <00:00.86> me <00:01.20> forever <00:03.40>
+[00:05.00] next line
+";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines[0].word_source, WordSource::Exact);
+        assert_eq!(parsed.lines[0].words.last().unwrap().text, "forever");
+    }
+
+    #[test]
     fn estimated_lines_keep_linear_line_progress() {
         let lrc = "[00:00.00] Simple line\n[00:02.00] Next\n";
         let parsed = parse_lrc(lrc);
         assert_eq!(parsed.lines[0].word_source, WordSource::Estimated);
-        let mid = parsed.lookup(1000);
+        // end_ms = 2000 - LINE_LEAD_IN_MS (1860), so midpoint is 930ms
+        let mid = parsed.lookup((2000 - LINE_LEAD_IN_MS) / 2);
         assert!((mid.line_progress - 0.50).abs() < 0.01);
     }
 }

@@ -1,7 +1,11 @@
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -145,6 +149,16 @@ impl InterpolatedClock {
     }
 
     pub fn apply_gsmtc_update(&mut self, effective_pos_ms: i64, is_playing: bool, now: Instant) {
+        self.apply_gsmtc_update_with_freshness(effective_pos_ms, is_playing, true, now);
+    }
+
+    pub fn apply_gsmtc_update_with_freshness(
+        &mut self,
+        effective_pos_ms: i64,
+        is_playing: bool,
+        timeline_fresh: bool,
+        now: Instant,
+    ) {
         let clamped_pos = effective_pos_ms.max(0);
         let local_ms = self.now_ms(now);
         let drift = clamped_pos - local_ms;
@@ -173,14 +187,14 @@ impl InterpolatedClock {
                 self.continuous_since_instant = now;
             }
             // Steady playing: hard-snap only on real seeks (> 1500ms); gently nudge smaller
-            // GSMTC quantization jitter without resetting continuity.
+            // GSMTC quantization jitter only when the timeline timestamp actually advanced.
             (true, true) => {
                 if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
                     self.anchor_pos_ms = clamped_pos;
                     self.anchor_instant = now;
                     self.continuous_since_track_ms = clamped_pos;
                     self.continuous_since_instant = now;
-                } else if drift.abs() > 80 {
+                } else if timeline_fresh && drift.abs() > 80 {
                     let nudge = (drift / 8).clamp(-50, 50);
                     self.anchor_pos_ms = (local_ms + nudge).max(0);
                     self.anchor_instant = now;
@@ -253,10 +267,33 @@ fn read_thumbnail_bytes(
     Some(buf)
 }
 
+#[derive(Debug, Clone)]
+pub enum GsmtcEvent {
+    TrackChanged {
+        generation: u64,
+        info: TrackInfo,
+    },
+    ThumbnailUpdated {
+        generation: u64,
+        artist: String,
+        title: String,
+        thumbnail_bytes: Vec<u8>,
+    },
+}
+
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let out = hasher.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    arr
+}
+
 pub fn spawn_gsmtc_watcher(
     clock: Arc<Mutex<InterpolatedClock>>,
     track: Arc<Mutex<TrackInfo>>,
-    track_changed_tx: mpsc::Sender<TrackInfo>,
+    event_tx: mpsc::Sender<GsmtcEvent>,
 ) {
     std::thread::Builder::new()
         .name("gsmtc-watcher".to_string())
@@ -265,6 +302,26 @@ pub fn spawn_gsmtc_watcher(
 
             let mut last_logged: Option<(String, String, i64, i64, bool)> = None;
             let mut current_track_key: Option<(String, String, u64)> = None;
+
+            let props_changed_flag = Arc::new(AtomicBool::new(false));
+            let timeline_changed_flag = Arc::new(AtomicBool::new(false));
+            let wake_signal = Arc::new((Mutex::new(()), Condvar::new()));
+            let mut registered_session: Option<(
+                GlobalSystemMediaTransportControlsSession,
+                Option<EventRegistrationToken>,
+                Option<EventRegistrationToken>,
+            )> = None;
+            let mut last_timeline_updated_ft: i64 = 0;
+
+            let mut track_gen: u64 = 0;
+            let mut prev_track_thumb_hash: Option<[u8; 32]> = None;
+            let mut prev_track_album = String::new();
+            let mut current_track_thumb_hash: Option<[u8; 32]> = None;
+            let mut current_track_album = String::new();
+            let mut thumb_resolved = false;
+            let mut track_started_at = Instant::now();
+            let mut retry_step: usize = 0;
+            const RETRY_DELAYS_MS: [u64; 3] = [300, 800, 1800];
 
             let manager = loop {
                 match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
@@ -293,6 +350,45 @@ pub fn spawn_gsmtc_watcher(
                             return Ok(());
                         }
                     };
+
+                    // Re-register GSMTC event handlers when the active session changes.
+                    let needs_reg = registered_session
+                        .as_ref()
+                        .map(|(prev, _, _)| prev != &session)
+                        .unwrap_or(true);
+                    if needs_reg {
+                        if let Some((prev, props_tok, tl_tok)) = registered_session.take() {
+                            if let Some(tok) = props_tok {
+                                let _ = prev.RemoveMediaPropertiesChanged(tok);
+                            }
+                            if let Some(tok) = tl_tok {
+                                let _ = prev.RemoveTimelinePropertiesChanged(tok);
+                            }
+                        }
+                        last_timeline_updated_ft = 0;
+
+                        let p_flag = Arc::clone(&props_changed_flag);
+                        let p_wake = Arc::clone(&wake_signal);
+                        let props_tok = session
+                            .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                                p_flag.store(true, Ordering::Release);
+                                p_wake.1.notify_one();
+                                Ok(())
+                            }))
+                            .ok();
+
+                        let t_flag = Arc::clone(&timeline_changed_flag);
+                        let t_wake = Arc::clone(&wake_signal);
+                        let tl_tok = session
+                            .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                                t_flag.store(true, Ordering::Release);
+                                t_wake.1.notify_one();
+                                Ok(())
+                            }))
+                            .ok();
+
+                        registered_session = Some((session.clone(), props_tok, tl_tok));
+                    }
 
                     let props = session.TryGetMediaPropertiesAsync()?.get()?;
                     let raw_title = props.Title()?.to_string();
@@ -346,12 +442,37 @@ pub fn spawn_gsmtc_watcher(
                         && (!info.title.is_empty() || !info.artist.is_empty());
 
                     let drift_ms = if track_changed {
-                        let mut thumb = read_thumbnail_bytes(&props);
-                        if thumb.is_none() {
-                            std::thread::sleep(Duration::from_millis(80));
-                            thumb = read_thumbnail_bytes(&props);
+                        track_gen = track_gen.saturating_add(1);
+                        prev_track_thumb_hash = current_track_thumb_hash.take();
+                        prev_track_album = std::mem::take(&mut current_track_album);
+                        current_track_album = info.album.trim().to_lowercase();
+                        track_started_at = now;
+                        retry_step = 0;
+                        props_changed_flag.store(false, Ordering::Release);
+                        timeline_changed_flag.store(false, Ordering::Release);
+                        last_timeline_updated_ft = last_updated_ft;
+
+                        let same_album = !current_track_album.is_empty()
+                            && current_track_album == prev_track_album;
+                        match read_thumbnail_bytes(&props) {
+                            Some(bytes) => {
+                                let hash = sha256_bytes(&bytes);
+                                if prev_track_thumb_hash == Some(hash) && !same_album {
+                                    eprintln!(
+                                        "[gsmtc] gen={track_gen} stale previous-track thumbnail detected; scheduling retries"
+                                    );
+                                    thumb_resolved = false;
+                                } else {
+                                    current_track_thumb_hash = Some(hash);
+                                    info.thumbnail_bytes = Some(bytes);
+                                    thumb_resolved = true;
+                                }
+                            }
+                            None => {
+                                thumb_resolved = false;
+                            }
                         }
-                        info.thumbnail_bytes = thumb;
+
                         current_track_key = Some(new_key);
                         if let Ok(mut t) = track.lock() {
                             *t = TrackInfo {
@@ -362,13 +483,58 @@ pub fn spawn_gsmtc_watcher(
                         if let Ok(mut c) = clock.lock() {
                             c.reset_for_track(eff_pos_ms, is_playing, now);
                         }
-                        let _ = track_changed_tx.send(info.clone());
+                        let _ = event_tx.send(GsmtcEvent::TrackChanged {
+                            generation: track_gen,
+                            info: info.clone(),
+                        });
                         0
-                    } else if let Ok(mut c) = clock.lock() {
-                        c.apply_gsmtc_update(eff_pos_ms, is_playing, now);
-                        c.anchor_drift_ms
                     } else {
-                        0
+                        if !thumb_resolved && current_track_key.is_some() {
+                            let props_fired = props_changed_flag.swap(false, Ordering::AcqRel);
+                            let retry_due = retry_step < RETRY_DELAYS_MS.len()
+                                && now.duration_since(track_started_at)
+                                    >= Duration::from_millis(RETRY_DELAYS_MS[retry_step]);
+                            if retry_due || props_fired {
+                                if retry_due {
+                                    retry_step += 1;
+                                }
+                                if let Some(bytes) = read_thumbnail_bytes(&props) {
+                                    let hash = sha256_bytes(&bytes);
+                                    let same_album = !current_track_album.is_empty()
+                                        && current_track_album == prev_track_album;
+                                    if prev_track_thumb_hash != Some(hash) || same_album {
+                                        current_track_thumb_hash = Some(hash);
+                                        thumb_resolved = true;
+                                        eprintln!(
+                                            "[gsmtc] gen={track_gen} thumbnail resolved on retry (step={retry_step} props_fired={props_fired})"
+                                        );
+                                        let _ = event_tx.send(GsmtcEvent::ThumbnailUpdated {
+                                            generation: track_gen,
+                                            artist: info.artist.clone(),
+                                            title: info.title.clone(),
+                                            thumbnail_bytes: bytes,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
+                        let tl_event = timeline_changed_flag.swap(false, Ordering::AcqRel);
+                        let timeline_fresh = tl_event
+                            || (last_updated_ft != 0 && last_updated_ft != last_timeline_updated_ft);
+                        last_timeline_updated_ft = last_updated_ft;
+
+                        if let Ok(mut c) = clock.lock() {
+                            c.apply_gsmtc_update_with_freshness(
+                                eff_pos_ms,
+                                is_playing,
+                                timeline_fresh,
+                                now,
+                            );
+                            c.anchor_drift_ms
+                        } else {
+                            0
+                        }
                     };
 
                     let sig = (
@@ -393,7 +559,9 @@ pub fn spawn_gsmtc_watcher(
                     eprintln!("[gsmtc] poll error: {e}");
                 }
 
-                std::thread::sleep(Duration::from_millis(100));
+                if let Ok(guard) = wake_signal.0.lock() {
+                    let _ = wake_signal.1.wait_timeout(guard, Duration::from_millis(100));
+                }
             }
         })
         .expect("failed to spawn gsmtc-watcher thread");
@@ -513,6 +681,26 @@ mod tests {
             clock.capture_window_instants(8_000, 11_000, t_seek + Duration::from_millis(1_200)),
             WindowCaptureStatus::Interrupted
         );
+    }
+
+    #[test]
+    fn steady_play_only_nudges_when_timeline_is_fresh() {
+        let t0 = Instant::now();
+        let mut clock = InterpolatedClock::new(t0);
+        clock.reset_for_track(5_000, true, t0);
+
+        let t1 = t0 + Duration::from_millis(200);
+        // Stale timestamp with +200ms drift must NOT nudge.
+        clock.apply_gsmtc_update_with_freshness(5_400, true, false, t1);
+        assert_eq!(clock.now_ms(t1), 5_200);
+
+        // Fresh timestamp with +200ms drift nudges by drift/8 = +25ms.
+        clock.apply_gsmtc_update_with_freshness(5_400, true, true, t1);
+        assert_eq!(clock.now_ms(t1), 5_225);
+
+        // Large seek (> 1500ms) still hard-snaps even when timeline_fresh is false.
+        clock.apply_gsmtc_update_with_freshness(9_000, true, false, t1);
+        assert_eq!(clock.now_ms(t1), 9_000);
     }
 
     #[test]

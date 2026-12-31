@@ -1,4 +1,5 @@
 mod aligner_bridge;
+mod artwork;
 mod audio;
 mod clock;
 mod lrclib;
@@ -9,7 +10,7 @@ mod palette;
 mod youtube;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager, State};
 
 use aligner_bridge::{spawn_aligner_worker, AlignerSharedState};
+use artwork::{
+    artwork_cache_dir, fetch_artwork_fallback, load_artwork_from_cache, save_artwork_to_cache,
+};
 use audio::{spawn_wasapi_loopback, AudioRingBuffer, RING_BUFFER_CAPACITY};
-use clock::{spawn_gsmtc_watcher, InterpolatedClock, TrackInfo};
+use clock::{spawn_gsmtc_watcher, GsmtcEvent, InterpolatedClock, TrackInfo};
 use lrclib::{
     build_http_client, cache_dir, cache_key, config_file_path, fetch_lrclib, load_from_cache,
     load_global_offset, load_track_offset, offsets_file_path, save_global_offset, save_to_cache,
@@ -27,7 +31,25 @@ use lrclib::{
 };
 use lyrics::{parse_lrc, ParsedLyrics};
 use models::{AudioBands, LyricSource, SyncFrame, ThemeProfile, WordSource};
-use palette::extract_theme_with_origin;
+use palette::{default_blob_palette, extract_theme_with_palette};
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThemeOriginPayload {
+    art_source: String,
+    art_data_url: Option<String>,
+    blob_palette: [String; 5],
+}
+
+impl Default for ThemeOriginPayload {
+    fn default() -> Self {
+        Self {
+            art_source: "none".to_string(),
+            art_data_url: None,
+            blob_palette: default_blob_palette(),
+        }
+    }
+}
 
 pub struct LyricState {
     pub lyrics: ParsedLyrics,
@@ -179,6 +201,7 @@ struct AppState {
     track: Arc<Mutex<TrackInfo>>,
     lyrics: Arc<Mutex<LyricState>>,
     theme: Arc<Mutex<ThemeProfile>>,
+    theme_origin: Arc<Mutex<ThemeOriginPayload>>,
     overlay_bounds: Arc<Mutex<Option<SavedOverlayBounds>>>,
     overlay_locked: Arc<AtomicBool>,
     _bands: Arc<Mutex<AudioBands>>,
@@ -248,6 +271,15 @@ fn get_theme_profile(state: State<'_, AppState>) -> ThemeProfile {
         .theme
         .lock()
         .map(|t| t.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_theme_origin(state: State<'_, AppState>) -> ThemeOriginPayload {
+    state
+        .theme_origin
+        .lock()
+        .map(|o| o.clone())
         .unwrap_or_default()
 }
 
@@ -643,6 +675,7 @@ pub fn run() {
         ..Default::default()
     }));
     let theme = Arc::new(Mutex::new(ThemeProfile::default()));
+    let theme_origin = Arc::new(Mutex::new(ThemeOriginPayload::default()));
     let overlay_bounds = Arc::new(Mutex::new(load_overlay_bounds()));
     let overlay_locked = Arc::new(AtomicBool::new(true));
     let bands = Arc::new(Mutex::new(AudioBands::default()));
@@ -651,13 +684,14 @@ pub fn run() {
     let req_guard = RequestGuard::new();
     let aligner_shared = AlignerSharedState::new();
 
-    let (track_tx, track_rx) = mpsc::channel::<TrackInfo>();
+    let (track_tx, track_rx) = mpsc::channel::<GsmtcEvent>();
 
     let app_state = AppState {
         clock: Arc::clone(&clock),
         track: Arc::clone(&track),
         lyrics: Arc::clone(&lyrics),
         theme: Arc::clone(&theme),
+        theme_origin: Arc::clone(&theme_origin),
         overlay_bounds: Arc::clone(&overlay_bounds),
         overlay_locked: Arc::clone(&overlay_locked),
         _bands: Arc::clone(&bands),
@@ -737,6 +771,7 @@ pub fn run() {
             nudge_offset,
             nudge_global_offset,
             get_theme_profile,
+            get_theme_origin,
             set_overlay_enabled,
             set_overlay_locked,
             set_overlay_position,
@@ -834,36 +869,48 @@ pub fn run() {
             // Spawn track-change listener -> ThemeProfile + Tier 1 cache / Tier 2 LRCLIB waterfall.
             let lyrics_for_fetch = Arc::clone(&lyrics);
             let theme_for_fetch = Arc::clone(&theme);
+            let theme_origin_for_fetch = Arc::clone(&theme_origin);
+            let track_for_art = Arc::clone(&track);
             let handle_for_theme = app.app_handle().clone();
             let guard_for_fetch = req_guard.clone();
             let http_client = build_http_client();
             tauri::async_runtime::spawn(async move {
-                let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<TrackInfo>();
+                let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel::<GsmtcEvent>();
                 std::thread::Builder::new()
                     .name("track-bridge".to_string())
                     .spawn(move || {
-                        while let Ok(info) = track_rx.recv() {
-                            if async_tx.send(info).is_err() {
+                        while let Ok(evt) = track_rx.recv() {
+                            if async_tx.send(evt).is_err() {
                                 break;
                             }
                         }
                     })
                     .expect("failed to spawn track-bridge thread");
 
-                while let Some(info) = async_rx.recv().await {
-                    // Flush any newly aligned lines from the previous track before switching.
-                    flush_dirty_cache(&lyrics_for_fetch);
-
-                    // Extract and emit ThemeProfile from GSMTC album thumbnail (or fallback).
-                    let (new_theme, art_source) =
-                        extract_theme_with_origin(info.thumbnail_bytes.as_deref());
-                    if let Ok(mut t) = theme_for_fetch.lock() {
+                let apply_and_emit_theme = |bytes: Option<&[u8]>,
+                                            artist: &str,
+                                            title: &str,
+                                            theme_arc: &Arc<Mutex<ThemeProfile>>,
+                                            origin_arc: &Arc<Mutex<ThemeOriginPayload>>,
+                                            handle: &tauri::AppHandle|
+                 -> &'static str {
+                    let (new_theme, blob_palette, art_source, art_data_url) =
+                        extract_theme_with_palette(bytes);
+                    if let Ok(mut t) = theme_arc.lock() {
                         *t = new_theme.clone();
+                    }
+                    let origin = ThemeOriginPayload {
+                        art_source: art_source.to_string(),
+                        art_data_url,
+                        blob_palette,
+                    };
+                    if let Ok(mut o) = origin_arc.lock() {
+                        *o = origin.clone();
                     }
                     eprintln!(
                         "[palette] theme for \"{} - {}\" (art={art_source}): bg={} fg={} accent={} accent2={} font={:?} preset={:?}",
-                        info.artist,
-                        info.title,
+                        artist,
+                        title,
                         new_theme.bg,
                         new_theme.fg,
                         new_theme.accent,
@@ -871,11 +918,185 @@ pub fn run() {
                         new_theme.font_family,
                         new_theme.energy_preset
                     );
-                    let _ = handle_for_theme.emit("theme-profile", &new_theme);
-                    let _ = handle_for_theme.emit(
-                        "theme-origin",
-                        serde_json::json!({ "artSource": art_source }),
-                    );
+                    let _ = handle.emit("theme-profile", &new_theme);
+                    let _ = handle.emit("theme-origin", &origin);
+                    art_source
+                };
+
+                let art_guard = RequestGuard::new();
+                let resolved_art_id = Arc::new(AtomicU64::new(0));
+                let mut active_gsmtc_gen: u64 = 0;
+                let mut active_art_id: u64 = 0;
+
+                while let Some(evt) = async_rx.recv().await {
+                    let info = match evt {
+                        GsmtcEvent::ThumbnailUpdated {
+                            generation,
+                            artist,
+                            title,
+                            thumbnail_bytes,
+                        } => {
+                            if generation != active_gsmtc_gen {
+                                continue;
+                            }
+                            if resolved_art_id.load(Ordering::Acquire) == active_art_id {
+                                continue;
+                            }
+                            let src = apply_and_emit_theme(
+                                Some(thumbnail_bytes.as_slice()),
+                                &artist,
+                                &title,
+                                &theme_for_fetch,
+                                &theme_origin_for_fetch,
+                                &handle_for_theme,
+                            );
+                            if src == "ok" {
+                                resolved_art_id.store(active_art_id, Ordering::Release);
+                                let album = track_for_art
+                                    .lock()
+                                    .map(|t| t.album.clone())
+                                    .unwrap_or_default();
+                                let _ = save_artwork_to_cache(
+                                    &artwork_cache_dir(),
+                                    &artist,
+                                    &title,
+                                    &album,
+                                    &thumbnail_bytes,
+                                );
+                            }
+                            continue;
+                        }
+                        GsmtcEvent::TrackChanged { generation, info } => {
+                            active_gsmtc_gen = generation;
+                            info
+                        }
+                    };
+
+                    // Flush any newly aligned lines from the previous track before switching.
+                    flush_dirty_cache(&lyrics_for_fetch);
+
+                    let art_id = art_guard.next_id();
+                    active_art_id = art_id;
+
+                    if let Some(ref bytes) = info.thumbnail_bytes {
+                        let art_source = apply_and_emit_theme(
+                            Some(bytes.as_slice()),
+                            &info.artist,
+                            &info.title,
+                            &theme_for_fetch,
+                            &theme_origin_for_fetch,
+                            &handle_for_theme,
+                        );
+                        if art_source == "ok" {
+                            resolved_art_id.store(art_id, Ordering::Release);
+                            let _ = save_artwork_to_cache(
+                                &artwork_cache_dir(),
+                                &info.artist,
+                                &info.title,
+                                &info.album,
+                                bytes,
+                            );
+                        }
+                    }
+
+                    if resolved_art_id.load(Ordering::Acquire) != art_id {
+                        let cached = load_artwork_from_cache(
+                            &artwork_cache_dir(),
+                            &info.artist,
+                            &info.title,
+                            &info.album,
+                        );
+                        let cache_ok = cached.as_deref().is_some_and(|bytes| {
+                            apply_and_emit_theme(
+                                Some(bytes),
+                                &info.artist,
+                                &info.title,
+                                &theme_for_fetch,
+                                &theme_origin_for_fetch,
+                                &handle_for_theme,
+                            ) == "ok"
+                        });
+                        if cache_ok {
+                            resolved_art_id.store(art_id, Ordering::Release);
+                        } else {
+                            // Clear previous track's artwork preview while retries/fallback run.
+                            apply_and_emit_theme(
+                                None,
+                                &info.artist,
+                                &info.title,
+                                &theme_for_fetch,
+                                &theme_origin_for_fetch,
+                                &handle_for_theme,
+                            );
+                            let http_art = http_client.clone();
+                            let art_guard_c = art_guard.clone();
+                            let resolved_c = Arc::clone(&resolved_art_id);
+                            let theme_c = Arc::clone(&theme_for_fetch);
+                            let origin_c = Arc::clone(&theme_origin_for_fetch);
+                            let handle_c = handle_for_theme.clone();
+                            let artist_c = info.artist.clone();
+                            let title_c = info.title.clone();
+                            let album_c = info.album.clone();
+                            tauri::async_runtime::spawn(async move {
+                                // Let GSMTC's 300ms retry settle locally before hitting the network.
+                                tokio::time::sleep(Duration::from_millis(450)).await;
+                                if !art_guard_c.is_current(art_id)
+                                    || resolved_c.load(Ordering::Acquire) == art_id
+                                {
+                                    return;
+                                }
+                                let Some(bytes) = fetch_artwork_fallback(
+                                    &http_art, &artist_c, &title_c, &album_c,
+                                )
+                                .await
+                                else {
+                                    return;
+                                };
+                                if !art_guard_c.is_current(art_id)
+                                    || resolved_c.load(Ordering::Acquire) == art_id
+                                {
+                                    return;
+                                }
+                                let (new_theme, blob_palette, art_source, art_data_url) =
+                                    extract_theme_with_palette(Some(bytes.as_slice()));
+                                if art_source != "ok" {
+                                    return;
+                                }
+                                if let Ok(mut t) = theme_c.lock() {
+                                    *t = new_theme.clone();
+                                }
+                                let origin = ThemeOriginPayload {
+                                    art_source: art_source.to_string(),
+                                    art_data_url,
+                                    blob_palette,
+                                };
+                                if let Ok(mut o) = origin_c.lock() {
+                                    *o = origin.clone();
+                                }
+                                resolved_c.store(art_id, Ordering::Release);
+                                let _ = save_artwork_to_cache(
+                                    &artwork_cache_dir(),
+                                    &artist_c,
+                                    &title_c,
+                                    &album_c,
+                                    &bytes,
+                                );
+                                eprintln!(
+                                    "[palette] theme for \"{} - {}\" (art={art_source}, fallback=itunes): bg={} fg={} accent={} accent2={} font={:?} preset={:?}",
+                                    artist_c,
+                                    title_c,
+                                    new_theme.bg,
+                                    new_theme.fg,
+                                    new_theme.accent,
+                                    new_theme.accent2,
+                                    new_theme.font_family,
+                                    new_theme.energy_preset
+                                );
+                                let _ = handle_c.emit("theme-profile", &new_theme);
+                                let _ = handle_c.emit("theme-origin", &origin);
+                            });
+                        }
+                    }
 
                     let req_id = guard_for_fetch.next_id();
                     let duration_secs = (info.duration_ms.max(0) / 1000) as u64;

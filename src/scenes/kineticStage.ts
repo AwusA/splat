@@ -87,6 +87,7 @@ import {
 import { createBlobMelt } from "./blobMelt";
 import { createDropBacklight, createDropDetector } from "./dropBacklight";
 import { createInkBlob } from "./inkBlob";
+import { createPolaroidFall, type PolaroidSource } from "./polaroidFall";
 import { createWordBurn } from "./wordBurn";
 import { createWordMaterials } from "./wordMaterials";
 
@@ -166,6 +167,12 @@ export interface KineticStage {
   isInkEnabled(): boolean;
   toggleIcons(): boolean;
   isIconsEnabled(): boolean;
+  togglePolaroids(): boolean;
+  isPolaroidsEnabled(): boolean;
+  togglePolaroidSource(): PolaroidSource;
+  getPolaroidSource(): PolaroidSource;
+  setPolaroidIntervalSec(sec: number): number;
+  getPolaroidIntervalSec(): number;
   setMaxEffectsPerLine(val: number): 0 | 1 | 2 | 3;
   getMaxEffectsPerLine(): 0 | 1 | 2 | 3;
   setTransitionMode(mode: TransitionMode): void;
@@ -327,7 +334,56 @@ const CAMERA_FOLLOW_Y_STORAGE_KEY = "splat.cameraFollowY";
 const INK_STORAGE_KEY = "splat.inkEnabled";
 const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
+const POLAROIDS_STORAGE_KEY = "splat.polaroidsEnabled";
+const POLAROID_SOURCE_STORAGE_KEY = "splat.polaroidSource";
+const POLAROID_INTERVAL_STORAGE_KEY = "splat.polaroidIntervalSec";
+
+function loadPolaroidSource(): PolaroidSource {
+  try {
+    const raw = window.localStorage.getItem(POLAROID_SOURCE_STORAGE_KEY);
+    if (raw === "video" || raw === "album") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SETTINGS.polaroidSource;
+}
+
+function savePolaroidSource(source: PolaroidSource): void {
+  try {
+    window.localStorage.setItem(POLAROID_SOURCE_STORAGE_KEY, source);
+  } catch {
+    // ignore storage errors
+  }
+}
 const MAX_EFFECTS_STORAGE_KEY = "splat.maxEffectsPerLine";
+
+function loadPolaroidIntervalSec(): number {
+  try {
+    const raw = window.localStorage.getItem(POLAROID_INTERVAL_STORAGE_KEY);
+    if (raw !== null) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) {
+        return Math.max(5, Math.min(30, Math.round(n)));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SETTINGS.polaroidIntervalSec;
+}
+
+function savePolaroidIntervalSec(sec: number): void {
+  try {
+    window.localStorage.setItem(
+      POLAROID_INTERVAL_STORAGE_KEY,
+      String(Math.max(5, Math.min(30, Math.round(sec))))
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadMaxEffectsPerLine(): 0 | 1 | 2 | 3 {
   try {
@@ -1624,6 +1680,7 @@ export function createKineticStage(
   const inkBlob = createInkBlob();
   const artAbsorb = createArtAbsorb();
   const titleAbsorb = createTitleAbsorb();
+  const polaroidFall = createPolaroidFall();
   const titleSnapCanvas = document.createElement("canvas");
   const titleSnapCtx = titleSnapCanvas.getContext("2d");
   const shapedTextCanvas = document.createElement("canvas");
@@ -1693,6 +1750,15 @@ export function createKineticStage(
     } else if (e.key === ICONS_STORAGE_KEY) {
       iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
+    } else if (e.key === POLAROIDS_STORAGE_KEY) {
+      polaroidsEnabled = loadBoolPref(POLAROIDS_STORAGE_KEY, DEFAULT_SETTINGS.polaroidsEnabled);
+      polaroidFall.setEnabled(polaroidsEnabled);
+    } else if (e.key === POLAROID_SOURCE_STORAGE_KEY) {
+      polaroidSource = loadPolaroidSource();
+      polaroidFall.setSource(polaroidSource);
+    } else if (e.key === POLAROID_INTERVAL_STORAGE_KEY) {
+      polaroidIntervalSec = loadPolaroidIntervalSec();
+      polaroidFall.setIntervalSec(polaroidIntervalSec);
     } else if (e.key === MAX_EFFECTS_STORAGE_KEY) {
       maxEffectsPerLine = loadMaxEffectsPerLine();
       if (activeScene) {
@@ -1735,6 +1801,12 @@ export function createKineticStage(
   let sRms = 0;
   let inkEnabled = loadBoolPref(INK_STORAGE_KEY, DEFAULT_SETTINGS.inkEnabled);
   let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
+  let polaroidsEnabled = loadBoolPref(POLAROIDS_STORAGE_KEY, DEFAULT_SETTINGS.polaroidsEnabled);
+  let polaroidSource: PolaroidSource = loadPolaroidSource();
+  let polaroidIntervalSec = loadPolaroidIntervalSec();
+  polaroidFall.setEnabled(polaroidsEnabled);
+  polaroidFall.setSource(polaroidSource);
+  polaroidFall.setIntervalSec(polaroidIntervalSec);
   let maxEffectsPerLine: 0 | 1 | 2 | 3 = loadMaxEffectsPerLine();
   let transitionMode: TransitionMode = loadTransitionMode();
   let meltActive = false;
@@ -2609,9 +2681,16 @@ export function createKineticStage(
   };
 
   const drawInkBackdrop = (c: CanvasRenderingContext2D, alpha: number) => {
-    if (!inkEnabled || !inkBlob.isAvailable() || alpha <= 0.005) return;
-    const effectiveAlpha = isOverlay ? alpha * overlayInkOpacity : alpha;
-    if (effectiveAlpha <= 0.005) return;
+    const canDrawInk = inkEnabled && inkBlob.isAvailable() && alpha > 0.005;
+    const effectiveAlpha = canDrawInk ? (isOverlay ? alpha * overlayInkOpacity : alpha) : 0;
+    if (!isOverlay) {
+      polaroidFall.drawBehindBlobs(
+        c,
+        canDrawInk && effectiveAlpha > 0.005 ? inkBlob.canvas : null,
+        curBgHex
+      );
+    }
+    if (!canDrawInk || effectiveAlpha <= 0.005) return;
     c.save();
     c.globalAlpha = Math.max(0, Math.min(1, effectiveAlpha));
     c.drawImage(inkBlob.canvas, 0, 0, width, height);
@@ -2625,6 +2704,9 @@ export function createKineticStage(
       c.save();
       c.drawImage(titleAbsorb.canvas, 0, 0, width, height);
       c.restore();
+    }
+    if (!isOverlay) {
+      polaroidFall.drawBehind(c);
     }
   };
 
@@ -5012,6 +5094,34 @@ export function createKineticStage(
     isIconsEnabled(): boolean {
       return iconsEnabled;
     },
+    togglePolaroids(): boolean {
+      polaroidsEnabled = !polaroidsEnabled;
+      saveBoolPref(POLAROIDS_STORAGE_KEY, polaroidsEnabled);
+      polaroidFall.setEnabled(polaroidsEnabled);
+      return polaroidsEnabled;
+    },
+    isPolaroidsEnabled(): boolean {
+      return polaroidsEnabled;
+    },
+    togglePolaroidSource(): PolaroidSource {
+      polaroidSource = polaroidSource === "album" ? "video" : "album";
+      savePolaroidSource(polaroidSource);
+      polaroidFall.setSource(polaroidSource);
+      return polaroidSource;
+    },
+    getPolaroidSource(): PolaroidSource {
+      return polaroidSource;
+    },
+    setPolaroidIntervalSec(sec: number): number {
+      const clamped = Math.max(5, Math.min(30, Math.round(sec)));
+      polaroidIntervalSec = clamped;
+      savePolaroidIntervalSec(clamped);
+      polaroidFall.setIntervalSec(clamped);
+      return clamped;
+    },
+    getPolaroidIntervalSec(): number {
+      return polaroidIntervalSec;
+    },
     setMaxEffectsPerLine(val: number): 0 | 1 | 2 | 3 {
       const clamped = Math.max(0, Math.min(3, Math.round(val))) as 0 | 1 | 2 | 3;
       maxEffectsPerLine = clamped;
@@ -5120,6 +5230,15 @@ export function createKineticStage(
       iconsEnabled = DEFAULT_SETTINGS.iconsEnabled;
       saveBoolPref(ICONS_STORAGE_KEY, iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
+      polaroidsEnabled = DEFAULT_SETTINGS.polaroidsEnabled;
+      saveBoolPref(POLAROIDS_STORAGE_KEY, polaroidsEnabled);
+      polaroidFall.setEnabled(polaroidsEnabled);
+      polaroidSource = DEFAULT_SETTINGS.polaroidSource;
+      savePolaroidSource(polaroidSource);
+      polaroidFall.setSource(polaroidSource);
+      polaroidIntervalSec = DEFAULT_SETTINGS.polaroidIntervalSec;
+      savePolaroidIntervalSec(polaroidIntervalSec);
+      polaroidFall.setIntervalSec(polaroidIntervalSec);
       maxEffectsPerLine = DEFAULT_SETTINGS.maxEffectsPerLine;
       saveMaxEffectsPerLine(maxEffectsPerLine);
 
@@ -5397,6 +5516,7 @@ export function createKineticStage(
       const trackKey = `${frame.artist}|${frame.trackTitle}`;
       if (trackKey !== lastTrackKey && frame.trackTitle) {
         lastTrackKey = trackKey;
+        polaroidFall.clear();
         artIntroTriggeredForTrack = false;
         artIntroActive = false;
         artIntroElapsedSec = 0;
@@ -5744,6 +5864,17 @@ export function createKineticStage(
           blobCenterX,
           blobCenterY,
           titleAbsorbSide
+        );
+      }
+
+      if (!isOverlay) {
+        polaroidFall.update(
+          dt,
+          width,
+          height,
+          frame.timeMs,
+          frame.isPlaying,
+          !artIntroActive
         );
       }
 
@@ -6517,6 +6648,11 @@ export function createKineticStage(
         }
       }
 
+      // Foreground falling Polaroids swooping across upper/lower thirds
+      if (!isOverlay) {
+        polaroidFall.drawFront(ctx);
+      }
+
       // Single static noise composite (disabled in transparent overlay mode)
       if (!isOverlay && grainPattern) {
         ctx.save();
@@ -6533,6 +6669,7 @@ export function createKineticStage(
       wordBurn.destroy();
       wordMaterials.destroy();
       dropBacklight.destroy();
+      polaroidFall.destroy();
       artAbsorb.destroy();
       titleAbsorb.destroy();
       inkBlob.destroy();

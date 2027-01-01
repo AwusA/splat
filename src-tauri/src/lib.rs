@@ -315,6 +315,20 @@ async fn yt_resolve_url(url: String) -> Result<yt_source::YtQueueResult, String>
 }
 
 #[tauri::command]
+async fn yt_fetch_storyboard(
+    video_id: Option<String>,
+    title: String,
+    artist: String,
+) -> Result<Option<yt_source::StoryboardSpec>, String> {
+    Ok(yt_source::fetch_storyboard(video_id, title, artist).await)
+}
+
+#[tauri::command]
+async fn fetch_artist_photo(artist: String) -> Result<Option<String>, String> {
+    Ok(artwork::fetch_artist_photo(artist).await)
+}
+
+#[tauri::command]
 fn yt_report_playback(
     time_ms: i64,
     is_playing: bool,
@@ -992,6 +1006,8 @@ pub fn run() {
             yt_resolve_url,
             yt_load_track,
             yt_report_playback,
+            yt_fetch_storyboard,
+            fetch_artist_photo,
             set_overlay_enabled,
             set_overlay_locked,
             set_overlay_position,

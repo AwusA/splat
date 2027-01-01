@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const MAX_ARTWORK_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ARTIST_PHOTO_BYTES: usize = 4 * 1024 * 1024;
 const ITUNES_TIMEOUT: Duration = Duration::from_secs(6);
+const ARTIST_PHOTO_USER_AGENT: &str = "Splat/0.3.2 (https://github.com/splat-lyrics)";
 
 pub fn artwork_cache_dir() -> PathBuf {
     crate::lrclib::app_cache_root().join("artwork")
@@ -31,6 +35,10 @@ fn is_noise_suffix(inner: &str) -> bool {
         "bonus",
         "version",
         "edit",
+        "slowed",
+        "reverb",
+        "sped up",
+        "speed up",
     ];
     EXACT_OR_PREFIX
         .iter()
@@ -50,6 +58,10 @@ fn is_dash_noise_suffix(suffix: &str) -> bool {
         "featuring",
         "radio edit",
         "official",
+        "slowed",
+        "reverb",
+        "sped up",
+        "speed up",
     ];
     EXACT_OR_PREFIX
         .iter()
@@ -280,6 +292,173 @@ pub async fn fetch_artwork_fallback(
         return None;
     }
     Some(bytes.to_vec())
+}
+
+fn normalize_artist_key(raw: &str) -> String {
+    normalize_metadata_title(raw)
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn encode_wiki_title(raw: &str) -> String {
+    let mut out = String::new();
+    for b in raw.trim().replace(' ', "_").bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+async fn download_as_data_url(client: &reqwest::Client, url: &str) -> Option<String> {
+    let resp = client.get(url).timeout(ITUNES_TIMEOUT).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| ct.split(';').next())
+        .map(str::trim)
+        .filter(|m| m.starts_with("image/"))
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_ARTIST_PHOTO_BYTES {
+        return None;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+async fn fetch_deezer_artist_photo(client: &reqwest::Client, norm_artist: &str) -> Option<String> {
+    let target_key = normalize_artist_key(norm_artist);
+    if target_key.is_empty() {
+        return None;
+    }
+    let resp = client
+        .get("https://api.deezer.com/search/artist")
+        .query(&[("q", norm_artist), ("limit", "5")])
+        .timeout(ITUNES_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: Value = resp.json().await.ok()?;
+    let data = json.get("data")?.as_array()?;
+    for entry in data {
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
+        if normalize_artist_key(name) != target_key {
+            continue;
+        }
+        let pic_url = entry
+            .get("picture_big")
+            .or_else(|| entry.get("picture_xl"))
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with("http") && !u.contains("/images/artist//"))?;
+        if let Some(data_url) = download_as_data_url(client, pic_url).await {
+            return Some(data_url);
+        }
+    }
+    None
+}
+
+fn looks_like_music_summary(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "singer",
+        "rapper",
+        "band",
+        "musician",
+        "dj",
+        "producer",
+        "duo",
+        "group",
+        "composer",
+        "songwriter",
+        "record",
+    ];
+    KEYWORDS.iter().any(|k| lower.contains(k))
+}
+
+async fn fetch_wikipedia_artist_photo(
+    client: &reqwest::Client,
+    norm_artist: &str,
+) -> Option<String> {
+    let target_key = normalize_artist_key(norm_artist);
+    if target_key.is_empty() {
+        return None;
+    }
+    let encoded = encode_wiki_title(norm_artist);
+    let url = format!("https://en.wikipedia.org/api/rest_v1/page/summary/{encoded}");
+    let resp = client.get(&url).timeout(ITUNES_TIMEOUT).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: Value = resp.json().await.ok()?;
+    let title = json
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if normalize_artist_key(title) != target_key {
+        return None;
+    }
+    let description = json
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let extract = json
+        .get("extract")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !looks_like_music_summary(description) && !looks_like_music_summary(extract) {
+        return None;
+    }
+    let img_url = json
+        .get("thumbnail")
+        .and_then(|t| t.get("source"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            json.get("originalimage")
+                .and_then(|t| t.get("source"))
+                .and_then(Value::as_str)
+        })
+        .filter(|u| u.starts_with("http"))?;
+    download_as_data_url(client, img_url).await
+}
+
+/// Fetches a single verified artist photo (Deezer primary, Wikipedia REST summary fallback)
+/// and returns it as a CORS-safe base64 data URL. Fails quietly on errors/timeouts.
+pub async fn fetch_artist_photo(artist: String) -> Option<String> {
+    let norm_artist = normalize_metadata_title(&artist);
+    if norm_artist.is_empty() {
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent(ARTIST_PHOTO_USER_AGENT)
+        .timeout(ITUNES_TIMEOUT)
+        .build()
+        .ok()?;
+
+    if let Some(url) = fetch_deezer_artist_photo(&client, &norm_artist).await {
+        return Some(url);
+    }
+
+    fetch_wikipedia_artist_photo(&client, &norm_artist).await
 }
 
 #[cfg(test)]

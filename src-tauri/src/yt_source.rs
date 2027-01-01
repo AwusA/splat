@@ -1,6 +1,7 @@
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,7 +30,7 @@ pub struct YtQueueResult {
     pub tracks: Vec<YtTrackItem>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtLoadedTrack {
     pub audio_url: String,
@@ -39,6 +40,20 @@ pub struct YtLoadedTrack {
     pub duration_ms: i64,
     pub lyric_lines: usize,
     pub lyric_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryboardSpec {
+    pub video_id: String,
+    pub image_data_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub rows: u32,
+    pub columns: u32,
+    pub fps: f64,
+    pub frame_count: u32,
+    pub duration_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -365,4 +380,276 @@ pub fn resolve_audio_stream_url(video_id: &str) -> Result<String, String> {
         .find(|l| l.starts_with("http://") || l.starts_with("https://"))
         .map(str::to_string)
         .ok_or_else(|| "yt-dlp returned no audio stream URL.".to_string())
+}
+
+struct StoryboardMeta {
+    video_id: String,
+    width: u32,
+    height: u32,
+    rows: u32,
+    columns: u32,
+    fps: f64,
+    frame_count: u32,
+    duration_ms: i64,
+    sheet_url: String,
+}
+
+fn is_valid_video_id(video_id: &str) -> bool {
+    let clean = video_id.trim();
+    !clean.is_empty()
+        && clean.len() <= 24
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn extract_best_storyboard(parsed: &Value) -> Option<StoryboardMeta> {
+    let video_id = parsed
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default()
+        .to_string();
+
+    let duration_secs = parsed
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(0.0);
+    let duration_ms = (duration_secs * 1000.0).round() as i64;
+
+    let formats = parsed.get("formats").and_then(Value::as_array)?;
+
+    struct Candidate {
+        meta: StoryboardMeta,
+        preferred: bool,
+        area: u64,
+    }
+
+    let mut best: Option<Candidate> = None;
+
+    for fmt in formats {
+        let format_note = fmt
+            .get("format_note")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let format_id = fmt
+            .get("format_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        if format_note != "storyboard" && !format_id.starts_with("sb") {
+            continue;
+        }
+
+        let rows = fmt.get("rows").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let columns = fmt.get("columns").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if rows == 0 || columns == 0 {
+            continue;
+        }
+
+        let first_frag = fmt
+            .get("fragments")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first());
+
+        let sheet_url = first_frag
+            .and_then(|f| f.get("url"))
+            .and_then(Value::as_str)
+            .or_else(|| fmt.get("url").and_then(Value::as_str))
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .map(str::to_string);
+
+        let Some(sheet_url) = sheet_url else {
+            continue;
+        };
+
+        let width = fmt.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = fmt.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let fps = fmt
+            .get("fps")
+            .and_then(Value::as_f64)
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .unwrap_or(0.0);
+
+        let total_cells = rows.saturating_mul(columns);
+        let frame_count = if fps > 0.0 {
+            if let Some(frag_dur) = first_frag
+                .and_then(|f| f.get("duration"))
+                .and_then(Value::as_f64)
+                .filter(|d| d.is_finite() && *d > 0.0)
+            {
+                ((frag_dur * fps).round() as u32).clamp(1, total_cells)
+            } else {
+                total_cells.max(1)
+            }
+        } else {
+            total_cells.max(1)
+        };
+
+        let preferred = (120..=320).contains(&width) && total_cells >= 9;
+        let area = (width as u64).saturating_mul(height as u64);
+
+        let replace = match &best {
+            None => true,
+            Some(prev) => {
+                if preferred && !prev.preferred {
+                    true
+                } else if preferred == prev.preferred {
+                    area > prev.area
+                } else {
+                    false
+                }
+            }
+        };
+
+        if replace {
+            best = Some(Candidate {
+                meta: StoryboardMeta {
+                    video_id: video_id.clone(),
+                    width,
+                    height,
+                    rows,
+                    columns,
+                    fps,
+                    frame_count,
+                    duration_ms,
+                    sheet_url,
+                },
+                preferred,
+                area,
+            });
+        }
+    }
+
+    best.map(|c| c.meta)
+}
+
+fn run_ytdlp_json(target: &str) -> Option<Value> {
+    let output = new_ytdlp_command()
+        .args([
+            "-j",
+            "--no-playlist",
+            "--skip-download",
+            "--no-warnings",
+            "--socket-timeout",
+            "8",
+            target,
+        ])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().find(|l| !l.trim().is_empty())?;
+    serde_json::from_str::<Value>(line).ok()
+}
+
+fn fetch_storyboard_for_video(video_id: &str) -> Option<StoryboardMeta> {
+    let clean = video_id.trim();
+    if !is_valid_video_id(clean) {
+        return None;
+    }
+    let watch_url = format!("https://www.youtube.com/watch?v={clean}");
+    let parsed = run_ytdlp_json(&watch_url)?;
+    extract_best_storyboard(&parsed)
+}
+
+pub fn search_storyboard_queries(title: &str, artist: &str) -> Vec<String> {
+    let t = title.trim();
+    let a = artist.trim();
+    let base = match (t.is_empty(), a.is_empty()) {
+        (true, true) => return Vec::new(),
+        (false, true) => t.to_string(),
+        (true, false) => a.to_string(),
+        (false, false) => format!("{t} {a}"),
+    };
+    vec![
+        format!("{base} official music video"),
+        format!("{base} music video"),
+        format!("{base} official video"),
+        base,
+    ]
+}
+
+pub async fn fetch_storyboard(
+    video_id: Option<String>,
+    title: String,
+    artist: String,
+) -> Option<StoryboardSpec> {
+    let meta = if let Some(raw_id) = video_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::task::spawn_blocking(move || fetch_storyboard_for_video(&raw_id)),
+        )
+        .await
+        .ok()?
+        .ok()??
+    } else {
+        let queries = search_storyboard_queries(&title, &artist);
+        let mut found: Option<StoryboardMeta> = None;
+        for q in queries {
+            let target = format!("ytsearch1:{q}");
+            let res = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio::task::spawn_blocking(move || {
+                    let parsed = run_ytdlp_json(&target)?;
+                    extract_best_storyboard(&parsed)
+                }),
+            )
+            .await;
+
+            if let Ok(Ok(Some(m))) = res {
+                found = Some(m);
+                break;
+            }
+        }
+        found?
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let resp = client.get(&meta.sheet_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| ct.split(';').next())
+        .map(str::trim)
+        .filter(|m| m.starts_with("image/"))
+        .unwrap_or("image/jpeg")
+        .to_string();
+
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let image_data_url = format!("data:{mime};base64,{b64}");
+
+    Some(StoryboardSpec {
+        video_id: meta.video_id,
+        image_data_url,
+        width: meta.width,
+        height: meta.height,
+        rows: meta.rows,
+        columns: meta.columns,
+        fps: meta.fps,
+        frame_count: meta.frame_count,
+        duration_ms: meta.duration_ms,
+    })
 }

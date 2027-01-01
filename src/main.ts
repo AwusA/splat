@@ -4,6 +4,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DEFAULT_SETTINGS } from "./config/defaultSettings";
 import { createEffectsShowcase, SHOWCASE_BLOB_PALETTE } from "./demo/effectsShowcase";
 import { createAudioAgc } from "./engine/audioAgc";
+import {
+  setActiveAlbumCoverTrack,
+  updatePrimaryAlbumCover,
+} from "./engine/albumCoverExtractor";
+import { setActiveStoryboardTrack } from "./engine/storyboardExtractor";
 import { checkForSplatUpdate, type PendingUpdate } from "./engine/updater";
 import { createDebugHud } from "./scenes/bareSync";
 import { createKineticStage } from "./scenes/kineticStage";
@@ -112,6 +117,7 @@ if (isRecordMode) {
       stage.setBlobPalette(liveBlobPalette);
     }
     void stage.setArtwork(artDataUrl, artSource);
+    updatePrimaryAlbumCover(artDataUrl);
   };
 
   if (isTauriRuntime) {
@@ -645,6 +651,33 @@ if (isRecordMode) {
         const enabled = stage.toggleIcons();
         setStatus(`icons: ${enabled ? "on" : "off"}`);
       },
+      onTogglePolaroids: () => {
+        const enabled = stage.togglePolaroids();
+        setStatus(`polaroids: ${enabled ? "on" : "off"}`);
+      },
+      onTogglePolaroidSource: () => {
+        const src = stage.togglePolaroidSource();
+        setStatus(`polaroid source: ${src === "album" ? "album art" : "music video"}`);
+        const curFrame = getFrame();
+        const activeYt = sourceMode === "youtube" ? ytQueue[ytIndex] : undefined;
+        if (src === "album") {
+          setActiveAlbumCoverTrack({
+            title: activeYt?.title ?? curFrame.trackTitle,
+            artist: activeYt?.artist ?? curFrame.artist,
+            primaryArtUrl: artDataUrl,
+          });
+        } else {
+          setActiveStoryboardTrack({
+            videoId: activeYt?.videoId ?? null,
+            title: activeYt?.title ?? curFrame.trackTitle,
+            artist: activeYt?.artist ?? curFrame.artist,
+          });
+        }
+      },
+      onChangePolaroidInterval: (sec) => {
+        const clamped = stage.setPolaroidIntervalSec(sec);
+        setStatus(`polaroid freq: ${clamped}s`);
+      },
       onChangeMaxEffectsPerLine: (value) => {
         const clamped = stage.setMaxEffectsPerLine(value);
         setStatus(`max effects/line: ${clamped}`);
@@ -829,6 +862,19 @@ if (isRecordMode) {
       ytDurationMs = track.durationMs;
       sourceMode = "youtube";
       pushYtUiState();
+      if (stage.getPolaroidSource() === "album") {
+        setActiveAlbumCoverTrack({
+          title: track.title,
+          artist: track.artist,
+          primaryArtUrl: artDataUrl,
+        });
+      } else {
+        setActiveStoryboardTrack({
+          videoId: track.videoId,
+          title: track.title,
+          artist: track.artist,
+        });
+      }
       try {
         const loaded = await invoke<{
           audioUrl: string;
@@ -1156,6 +1202,18 @@ if (isRecordMode) {
           activeTrackKey = nextTrackKey;
           if (nextTrackKey && nextTrackKey !== lastAppliedTrackKey) {
             lastAppliedTrackKey = nextTrackKey;
+            if (stage.getPolaroidSource() === "album") {
+              setActiveAlbumCoverTrack({
+                title: frame.trackTitle,
+                artist: frame.artist,
+                primaryArtUrl: artDataUrl,
+              });
+            } else if (sourceMode !== "youtube") {
+              setActiveStoryboardTrack({
+                title: frame.trackTitle,
+                artist: frame.artist,
+              });
+            }
             const saved = loadTrackOffset(nextTrackKey);
             if (saved !== null) {
               hasTrackOffsetOverride = true;
@@ -1211,6 +1269,9 @@ if (isRecordMode) {
           blobSize: stage.getBlobSize(),
           audioSensitivity,
           iconsEnabled,
+          polaroidsEnabled: stage.isPolaroidsEnabled(),
+          polaroidSource: stage.getPolaroidSource(),
+          polaroidIntervalSec: stage.getPolaroidIntervalSec(),
           maxEffectsPerLine,
           highRefreshFps,
           presetMode,

@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { DEFAULT_SETTINGS } from "./config/defaultSettings";
 import { createEffectsShowcase, SHOWCASE_BLOB_PALETTE } from "./demo/effectsShowcase";
 import { createAudioAgc } from "./engine/audioAgc";
 import { checkForSplatUpdate, type PendingUpdate } from "./engine/updater";
 import { createDebugHud } from "./scenes/bareSync";
 import { createKineticStage } from "./scenes/kineticStage";
-import { createSettingsSidebar, type OffsetScope } from "./ui/settingsSidebar";
+import {
+  createSettingsSidebar,
+  type OffsetScope,
+  type SourceMode,
+  type YtTrackView,
+} from "./ui/settingsSidebar";
 import {
   consumeBeat,
   getBands,
@@ -21,9 +27,31 @@ import type { AudioBands, SyncFrame, ThemeProfile } from "./types/contracts";
 
 injectLocalFontStyles();
 
+const isTauriRuntime =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
 const searchParams = new URLSearchParams(window.location.search);
 const isRecordMode = import.meta.env.DEV && searchParams.get("record") === "1";
-const isOverlay = searchParams.get("window") === "overlay";
+const isOverlay = isTauriRuntime && searchParams.get("window") === "overlay";
+
+// Block iOS Safari vertical rubber-banding outside the scrollable settings card and sliders.
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "touchmove",
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.closest(".sp-settings-card") ||
+          (target.tagName === "INPUT" && (target as HTMLInputElement).type === "range"))
+      ) {
+        return;
+      }
+      e.preventDefault();
+    },
+    { passive: false }
+  );
+}
 
 const root = document.getElementById("app");
 if (!root) {
@@ -52,17 +80,19 @@ if (isRecordMode) {
   const stage = createKineticStage(root, { overlayMode: isOverlay });
 
   // Decoupled real-time clocks: IPC callbacks only update the mutable store, never the DOM.
-  void listen<SyncFrame>("sync-frame", (event) => {
-    setFrame(event.payload);
-  });
+  if (isTauriRuntime) {
+    void listen<SyncFrame>("sync-frame", (event) => {
+      setFrame(event.payload);
+    });
 
-  void listen<AudioBands>("audio-bands", (event) => {
-    setBands(event.payload);
-  });
+    void listen<AudioBands>("audio-bands", (event) => {
+      setBands(event.payload);
+    });
 
-  void listen<ThemeProfile>("theme-profile", (event) => {
-    setTheme(event.payload);
-  });
+    void listen<ThemeProfile>("theme-profile", (event) => {
+      setTheme(event.payload);
+    });
+  }
 
   let artSource: "ok" | "fallback" | "none" = "none";
   let artDataUrl: string | null = null;
@@ -84,26 +114,28 @@ if (isRecordMode) {
     void stage.setArtwork(artDataUrl, artSource);
   };
 
-  void listen<{ isYoutubeTranscript: boolean }>("lyric-origin", (event) => {
-    stage.setIsYoutubeTranscript(Boolean(event.payload?.isYoutubeTranscript));
-  });
+  if (isTauriRuntime) {
+    void listen<{ isYoutubeTranscript: boolean }>("lyric-origin", (event) => {
+      stage.setIsYoutubeTranscript(Boolean(event.payload?.isYoutubeTranscript));
+    });
 
-  void listen<{ artSource?: string; artDataUrl?: string | null; blobPalette?: string[] }>(
-    "theme-origin",
-    (event) => {
-      applyThemeOrigin(event.payload);
-    }
-  );
+    void listen<{ artSource?: string; artDataUrl?: string | null; blobPalette?: string[] }>(
+      "theme-origin",
+      (event) => {
+        applyThemeOrigin(event.payload);
+      }
+    );
 
-  void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
-    setTheme(theme);
-  });
+    void invoke<ThemeProfile>("get_theme_profile").then((theme) => {
+      setTheme(theme);
+    });
 
-  void invoke<{ artSource?: string; artDataUrl?: string | null; blobPalette?: string[] }>(
-    "get_theme_origin"
-  ).then((origin) => {
-    applyThemeOrigin(origin);
-  });
+    void invoke<{ artSource?: string; artDataUrl?: string | null; blobPalette?: string[] }>(
+      "get_theme_origin"
+    ).then((origin) => {
+      applyThemeOrigin(origin);
+    });
+  }
 
   const START_IN_OVERLAY_KEY = "splat.startInOverlay";
   const TELEMETRY_KEY = "splat.telemetryEnabled";
@@ -112,6 +144,7 @@ if (isRecordMode) {
   const AUDIO_SENSITIVITY_KEY = "splat.audioSensitivity";
   const TRACK_OFFSETS_KEY = "splat.trackOffsets.v1";
   const GLOBAL_OFFSET_KEY = "splat.globalOffsetMs";
+  const HIGH_REFRESH_FPS_KEY = "splat.highRefreshFps";
 
   function normalizeTrackKeyPart(raw: string): string {
     return raw
@@ -201,8 +234,8 @@ if (isRecordMode) {
 
   if (isOverlay) {
     stage.setOverlayPrefs(
-      loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4),
-      loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0)
+      loadNumPref(OVERLAY_SCALE_KEY, DEFAULT_SETTINGS.overlayScale, 0.7, 1.4),
+      loadNumPref(OVERLAY_INK_OPACITY_KEY, DEFAULT_SETTINGS.overlayInkOpacity, 0.0, 1.0)
     );
 
     const dragFrame = document.createElement("div");
@@ -343,16 +376,24 @@ if (isRecordMode) {
     });
 
     const audioAgc = createAudioAgc();
-    audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0));
+    audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, DEFAULT_SETTINGS.audioSensitivity, 0.35, 2.0));
+    let overlayHighRefresh = loadBoolPref(HIGH_REFRESH_FPS_KEY, DEFAULT_SETTINGS.highRefreshFps);
     window.addEventListener("storage", (e) => {
       if (e.key === AUDIO_SENSITIVITY_KEY) {
-        audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0));
+        audioAgc.setSensitivity(loadNumPref(AUDIO_SENSITIVITY_KEY, DEFAULT_SETTINGS.audioSensitivity, 0.35, 2.0));
+      } else if (e.key === HIGH_REFRESH_FPS_KEY) {
+        overlayHighRefresh = loadBoolPref(HIGH_REFRESH_FPS_KEY, DEFAULT_SETTINGS.highRefreshFps);
       }
     });
     let lastOverlayTickMs = performance.now();
     function tickOverlay(): void {
       try {
         const now = performance.now();
+        const minIntervalMs = overlayHighRefresh ? 7.5 : 15.0;
+        if (now - lastOverlayTickMs < minIntervalMs) {
+          requestAnimationFrame(tickOverlay);
+          return;
+        }
         const dt = Math.min(0.1, Math.max(0.001, (now - lastOverlayTickMs) / 1000));
         lastOverlayTickMs = now;
         const frame = getFrame();
@@ -376,21 +417,23 @@ if (isRecordMode) {
   } else {
     let overlayEnabled = false;
     let overlayLocked = true;
-    let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, false);
-    let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, 1.0, 0.7, 1.4);
-    let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, 0.78, 0.0, 1.0);
-    let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, 0.8, 0.35, 2.0);
-    let lastKnownGlobalOffset = loadNumPref(GLOBAL_OFFSET_KEY, 0, -2000, 2000);
+    let startInOverlay = loadBoolPref(START_IN_OVERLAY_KEY, DEFAULT_SETTINGS.startInOverlay);
+    let overlayScale = loadNumPref(OVERLAY_SCALE_KEY, DEFAULT_SETTINGS.overlayScale, 0.7, 1.4);
+    let overlayInkOpacity = loadNumPref(OVERLAY_INK_OPACITY_KEY, DEFAULT_SETTINGS.overlayInkOpacity, 0.0, 1.0);
+    let audioSensitivity = loadNumPref(AUDIO_SENSITIVITY_KEY, DEFAULT_SETTINGS.audioSensitivity, 0.35, 2.0);
+    let highRefreshFps = loadBoolPref(HIGH_REFRESH_FPS_KEY, DEFAULT_SETTINGS.highRefreshFps);
+    let lastKnownGlobalOffset = loadNumPref(GLOBAL_OFFSET_KEY, DEFAULT_SETTINGS.globalOffsetMs, -2000, 2000);
     let activeTrackKey: string | null = null;
     let lastAppliedTrackKey: string | null = null;
     let hasTrackOffsetOverride = false;
 
     const debugHud = createDebugHud(root);
-    if (loadBoolPref(TELEMETRY_KEY, false)) {
+    if (loadBoolPref(TELEMETRY_KEY, DEFAULT_SETTINGS.telemetryEnabled)) {
       debugHud.setVisible(true);
     }
 
     const pushOverlayPrefs = () => {
+      if (!isTauriRuntime) return;
       void invoke("set_overlay_prefs", {
         scale: overlayScale,
         inkOpacity: overlayInkOpacity,
@@ -399,10 +442,12 @@ if (isRecordMode) {
       });
     };
 
-    void listen<{ enabled: boolean; locked: boolean }>("overlay-state-changed", (event) => {
-      overlayEnabled = event.payload.enabled;
-      overlayLocked = event.payload.locked;
-    });
+    if (isTauriRuntime) {
+      void listen<{ enabled: boolean; locked: boolean }>("overlay-state-changed", (event) => {
+        overlayEnabled = event.payload.enabled;
+        overlayLocked = event.payload.locked;
+      });
+    }
 
     const setStatus = (note: string) => {
       debugHud.setStatusNote(note);
@@ -410,13 +455,21 @@ if (isRecordMode) {
     };
 
     const applyTrackOffsetDelta = (deltaMs: number) => {
-      if (deltaMs === 0) return;
+      if (!isTauriRuntime || deltaMs === 0) return;
       void invoke<number>("nudge_offset", { deltaMs }).catch(() => {
         // ignore if command fails while closing
       });
     };
 
     const nudgeOffset = (scope: OffsetScope, deltaMs: number) => {
+      if (!isTauriRuntime) {
+        if (scope === "global") {
+          lastKnownGlobalOffset = Math.max(-2000, Math.min(2000, lastKnownGlobalOffset + deltaMs));
+          savePref(GLOBAL_OFFSET_KEY, String(lastKnownGlobalOffset));
+        }
+        setStatus("desktop app only");
+        return;
+      }
       if (scope === "global") {
         void invoke<[number, number]>("nudge_global_offset", { deltaMs }).then(
           ([globalOffset, total]) => {
@@ -474,6 +527,10 @@ if (isRecordMode) {
     };
 
     const reloadSample = () => {
+      if (!isTauriRuntime) {
+        setStatus("desktop app only");
+        return;
+      }
       void invoke<string>("reload_sample_lrc")
         .then((msg) => setStatus(msg))
         .catch((err) => setStatus(`reload error: ${String(err)}`));
@@ -481,6 +538,10 @@ if (isRecordMode) {
 
     const settingsSidebar = createSettingsSidebar(root, {
       onToggleOverlay: () => {
+        if (!isTauriRuntime) {
+          setStatus("desktop app only");
+          return;
+        }
         const target = !overlayEnabled;
         void invoke<boolean>("set_overlay_enabled", { enabled: target })
           .then((actual) => {
@@ -497,7 +558,7 @@ if (isRecordMode) {
           });
       },
       onToggleOverlayLock: () => {
-        if (!overlayEnabled) return;
+        if (!isTauriRuntime || !overlayEnabled) return;
         const targetLocked = !overlayLocked;
         void invoke<boolean>("set_overlay_locked", { locked: targetLocked })
           .then((actualLocked) => {
@@ -528,7 +589,7 @@ if (isRecordMode) {
         pushOverlayPrefs();
       },
       onSnapOverlay: (preset) => {
-        if (!overlayEnabled) return;
+        if (!isTauriRuntime || !overlayEnabled) return;
         void invoke("snap_overlay", { preset })
           .then(() => {
             setStatus(`overlay snap: ${preset}`);
@@ -547,6 +608,22 @@ if (isRecordMode) {
       onToggleZoom: () => {
         const enabled = stage.toggleZoom();
         setStatus(`zoom: ${enabled ? "on" : "off"}`);
+      },
+      onToggleCameraOnThrees: () => {
+        const onThrees = stage.toggleCameraOnThrees();
+        setStatus(`camera: ${onThrees ? "on 3s" : "normal"}`);
+      },
+      onChangeCameraZoomDepth: (depth) => {
+        stage.setCameraZoomDepth(depth);
+      },
+      onChangeCameraTiltStrength: (strength) => {
+        stage.setCameraTiltStrength(strength);
+      },
+      onChangeCameraFollowX: (mult) => {
+        stage.setCameraFollowX(mult);
+      },
+      onChangeCameraFollowY: (mult) => {
+        stage.setCameraFollowY(mult);
       },
       onSelectTransitionMode: (mode) => {
         stage.setTransitionMode(mode);
@@ -567,6 +644,11 @@ if (isRecordMode) {
       onToggleIcons: () => {
         const enabled = stage.toggleIcons();
         setStatus(`icons: ${enabled ? "on" : "off"}`);
+      },
+      onToggleHighRefreshFps: () => {
+        highRefreshFps = !highRefreshFps;
+        savePref(HIGH_REFRESH_FPS_KEY, String(highRefreshFps));
+        setStatus(`frame rate: ${highRefreshFps ? "120 fps" : "60 fps"}`);
       },
       onSelectPresetMode: (mode) => {
         stage.setPresetMode(mode);
@@ -605,12 +687,226 @@ if (isRecordMode) {
       onCheckOrInstallUpdate: () => {
         void runUpdateAction();
       },
+      onResetAllSettings: () => {
+        stage.resetSettingsToDefaults();
+        startInOverlay = DEFAULT_SETTINGS.startInOverlay;
+        overlayScale = DEFAULT_SETTINGS.overlayScale;
+        overlayInkOpacity = DEFAULT_SETTINGS.overlayInkOpacity;
+        audioSensitivity = DEFAULT_SETTINGS.audioSensitivity;
+        highRefreshFps = DEFAULT_SETTINGS.highRefreshFps;
+        lastKnownGlobalOffset = DEFAULT_SETTINGS.globalOffsetMs;
+        savePref(START_IN_OVERLAY_KEY, String(startInOverlay));
+        savePref(OVERLAY_SCALE_KEY, overlayScale.toFixed(2));
+        savePref(OVERLAY_INK_OPACITY_KEY, overlayInkOpacity.toFixed(2));
+        savePref(AUDIO_SENSITIVITY_KEY, audioSensitivity.toFixed(2));
+        savePref(HIGH_REFRESH_FPS_KEY, String(highRefreshFps));
+        savePref(GLOBAL_OFFSET_KEY, String(lastKnownGlobalOffset));
+        audioAgc.setSensitivity(audioSensitivity);
+        stage.setOverlayPrefs(overlayScale, overlayInkOpacity);
+        if (debugHud.isVisible() !== DEFAULT_SETTINGS.telemetryEnabled) {
+          debugHud.toggle();
+        }
+        savePref(TELEMETRY_KEY, String(DEFAULT_SETTINGS.telemetryEnabled));
+        try {
+          window.localStorage.removeItem(TRACK_OFFSETS_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        hasTrackOffsetOverride = false;
+        setOffsetAbsolute("global", DEFAULT_SETTINGS.globalOffsetMs);
+        setStatus("settings reset to defaults");
+      },
+      onSelectSourceMode: (mode) => {
+        void selectSourceMode(mode);
+      },
+      onLoadYoutubeUrl: (url) => {
+        void loadYoutubeUrl(url);
+      },
+      onYtTogglePlay: () => {
+        if (ytIndex < 0) return;
+        if (ytAudio.paused) {
+          void ytAudio.play().catch((err) => {
+            ytStatus = `play error: ${String(err)}`;
+            pushYtUiState();
+          });
+        } else {
+          ytAudio.pause();
+        }
+        reportYtPlaybackNow();
+      },
+      onYtPrev: () => {
+        if (ytIndex > 0) void loadYtIndex(ytIndex - 1);
+      },
+      onYtNext: () => {
+        if (ytIndex + 1 < ytQueue.length) void loadYtIndex(ytIndex + 1);
+      },
+      onYtSeek: (timeMs) => {
+        if (Number.isFinite(ytAudio.duration) && ytAudio.duration > 0) {
+          ytAudio.currentTime = Math.max(0, Math.min(ytAudio.duration, timeMs / 1000));
+          reportYtPlaybackNow();
+        }
+      },
+      onYtSelectTrack: (idx) => {
+        if (idx >= 0 && idx < ytQueue.length) void loadYtIndex(idx);
+      },
+    });
+
+    interface YtTrackItem extends YtTrackView {
+      url: string;
+      thumbnailUrl: string | null;
+    }
+
+    let sourceMode: SourceMode = "live";
+    let ytQueue: YtTrackItem[] = [];
+    let ytPlaylistTitle: string | null = null;
+    let ytIndex = -1;
+    let ytLoading = false;
+    let ytStatus = "";
+    let ytDurationMs = 0;
+    let ytLastReportMs = 0;
+
+    const ytAudio = new Audio();
+    ytAudio.preload = "auto";
+
+    const pushYtUiState = () => {
+      const liveDur =
+        Number.isFinite(ytAudio.duration) && ytAudio.duration > 0
+          ? Math.round(ytAudio.duration * 1000)
+          : ytDurationMs;
+      settingsSidebar.setYoutubeState({
+        mode: sourceMode,
+        loading: ytLoading,
+        status: ytStatus,
+        playlistTitle: ytPlaylistTitle,
+        tracks: ytQueue,
+        activeIndex: ytIndex,
+        isPlaying: !ytAudio.paused && !ytAudio.ended,
+        timeMs: Math.round((ytAudio.currentTime || 0) * 1000),
+        durationMs: liveDur,
+      });
+    };
+
+    const reportYtPlaybackNow = () => {
+      if (!isTauriRuntime || sourceMode !== "youtube") return;
+      const active = ytQueue[ytIndex];
+      void invoke("yt_report_playback", {
+        timeMs: Math.round((ytAudio.currentTime || 0) * 1000),
+        isPlaying: !ytAudio.paused && !ytAudio.ended,
+        title: active?.title ?? "",
+        artist: active?.artist ?? "",
+      }).catch(() => {});
+      pushYtUiState();
+    };
+
+    const selectSourceMode = async (mode: SourceMode) => {
+      if (!isTauriRuntime) {
+        setStatus("desktop app only");
+        return;
+      }
+      sourceMode = mode;
+      if (mode === "live") {
+        ytAudio.pause();
+        ytStatus = "Switched back to live audio.";
+        await invoke("set_source_mode", { mode: "live" }).catch(() => {});
+        setStatus("source: live audio");
+      } else {
+        await invoke("set_source_mode", { mode: "youtube" }).catch(() => {});
+        setStatus("source: youtube");
+      }
+      pushYtUiState();
+    };
+
+    const loadYtIndex = async (idx: number) => {
+      const track = ytQueue[idx];
+      if (!isTauriRuntime || !track) return;
+      ytIndex = idx;
+      ytLoading = true;
+      ytStatus = `Loading ${track.title}...`;
+      ytDurationMs = track.durationMs;
+      sourceMode = "youtube";
+      pushYtUiState();
+      try {
+        const loaded = await invoke<{
+          audioUrl: string;
+          title: string;
+          artist: string;
+          album: string;
+          durationMs: number;
+          lyricLines: number;
+          lyricSource: string;
+        }>("yt_load_track", {
+          videoId: track.videoId,
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          durationMs: track.durationMs,
+          thumbnailUrl: track.thumbnailUrl,
+        });
+        ytDurationMs = loaded.durationMs || track.durationMs;
+        ytAudio.src = loaded.audioUrl;
+        ytAudio.currentTime = 0;
+        await ytAudio.play().catch((err) => {
+          ytStatus = `Loaded (click Play): ${String(err)}`;
+        });
+        ytStatus =
+          loaded.lyricLines > 0
+            ? `Lyrics: ${loaded.lyricSource} (${loaded.lyricLines} lines)`
+            : "Playing (no synced lyrics found)";
+        setStatus(`yt: ${loaded.title}`);
+        reportYtPlaybackNow();
+      } catch (err) {
+        ytStatus = `Error: ${String(err)}`;
+        setStatus("yt load error");
+      } finally {
+        ytLoading = false;
+        pushYtUiState();
+      }
+    };
+
+    const loadYoutubeUrl = async (url: string) => {
+      if (!isTauriRuntime) {
+        ytStatus = "YouTube source requires the desktop app.";
+        pushYtUiState();
+        return;
+      }
+      ytLoading = true;
+      ytStatus = "Resolving URL with yt-dlp...";
+      pushYtUiState();
+      try {
+        const res = await invoke<{
+          playlistTitle: string | null;
+          tracks: YtTrackItem[];
+        }>("yt_resolve_url", { url });
+        ytPlaylistTitle = res.playlistTitle;
+        ytQueue = res.tracks;
+        ytIndex = -1;
+        await loadYtIndex(0);
+      } catch (err) {
+        ytStatus = `Error: ${String(err)}`;
+        ytLoading = false;
+        pushYtUiState();
+      }
+    };
+
+    ytAudio.addEventListener("play", reportYtPlaybackNow);
+    ytAudio.addEventListener("pause", reportYtPlaybackNow);
+    ytAudio.addEventListener("seeked", reportYtPlaybackNow);
+    ytAudio.addEventListener("ended", () => {
+      if (sourceMode === "youtube" && ytIndex + 1 < ytQueue.length) {
+        void loadYtIndex(ytIndex + 1);
+      } else {
+        reportYtPlaybackNow();
+      }
     });
 
     let pendingUpdate: PendingUpdate | null = null;
     let updateBusy = false;
 
     const runUpdateAction = async () => {
+      if (!isTauriRuntime) {
+        setStatus("desktop app only");
+        return;
+      }
       if (updateBusy) return;
       updateBusy = true;
       try {
@@ -645,7 +941,17 @@ if (isRecordMode) {
       }
     };
 
-    if (!isRecordMode) {
+    if (isTauriRuntime) {
+      void invoke<{ url: string; port: number; clients: number }>("get_companion_info")
+        .then((info) => {
+          settingsSidebar.setCompanionUrl(info.url);
+        })
+        .catch(() => {
+          // ignore if unavailable
+        });
+    }
+
+    if (isTauriRuntime && !isRecordMode) {
       window.setTimeout(() => {
         if (updateBusy || pendingUpdate) return;
         void checkForSplatUpdate()
@@ -662,13 +968,94 @@ if (isRecordMode) {
       }, 4000);
     }
 
-    if (startInOverlay) {
+    if (isTauriRuntime && startInOverlay) {
       void invoke<boolean>("set_overlay_enabled", { enabled: true })
         .then((actual) => {
           overlayEnabled = actual;
           if (actual) pushOverlayPrefs();
         })
         .catch((err) => setStatus(`overlay auto-start error: ${String(err)}`));
+    }
+
+    if (!isTauriRuntime) {
+      // Connect to the desktop Splat app's LAN WebSocket companion relay on port 1421.
+      // Only fall back to Effects Showcase if PC connection isn't established within 1.5s.
+      const wsProto = window.location.protocol === "https:" ? "wss" : "ws";
+      const wsUrl = `${wsProto}://${window.location.hostname}:1421/ws`;
+      let connectedOnce = false;
+      let fallbackTimer: number | null = window.setTimeout(() => {
+        if (!connectedOnce && !showcase.isActive()) {
+          showcase.start();
+          stage.setBlobPalette(SHOWCASE_BLOB_PALETTE);
+          setStatus("web preview: effects showcase (PC offline)");
+        }
+      }, 1500);
+      let reconnectTimer: number | null = null;
+
+      const connectCompanion = () => {
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(wsUrl);
+        } catch {
+          reconnectTimer = window.setTimeout(connectCompanion, 2500);
+          return;
+        }
+        ws.addEventListener("open", () => {
+          connectedOnce = true;
+          if (fallbackTimer !== null) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+          }
+          if (showcase.isActive()) {
+            showcase.stop();
+            stage.setBlobPalette(liveBlobPalette);
+          }
+          setStatus("connected to PC");
+        });
+        ws.addEventListener("message", (event) => {
+          if (typeof event.data !== "string") return;
+          try {
+            const msg = JSON.parse(event.data) as {
+              type?: string;
+              frame?: SyncFrame;
+              bands?: AudioBands;
+              payload?: unknown;
+            };
+            if (msg.type === "tick" && msg.frame && msg.bands) {
+              setFrame(msg.frame);
+              setBands(msg.bands);
+            } else if (msg.type === "theme-profile" && msg.payload) {
+              setTheme(msg.payload as ThemeProfile);
+            } else if (msg.type === "theme-origin" && msg.payload) {
+              applyThemeOrigin(
+                msg.payload as {
+                  artSource?: string;
+                  artDataUrl?: string | null;
+                  blobPalette?: string[];
+                }
+              );
+            } else if (msg.type === "lyric-origin" && msg.payload) {
+              stage.setIsYoutubeTranscript(
+                Boolean((msg.payload as { isYoutubeTranscript?: boolean }).isYoutubeTranscript)
+              );
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        });
+        ws.addEventListener("close", () => {
+          if (connectedOnce) {
+            setStatus("reconnecting to PC...");
+          }
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(connectCompanion, 2500);
+        });
+        ws.addEventListener("error", () => {
+          ws.close();
+        });
+      };
+
+      connectCompanion();
     }
 
     window.addEventListener("keydown", (event) => {
@@ -742,9 +1129,18 @@ if (isRecordMode) {
     function tick(): void {
       try {
         const now = performance.now();
+        const minIntervalMs = highRefreshFps ? 7.5 : 15.0;
+        if (now - lastTickMs < minIntervalMs) {
+          requestAnimationFrame(tick);
+          return;
+        }
         const dt = Math.min(0.1, Math.max(0.001, (now - lastTickMs) / 1000));
         lastTickMs = now;
         const sample = showcase.isActive() ? showcase.sample(dt) : null;
+        if (sourceMode === "youtube" && !sample && now - ytLastReportMs >= 200) {
+          ytLastReportMs = now;
+          reportYtPlaybackNow();
+        }
         const frame = sample ? sample.frame : getFrame();
         const bands = sample ? sample.bands : getBands();
         const theme = sample ? sample.theme : getTheme();
@@ -800,11 +1196,17 @@ if (isRecordMode) {
           hasTrackOffsetOverride,
           nsfwEnabled: stageInfo.nsfwEnabled,
           zoomEnabled: stageInfo.zoomEnabled,
+          cameraOnThrees: stageInfo.cameraOnThrees,
+          cameraZoomDepth: stageInfo.cameraZoomDepth,
+          cameraTiltStrength: stageInfo.cameraTiltStrength,
+          cameraFollowX: stageInfo.cameraFollowX,
+          cameraFollowY: stageInfo.cameraFollowY,
           transitionMode: stageInfo.transitionMode,
           inkEnabled,
           blobSize: stage.getBlobSize(),
           audioSensitivity,
           iconsEnabled,
+          highRefreshFps,
           presetMode,
           spokenWordMode: stage.getSpokenWordMode(),
           fontId: activeFont.id,

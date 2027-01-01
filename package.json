@@ -1,10 +1,11 @@
 {
   "name": "splat",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:phone": "node scripts/dev-phone.mjs",
     "build:icons": "node scripts/build-icon-index.mjs",
     "record:demo": "node scripts/record-demo.mjs",
     "build": "tsc && vite build",

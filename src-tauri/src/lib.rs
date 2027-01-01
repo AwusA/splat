@@ -2,12 +2,14 @@ mod aligner_bridge;
 mod artwork;
 mod audio;
 mod clock;
+mod companion;
 mod lrclib;
 mod lyrics;
 mod models;
 mod overlay_luma;
 mod palette;
 mod youtube;
+mod yt_source;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -202,6 +204,9 @@ struct AppState {
     lyrics: Arc<Mutex<LyricState>>,
     theme: Arc<Mutex<ThemeProfile>>,
     theme_origin: Arc<Mutex<ThemeOriginPayload>>,
+    companion: companion::CompanionHub,
+    youtube_mode: Arc<AtomicBool>,
+    yt_playback: Arc<Mutex<yt_source::YtPlaybackState>>,
     overlay_bounds: Arc<Mutex<Option<SavedOverlayBounds>>>,
     overlay_locked: Arc<AtomicBool>,
     _bands: Arc<Mutex<AudioBands>>,
@@ -281,6 +286,203 @@ fn get_theme_origin(state: State<'_, AppState>) -> ThemeOriginPayload {
         .lock()
         .map(|o| o.clone())
         .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_companion_info(state: State<'_, AppState>) -> companion::CompanionInfo {
+    state.companion.info()
+}
+
+#[tauri::command]
+fn set_source_mode(mode: String, state: State<'_, AppState>) -> bool {
+    let is_yt = mode.eq_ignore_ascii_case("youtube");
+    state.youtube_mode.store(is_yt, Ordering::Release);
+    if !is_yt {
+        if let Ok(mut p) = state.yt_playback.lock() {
+            p.is_playing = false;
+            p.updated_at = Instant::now();
+        }
+    }
+    eprintln!("[source] mode={}", if is_yt { "youtube" } else { "live" });
+    is_yt
+}
+
+#[tauri::command]
+async fn yt_resolve_url(url: String) -> Result<yt_source::YtQueueResult, String> {
+    tokio::task::spawn_blocking(move || yt_source::resolve_youtube_url(&url))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+fn yt_report_playback(
+    time_ms: i64,
+    is_playing: bool,
+    title: String,
+    artist: String,
+    state: State<'_, AppState>,
+) {
+    if let Ok(mut p) = state.yt_playback.lock() {
+        p.time_ms = time_ms.max(0);
+        p.is_playing = is_playing;
+        if !title.is_empty() {
+            p.title = title;
+        }
+        if !artist.is_empty() {
+            p.artist = artist;
+        }
+        p.updated_at = Instant::now();
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn yt_load_track(
+    video_id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_ms: i64,
+    thumbnail_url: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<yt_source::YtLoadedTrack, String> {
+    state.youtube_mode.store(true, Ordering::Release);
+    if let Ok(mut p) = state.yt_playback.lock() {
+        p.time_ms = 0;
+        p.is_playing = false;
+        p.title = title.clone();
+        p.artist = artist.clone();
+        p.updated_at = Instant::now();
+    }
+
+    let vid_for_stream = video_id.clone();
+    let audio_url =
+        tokio::task::spawn_blocking(move || yt_source::resolve_audio_stream_url(&vid_for_stream))
+            .await
+            .map_err(|e| format!("Task join error: {e}"))??;
+
+    let client = build_http_client();
+    let duration_secs = (duration_ms.max(0) / 1000) as u64;
+
+    // Fetch artwork thumbnail (direct URL -> cache -> iTunes fallback)
+    let mut art_bytes: Option<Vec<u8>> = None;
+    if let Some(ref thumb_url) = thumbnail_url {
+        if let Ok(resp) = client.get(thumb_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(b) = resp.bytes().await {
+                    if !b.is_empty() {
+                        art_bytes = Some(b.to_vec());
+                    }
+                }
+            }
+        }
+    }
+    if art_bytes.is_none() {
+        art_bytes = load_artwork_from_cache(&artwork_cache_dir(), &artist, &title, &album);
+    }
+    if art_bytes.is_none() && !artist.is_empty() {
+        art_bytes = fetch_artwork_fallback(&client, &artist, &title, &album).await;
+    }
+    if let Some(ref b) = art_bytes {
+        let _ = save_artwork_to_cache(&artwork_cache_dir(), &artist, &title, &album, b);
+    }
+
+    let (new_theme, blob_palette, art_source, art_data_url) =
+        extract_theme_with_palette(art_bytes.as_deref());
+    if let Ok(mut t) = state.theme.lock() {
+        *t = new_theme.clone();
+    }
+    let origin = ThemeOriginPayload {
+        art_source: art_source.to_string(),
+        art_data_url,
+        blob_palette,
+    };
+    if let Ok(mut o) = state.theme_origin.lock() {
+        *o = origin.clone();
+    }
+    let _ = app.emit("theme-profile", &new_theme);
+    let _ = app.emit("theme-origin", &origin);
+    state.companion.broadcast_theme(&new_theme);
+    state.companion.broadcast_origin(&origin);
+
+    // Reset lyrics for the selected track and restore saved per-track offset
+    let key = cache_key(&artist, &title, duration_secs);
+    let saved_track_offset = load_track_offset(&offsets_file_path(), &key);
+    if let Ok(mut l) = state.lyrics.lock() {
+        l.lyrics = ParsedLyrics::default();
+        l.source = LyricSource::None;
+        l.track_offset_ms = saved_track_offset;
+        l.recompute_offset();
+        l.active_cache_key = Some(key);
+        l.active_track = Some((artist.clone(), title.clone(), duration_secs));
+        l.dirty_cache = false;
+    }
+
+    let req_id = state._req_guard.next_id();
+    let cache = cache_dir();
+    let mut lyric_lines = 0usize;
+    let mut lyric_source = "none".to_string();
+    let mut is_youtube = false;
+
+    if let Some((cached, cached_yt)) = load_from_cache(&cache, &artist, &title, duration_secs) {
+        if state._req_guard.is_current(req_id) {
+            lyric_lines = cached.lines.len();
+            lyric_source = "cache".to_string();
+            is_youtube = cached_yt;
+            if let Ok(mut l) = state.lyrics.lock() {
+                l.lyrics = cached;
+                l.source = LyricSource::Cache;
+            }
+        }
+    } else {
+        let mut fetched = fetch_lrclib(&client, &artist, &title, &album, duration_secs).await;
+        if fetched.is_none() && state._req_guard.is_current(req_id) {
+            fetched = youtube::fetch_youtube_transcript_lrc(
+                &client,
+                req_id,
+                &artist,
+                &title,
+                duration_secs,
+            )
+            .await;
+            is_youtube = fetched.is_some();
+        }
+        if let Some(raw_lrc) = fetched {
+            let parsed = parse_lrc(&raw_lrc);
+            if !parsed.lines.is_empty() && state._req_guard.is_current(req_id) {
+                let _ = save_to_cache(
+                    &cache,
+                    &artist,
+                    &title,
+                    duration_secs,
+                    &raw_lrc,
+                );
+                lyric_lines = parsed.lines.len();
+                lyric_source = if is_youtube { "youtube" } else { "lrclib" }.to_string();
+                if let Ok(mut l) = state.lyrics.lock() {
+                    l.lyrics = parsed;
+                    l.source = LyricSource::Lrclib;
+                }
+            }
+        }
+    }
+
+    let _ = app.emit(
+        "lyric-origin",
+        serde_json::json!({ "isYoutubeTranscript": is_youtube }),
+    );
+    state.companion.broadcast_lyric_origin(is_youtube);
+
+    Ok(yt_source::YtLoadedTrack {
+        audio_url,
+        title,
+        artist,
+        album,
+        duration_ms,
+        lyric_lines,
+        lyric_source,
+    })
 }
 
 fn apply_overlay_enabled(
@@ -683,6 +885,9 @@ pub fn run() {
     let ring = Arc::new(Mutex::new(AudioRingBuffer::new(RING_BUFFER_CAPACITY)));
     let req_guard = RequestGuard::new();
     let aligner_shared = AlignerSharedState::new();
+    let companion = companion::CompanionHub::new();
+    let youtube_mode = Arc::new(AtomicBool::new(false));
+    let yt_playback = Arc::new(Mutex::new(yt_source::YtPlaybackState::default()));
 
     let (track_tx, track_rx) = mpsc::channel::<GsmtcEvent>();
 
@@ -692,6 +897,9 @@ pub fn run() {
         lyrics: Arc::clone(&lyrics),
         theme: Arc::clone(&theme),
         theme_origin: Arc::clone(&theme_origin),
+        companion: companion.clone(),
+        youtube_mode: Arc::clone(&youtube_mode),
+        yt_playback: Arc::clone(&yt_playback),
         overlay_bounds: Arc::clone(&overlay_bounds),
         overlay_locked: Arc::clone(&overlay_locked),
         _bands: Arc::clone(&bands),
@@ -713,6 +921,12 @@ pub fn run() {
     );
     let aligner_emit = aligner_shared.clone();
 
+    let companion_for_setup = companion.clone();
+    let companion_for_fetch = companion.clone();
+    let companion_for_emit = companion.clone();
+    let youtube_mode_for_fetch = Arc::clone(&youtube_mode);
+    let youtube_mode_for_emit = Arc::clone(&youtube_mode);
+    let yt_playback_for_emit = Arc::clone(&yt_playback);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .manage(app_state)
@@ -773,6 +987,11 @@ pub fn run() {
             nudge_global_offset,
             get_theme_profile,
             get_theme_origin,
+            get_companion_info,
+            set_source_mode,
+            yt_resolve_url,
+            yt_load_track,
+            yt_report_playback,
             set_overlay_enabled,
             set_overlay_locked,
             set_overlay_position,
@@ -868,6 +1087,9 @@ pub fn run() {
             // Start WASAPI loopback capture on its dedicated high-priority thread.
             spawn_wasapi_loopback(Arc::clone(&ring), Arc::clone(&rms_bits), Arc::clone(&bands));
 
+            // Start LAN Phone Companion HTTP + WebSocket relay on port 1421.
+            companion_for_setup.start(app.app_handle().clone());
+
             // Start GSMTC watcher thread.
             spawn_gsmtc_watcher(Arc::clone(&clock), Arc::clone(&track), track_tx);
 
@@ -925,6 +1147,8 @@ pub fn run() {
                     );
                     let _ = handle.emit("theme-profile", &new_theme);
                     let _ = handle.emit("theme-origin", &origin);
+                    companion_for_fetch.broadcast_theme(&new_theme);
+                    companion_for_fetch.broadcast_origin(&origin);
                     art_source
                 };
 
@@ -934,6 +1158,9 @@ pub fn run() {
                 let mut active_art_id: u64 = 0;
 
                 while let Some(evt) = async_rx.recv().await {
+                    if youtube_mode_for_fetch.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let info = match evt {
                         GsmtcEvent::ThumbnailUpdated {
                             generation,
@@ -1039,6 +1266,7 @@ pub fn run() {
                             let theme_c = Arc::clone(&theme_for_fetch);
                             let origin_c = Arc::clone(&theme_origin_for_fetch);
                             let handle_c = handle_for_theme.clone();
+                            let companion_c = companion_for_fetch.clone();
                             let artist_c = info.artist.clone();
                             let title_c = info.title.clone();
                             let album_c = info.album.clone();
@@ -1099,6 +1327,8 @@ pub fn run() {
                                 );
                                 let _ = handle_c.emit("theme-profile", &new_theme);
                                 let _ = handle_c.emit("theme-origin", &origin);
+                                companion_c.broadcast_theme(&new_theme);
+                                companion_c.broadcast_origin(&origin);
                             });
                         }
                     }
@@ -1124,6 +1354,7 @@ pub fn run() {
                         "lyric-origin",
                         serde_json::json!({ "isYoutubeTranscript": false }),
                     );
+                    companion_for_fetch.broadcast_lyric_origin(false);
 
                     let cache = cache_dir();
                     // Tier 1: disk cache
@@ -1141,6 +1372,7 @@ pub fn run() {
                                 "lyric-origin",
                                 serde_json::json!({ "isYoutubeTranscript": is_youtube }),
                             );
+                            companion_for_fetch.broadcast_lyric_origin(is_youtube);
                             if let Ok(mut l) = lyrics_for_fetch.lock() {
                                 l.lyrics = cached;
                                 l.source = LyricSource::Cache;
@@ -1154,6 +1386,7 @@ pub fn run() {
                     let lyrics_ref = Arc::clone(&lyrics_for_fetch);
                     let guard_ref = guard_for_fetch.clone();
                     let handle_for_origin = handle_for_theme.clone();
+                    let companion_for_origin = companion_for_fetch.clone();
                     tauri::async_runtime::spawn(async move {
                         let mut fetched = fetch_lrclib(
                             &client,
@@ -1213,6 +1446,7 @@ pub fn run() {
                                         "lyric-origin",
                                         serde_json::json!({ "isYoutubeTranscript": from_youtube }),
                                     );
+                                    companion_for_origin.broadcast_lyric_origin(from_youtube);
                                     if let Ok(mut l) = lyrics_ref.lock() {
                                         l.lyrics = parsed;
                                         l.source = LyricSource::Lrclib;
@@ -1242,15 +1476,29 @@ pub fn run() {
                 loop {
                     ticker.tick().await;
                     let now = Instant::now();
-                    let (time_ms, is_playing, anchor_drift_ms) = match clock_emit.lock() {
-                        Ok(c) => (c.now_ms(now), c.is_playing, c.anchor_drift_ms),
-                        Err(_) => (0, false, 0),
-                    };
-
-                    let (track_title, artist) = match track_emit.lock() {
-                        Ok(t) => (t.title.clone(), t.artist.clone()),
-                        Err(_) => (String::new(), String::new()),
-                    };
+                    let (time_ms, is_playing, anchor_drift_ms, track_title, artist) =
+                        if youtube_mode_for_emit.load(Ordering::Acquire) {
+                            match yt_playback_for_emit.lock() {
+                                Ok(p) => (
+                                    p.now_ms(now),
+                                    p.is_playing,
+                                    0,
+                                    p.title.clone(),
+                                    p.artist.clone(),
+                                ),
+                                Err(_) => (0, false, 0, String::new(), String::new()),
+                            }
+                        } else {
+                            let (t_ms, playing, drift) = match clock_emit.lock() {
+                                Ok(c) => (c.now_ms(now), c.is_playing, c.anchor_drift_ms),
+                                Err(_) => (0, false, 0),
+                            };
+                            let (tt, art) = match track_emit.lock() {
+                                Ok(t) => (t.title.clone(), t.artist.clone()),
+                                Err(_) => (String::new(), String::new()),
+                            };
+                            (t_ms, playing, drift, tt, art)
+                        };
 
                     let rms = f32::from_bits(rms_emit.load(Ordering::Acquire));
                     let current_bands = match bands_emit.lock() {
@@ -1303,6 +1551,7 @@ pub fn run() {
 
                     let _ = handle.emit("sync-frame", &frame);
                     let _ = handle.emit("audio-bands", &current_bands);
+                    companion_for_emit.broadcast_tick(&frame, &current_bands);
                 }
             });
 

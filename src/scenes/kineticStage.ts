@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from "../config/defaultSettings";
 import {
   matchColorWord,
   resolveColorWordTint,
@@ -70,6 +71,12 @@ import {
   computeBlobAbsorbState,
   createArtAbsorb,
 } from "./artAbsorb";
+import {
+  TITLE_ABSORB_DELAY_SEC,
+  TITLE_ABSORB_TOTAL_SEC,
+  computeTitleAbsorbSwell,
+  createTitleAbsorb,
+} from "./titleAbsorb";
 import { createBlobMelt } from "./blobMelt";
 import { createDropBacklight, createDropDetector } from "./dropBacklight";
 import { createInkBlob } from "./inkBlob";
@@ -111,6 +118,11 @@ export interface KineticStageInfo {
   transitionMode: TransitionMode;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
+  cameraOnThrees: boolean;
+  cameraZoomDepth: number;
+  cameraTiltStrength: number;
+  cameraFollowX: number;
+  cameraFollowY: number;
   driftDirection: DriftDirection;
   driftPhrase: string;
   driftStatus: "none" | "armed" | "active";
@@ -154,6 +166,17 @@ export interface KineticStage {
   isNsfwEnabled(): boolean;
   toggleZoom(): boolean;
   isZoomEnabled(): boolean;
+  toggleCameraOnThrees(): boolean;
+  isCameraOnThrees(): boolean;
+  setCameraZoomDepth(depth: number): void;
+  getCameraZoomDepth(): number;
+  setCameraTiltStrength(strength: number): void;
+  getCameraTiltStrength(): number;
+  setCameraFollowX(mult: number): void;
+  getCameraFollowX(): number;
+  setCameraFollowY(mult: number): void;
+  getCameraFollowY(): number;
+  resetSettingsToDefaults(): void;
   setOverlayBackdropBright(isBright: boolean): void;
   setOverlayPrefs(scale: number, inkOpacity: number): void;
   toggleOverlayTextBacking(): boolean;
@@ -285,6 +308,11 @@ const TRANSITION_ORDER: readonly TransitionMode[] = ["blob-melt", "fade", "wipe"
 const BLOB_MELT_DUR_SEC = 0.58;
 const NSFW_STORAGE_KEY = "lyrics.nsfwEnabled";
 const ZOOM_STORAGE_KEY = "lyrics.zoomEnabled";
+const CAMERA_ON_THREES_STORAGE_KEY = "splat.cameraOnThrees";
+const CAMERA_ZOOM_DEPTH_STORAGE_KEY = "splat.cameraZoomDepth";
+const CAMERA_TILT_STRENGTH_STORAGE_KEY = "splat.cameraTiltStrength";
+const CAMERA_FOLLOW_X_STORAGE_KEY = "splat.cameraFollowX";
+const CAMERA_FOLLOW_Y_STORAGE_KEY = "splat.cameraFollowY";
 const INK_STORAGE_KEY = "splat.inkEnabled";
 const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
@@ -356,8 +384,10 @@ const INTRO_TITLE_DELAY_MS = 1_500;
 const ICON_COOLDOWN_SEC = 3.0;
 const FOCAL_ZOOM_COOLDOWN_SEC = 8.0;
 const FOCAL_SENTIMENT_THRESHOLD = 0.45;
-const FOCAL_ATTACK_SEC = 0.32;
-const FOCAL_RELEASE_SEC = 0.54;
+const FOCAL_ANTICIPATION_SEC = 0.24;
+const FOCAL_ATTACK_SEC = 0.55;
+const FOCAL_MAX_START_PROGRESS = 0.72;
+const FOCAL_MAX_ACTIVE_SEC = 2.89;
 const DRIFT_SPEED_PX_PER_SEC = 18;
 const DRIFT_EASE_IN_SEC = 0.3;
 const DRIFT_SWAY_AMP_PX = 3.0;
@@ -374,38 +404,116 @@ const WIPE_DIRS: readonly WipeDir[] = ["ltr", "ttb", "rtl", "btt"];
 const PAREN_SCALE = 0.5;
 const PAREN_ALPHA = 0.33;
 
-function easeInOutExpo(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return t < 0.5
-    ? Math.pow(2, 20 * t - 10) * 0.5
-    : (2 - Math.pow(2, -20 * t + 10)) * 0.5;
-}
+type CameraTiltStyle = "dutch-rock" | "lean-and-level" | "whip-counter" | "s-wave";
+const CAMERA_TILT_STYLES: readonly CameraTiltStyle[] = [
+  "dutch-rock",
+  "lean-and-level",
+  "whip-counter",
+  "s-wave",
+];
 
-function easeInOutQuint(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return t < 0.5
-    ? 16 * t * t * t * t * t
-    : 1 - Math.pow(-2 * t + 2, 5) * 0.5;
+function evalCameraTiltProfile(style: CameraTiltStyle, t: number, bias: number): number {
+  if (style === "dutch-rock") {
+    const enter = smoothstepRange(0.2, 0.85, t);
+    const rock = smoothstepRange(1.05, 2.25, t);
+    return bias * (enter - 1.72 * rock);
+  }
+  if (style === "lean-and-level") {
+    const enter = smoothstepRange(0.2, 0.8, t);
+    const relax = smoothstepRange(1.35, 2.35, t);
+    return bias * (1.05 * enter - 0.85 * relax);
+  }
+  if (style === "whip-counter") {
+    const dip = smoothstepRange(0.0, 0.36, t) * (1 - smoothstepRange(0.36, 0.72, t));
+    const main = smoothstepRange(0.42, 1.35, t);
+    const easeBack = smoothstepRange(1.8, 2.5, t);
+    return bias * (-0.42 * dip + main - 0.45 * easeBack);
+  }
+  // s-wave: smooth lyrical weave crossing both directions during the hover
+  const env = smoothstepRange(0.18, 0.75, t);
+  const u = Math.max(0, Math.min(1, t / FOCAL_MAX_ACTIVE_SEC));
+  return bias * env * 0.9 * Math.sin(u * Math.PI * 2.15);
 }
 
 interface FocalZoomTarget {
+  scene: SceneSnapshot;
   word: string;
   wx: number;
   wy: number;
   wStart: number;
   wEnd: number;
   maxScale: number;
+  tiltBias: number;
+  tiltStyle: CameraTiltStyle;
+  handPhaseX: number;
+  handPhaseY: number;
+  handPhaseTilt: number;
   triggered: boolean;
   elapsedSec: number;
 }
 
-interface CameraRelease {
-  startScale: number;
-  startOffX: number;
-  startOffY: number;
-  elapsedSec: number;
+function smoothstepRange(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-5, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** 2-substep semi-implicit Euler damped spring for smooth velocity-preserving camera motion. */
+function stepSpringScalar(
+  val: number,
+  vel: number,
+  target: number,
+  omega: number,
+  zeta: number,
+  dt: number
+): [number, number] {
+  const clampedDt = Math.max(0, Math.min(0.05, dt));
+  const subDt = clampedDt * 0.5;
+  let x = val;
+  let v = vel;
+  const k = omega * omega;
+  const c = 2 * zeta * omega;
+  for (let i = 0; i < 2; i++) {
+    const accel = -k * (x - target) - c * v;
+    v += accel * subDt;
+    x += v * subDt;
+  }
+  return [x, v];
+}
+
+/** Samples the live screen-space center of the feathered sweep edge across the active layout. */
+function sampleSweepPosition(
+  layout: FullFrameLayout,
+  move: Exclude<LayoutMove, "instrumental-poster">,
+  progress: number,
+  canvasWidth: number,
+  canvasHeight: number
+): { x: number; y: number } {
+  const rows = layout.rows;
+  if (rows.length === 0) {
+    return { x: canvasWidth * 0.5, y: canvasHeight * 0.5 };
+  }
+  const p = Math.max(0, Math.min(1, progress));
+  const totalChars = Math.max(1, layout.totalChars);
+  const topY = canvasHeight * 0.5 - layout.totalHeight * 0.5;
+  const isCascade = move === "staggered-cascade";
+
+  let rowIdx = rows.length - 1;
+  for (let i = 0; i < rows.length; i++) {
+    const rEnd = rows[i].charEnd / totalChars;
+    if (p <= rEnd || i === rows.length - 1) {
+      rowIdx = i;
+      break;
+    }
+  }
+  const row = rows[rowIdx];
+  const rStart = row.charStart / totalChars;
+  const rEnd = row.charEnd / totalChars;
+  const localP = Math.max(0, Math.min(1, (p - rStart) / Math.max(1e-4, rEnd - rStart)));
+  const rowLeft = isCascade
+    ? computeCascadeRowLeft(rowIdx, rows, canvasWidth)
+    : canvasWidth * 0.5 - row.width * 0.5;
+  const rowY = topY + rowIdx * layout.lineHeightPx + layout.lineHeightPx * 0.5;
+  return { x: rowLeft + row.width * localP, y: rowY };
 }
 
 function computeCascadeRowLeft(
@@ -447,9 +555,9 @@ function loadTransitionMode(): TransitionMode {
   try {
     const v = window.localStorage.getItem(TRANSITION_MODE_STORAGE_KEY);
     if (v === "blob-melt" || v === "fade" || v === "wipe") return v;
-    return "blob-melt";
+    return DEFAULT_SETTINGS.transitionMode;
   } catch {
-    return "blob-melt";
+    return DEFAULT_SETTINGS.transitionMode;
   }
 }
 
@@ -463,9 +571,10 @@ function saveTransitionMode(mode: TransitionMode): void {
 
 function loadNsfwEnabled(): boolean {
   try {
-    return window.localStorage.getItem(NSFW_STORAGE_KEY) === "true";
+    const raw = window.localStorage.getItem(NSFW_STORAGE_KEY);
+    return raw === null ? DEFAULT_SETTINGS.nsfwEnabled : raw === "true";
   } catch {
-    return false;
+    return DEFAULT_SETTINGS.nsfwEnabled;
   }
 }
 
@@ -479,15 +588,93 @@ function saveNsfwEnabled(enabled: boolean): void {
 
 function loadZoomEnabled(): boolean {
   try {
-    return window.localStorage.getItem(ZOOM_STORAGE_KEY) !== "false";
+    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
+    return raw === null ? DEFAULT_SETTINGS.zoomEnabled : raw !== "false";
   } catch {
-    return true;
+    return DEFAULT_SETTINGS.zoomEnabled;
   }
 }
 
 function saveZoomEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(ZOOM_STORAGE_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCameraOnThrees(): boolean {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_ON_THREES_STORAGE_KEY);
+    return raw === null ? DEFAULT_SETTINGS.cameraOnThrees : raw === "1";
+  } catch {
+    return DEFAULT_SETTINGS.cameraOnThrees;
+  }
+}
+
+function saveCameraOnThrees(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(CAMERA_ON_THREES_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCameraZoomDepth(): number {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_ZOOM_DEPTH_STORAGE_KEY);
+    if (raw === null) return DEFAULT_SETTINGS.cameraZoomDepth;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return DEFAULT_SETTINGS.cameraZoomDepth;
+    return Math.max(0.4, Math.min(2.0, parsed));
+  } catch {
+    return DEFAULT_SETTINGS.cameraZoomDepth;
+  }
+}
+
+function saveCameraZoomDepth(depth: number): void {
+  try {
+    window.localStorage.setItem(CAMERA_ZOOM_DEPTH_STORAGE_KEY, depth.toFixed(2));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCameraTiltStrength(): number {
+  try {
+    const raw = window.localStorage.getItem(CAMERA_TILT_STRENGTH_STORAGE_KEY);
+    if (raw === null) return DEFAULT_SETTINGS.cameraTiltStrength;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return DEFAULT_SETTINGS.cameraTiltStrength;
+    return Math.max(0.0, Math.min(2.5, parsed));
+  } catch {
+    return DEFAULT_SETTINGS.cameraTiltStrength;
+  }
+}
+
+function saveCameraTiltStrength(strength: number): void {
+  try {
+    window.localStorage.setItem(CAMERA_TILT_STRENGTH_STORAGE_KEY, strength.toFixed(2));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCameraFollow(key: string, fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(0.0, Math.min(2.0, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
+function saveCameraFollow(key: string, val: number): void {
+  try {
+    window.localStorage.setItem(key, val.toFixed(2));
   } catch {
     // ignore storage errors
   }
@@ -515,12 +702,12 @@ function saveBoolPref(key: string, value: boolean): void {
 function loadBlobSize(): number {
   try {
     const raw = window.localStorage.getItem(BLOB_SIZE_STORAGE_KEY);
-    if (raw === null) return 1.0;
+    if (raw === null) return DEFAULT_SETTINGS.blobSize;
     const parsed = Number.parseFloat(raw);
-    if (Number.isNaN(parsed)) return 1.0;
+    if (Number.isNaN(parsed)) return DEFAULT_SETTINGS.blobSize;
     return Math.max(0.5, Math.min(1.3, parsed));
   } catch {
-    return 1.0;
+    return DEFAULT_SETTINGS.blobSize;
   }
 }
 
@@ -538,9 +725,9 @@ function loadPresetMode(): PresetMode {
     if (v === "auto" || v === "poster-block" || v === "editorial-stack" || v === "high-contrast") {
       return v;
     }
-    return "auto";
+    return DEFAULT_SETTINGS.presetMode;
   } catch {
-    return "auto";
+    return DEFAULT_SETTINGS.presetMode;
   }
 }
 
@@ -556,9 +743,9 @@ function loadSpokenWordMode(): SpokenWordMode {
   try {
     const v = window.localStorage.getItem(SPOKEN_WORD_MODE_STORAGE_KEY);
     if (v === "auto" || v === "on" || v === "off") return v;
-    return "auto";
+    return DEFAULT_SETTINGS.spokenWordMode;
   } catch {
-    return "auto";
+    return DEFAULT_SETTINGS.spokenWordMode;
   }
 }
 
@@ -1301,6 +1488,9 @@ export function createKineticStage(
   const grainPattern = !isOverlay && ctx ? createStaticGrainPattern(ctx) : null;
   const inkBlob = createInkBlob();
   const artAbsorb = createArtAbsorb();
+  const titleAbsorb = createTitleAbsorb();
+  const titleSnapCanvas = document.createElement("canvas");
+  const titleSnapCtx = titleSnapCanvas.getContext("2d");
   const blobMelt = createBlobMelt();
   const wordBurn = createWordBurn();
   const wordMaterials = createWordMaterials();
@@ -1309,6 +1499,10 @@ export function createKineticStage(
   const paperIcons = new PaperIconSystem();
   const moodEngine = new MoodEngine();
   const motifTracker = new MotifTracker();
+  const motifUnderlineLatch = new WeakMap<
+    SceneSnapshot,
+    Map<number, { tick: number; drawP: number }>
+  >();
 
   let width = 1;
   let height = 1;
@@ -1343,12 +1537,24 @@ export function createKineticStage(
     } else if (e.key === ZOOM_STORAGE_KEY) {
       zoomEnabled = loadZoomEnabled();
       if (!zoomEnabled) startCameraRelease();
+    } else if (e.key === CAMERA_ON_THREES_STORAGE_KEY) {
+      cameraOnThrees = loadCameraOnThrees();
+      syncRenderCameraPose();
+      lastCamStepTick = -1;
+    } else if (e.key === CAMERA_ZOOM_DEPTH_STORAGE_KEY) {
+      cameraZoomDepth = loadCameraZoomDepth();
+    } else if (e.key === CAMERA_TILT_STRENGTH_STORAGE_KEY) {
+      cameraTiltStrength = loadCameraTiltStrength();
+    } else if (e.key === CAMERA_FOLLOW_X_STORAGE_KEY) {
+      cameraFollowX = loadCameraFollow(CAMERA_FOLLOW_X_STORAGE_KEY, DEFAULT_SETTINGS.cameraFollowX);
+    } else if (e.key === CAMERA_FOLLOW_Y_STORAGE_KEY) {
+      cameraFollowY = loadCameraFollow(CAMERA_FOLLOW_Y_STORAGE_KEY, DEFAULT_SETTINGS.cameraFollowY);
     } else if (e.key === INK_STORAGE_KEY) {
-      inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
+      inkEnabled = loadBoolPref(INK_STORAGE_KEY, DEFAULT_SETTINGS.inkEnabled);
     } else if (e.key === BLOB_SIZE_STORAGE_KEY) {
       blobSize = loadBlobSize();
     } else if (e.key === ICONS_STORAGE_KEY) {
-      iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
+      iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
     } else if (e.key === PRESET_MODE_STORAGE_KEY) {
       presetMode = loadPresetMode();
@@ -1361,7 +1567,7 @@ export function createKineticStage(
       spokenSlide = null;
       layoutDirty = true;
     } else if (e.key === OVERLAY_TEXT_BACKING_STORAGE_KEY) {
-      overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, true);
+      overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, DEFAULT_SETTINGS.overlayTextBacking);
     } else if (e.key === "splat:display-font") {
       const next = getSavedDisplayFont();
       activeFont = next;
@@ -1378,18 +1584,23 @@ export function createKineticStage(
   let sMid = 0;
   let sHigh = 0;
   let sRms = 0;
-  let inkEnabled = loadBoolPref(INK_STORAGE_KEY, true);
-  let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, true);
+  let inkEnabled = loadBoolPref(INK_STORAGE_KEY, DEFAULT_SETTINGS.inkEnabled);
+  let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
   let transitionMode: TransitionMode = loadTransitionMode();
   let meltActive = false;
   let meltStartSec = -BLOB_MELT_DUR_SEC * 2;
   let gapExitStarted = false;
   let nsfwEnabled = loadNsfwEnabled();
   let zoomEnabled = loadZoomEnabled();
+  let cameraOnThrees = loadCameraOnThrees();
+  let cameraZoomDepth = loadCameraZoomDepth();
+  let cameraTiltStrength = loadCameraTiltStrength();
+  let cameraFollowX = loadCameraFollow(CAMERA_FOLLOW_X_STORAGE_KEY, DEFAULT_SETTINGS.cameraFollowX);
+  let cameraFollowY = loadCameraFollow(CAMERA_FOLLOW_Y_STORAGE_KEY, DEFAULT_SETTINGS.cameraFollowY);
   let overlayBackdropBright = false;
-  let overlayTextScale = 1.0;
-  let overlayInkOpacity = 0.78;
-  let overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, true);
+  let overlayTextScale = DEFAULT_SETTINGS.overlayScale;
+  let overlayInkOpacity = DEFAULT_SETTINGS.overlayInkOpacity;
+  let overlayTextBacking = loadBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, DEFAULT_SETTINGS.overlayTextBacking);
   let blobSize = loadBlobSize();
   let pendingIcon: (IconWordMatch & { spawned: boolean; blockedByCooldown: boolean }) | null = null;
   let lastSpawnSuccessSec = -ICON_COOLDOWN_SEC * 2;
@@ -1780,6 +1991,11 @@ export function createKineticStage(
   let artIntroActive = false;
   let artIntroElapsedSec = 0;
   let artIntroSide: 1 | -1 = 1;
+  let introInstrumentalSec = 0;
+  let titleAbsorbTriggeredForTrack = false;
+  let titleAbsorbActive = false;
+  let titleAbsorbElapsedSec = 0;
+  let titleAbsorbSide: 1 | -1 = 1;
 
   if (activeFont.family) {
     void loadDisplayFont(activeFont).then(() => {
@@ -1797,26 +2013,260 @@ export function createKineticStage(
   let camScale = 1.0;
   let camOffsetX = 0;
   let camOffsetY = 0;
+  let camTilt = 0;
+  let camScaleVel = 0;
+  let camVelX = 0;
+  let camVelY = 0;
+  let camTiltVel = 0;
+  let camHandTime = 0;
+  let camMotionBlurAmt = 0;
+  let camAimX = 0;
+  let camAimY = 0;
+  let camAimInit = false;
+  let renderCamScale = 1.0;
+  let renderCamOffsetX = 0;
+  let renderCamOffsetY = 0;
+  let renderCamTilt = 0;
+  let renderCamScaleVel = 0;
+  let renderCamVelX = 0;
+  let renderCamVelY = 0;
+  let renderCamTiltVel = 0;
+  let renderCamMotionBlurAmt = 0;
+  let camStepClockSec = 0;
+  let lastCamStepTick = -1;
   let lastFocalZoomSec = -FOCAL_ZOOM_COOLDOWN_SEC * 2;
   let focalTarget: FocalZoomTarget | null = null;
-  let camRelease: CameraRelease | null = null;
   let lastZoomWord = "";
+  let lastTiltDir: 1 | -1 = 1;
+  let tiltStyleIdx = 0;
+
+  const pickNextCameraTilt = (): { tiltBias: number; tiltStyle: CameraTiltStyle } => {
+    lastTiltDir = lastTiltDir === 1 ? -1 : 1;
+    tiltStyleIdx = (tiltStyleIdx + (Math.random() < 0.35 ? 2 : 1)) % CAMERA_TILT_STYLES.length;
+    return {
+      tiltBias: lastTiltDir * (0.018 + Math.random() * 0.016),
+      tiltStyle: CAMERA_TILT_STYLES[tiltStyleIdx],
+    };
+  };
+
+  const syncRenderCameraPose = () => {
+    renderCamScale = camScale;
+    renderCamOffsetX = camOffsetX;
+    renderCamOffsetY = camOffsetY;
+    renderCamTilt = camTilt;
+    renderCamScaleVel = camScaleVel;
+    renderCamVelX = camVelX;
+    renderCamVelY = camVelY;
+    renderCamTiltVel = camTiltVel;
+    renderCamMotionBlurAmt = camMotionBlurAmt;
+  };
+
+  const camBlurCanvas = document.createElement("canvas");
+  const camBlurCtx = camBlurCanvas.getContext("2d");
 
   const startCameraRelease = () => {
+    // Keep live camera position, tilt & velocities so springs glide smoothly back to neutral.
     focalTarget = null;
+    camAimInit = false;
+  };
+
+  const applyRenderCameraTransform = (c: CanvasRenderingContext2D) => {
     if (
-      camScale > 1.002 ||
-      Math.abs(camOffsetX) > 0.5 ||
-      Math.abs(camOffsetY) > 0.5
+      Math.abs(renderCamScale - 1) > 0.0005 ||
+      Math.abs(renderCamOffsetX) > 0.05 ||
+      Math.abs(renderCamOffsetY) > 0.05 ||
+      Math.abs(renderCamTilt) > 0.0002
     ) {
-      camRelease = {
-        startScale: camScale,
-        startOffX: camOffsetX,
-        startOffY: camOffsetY,
-        elapsedSec: 0,
-      };
+      c.translate(width * 0.5 + renderCamOffsetX, height * 0.5 + renderCamOffsetY);
+      c.rotate(renderCamTilt);
+      c.scale(renderCamScale, renderCamScale);
+      c.translate(-width * 0.5, -height * 0.5);
+    }
+  };
+
+  const stepCamera = (
+    dt: number,
+    isPlaying: boolean,
+    sceneForFollow: SceneSnapshot | null
+  ): void => {
+    if (focalTarget && focalTarget.triggered) {
+      if (isPlaying) {
+        focalTarget.elapsedSec += dt;
+        camHandTime += dt;
+      }
+      // Let every shot linger for its full hover & tilt beat before drifting back out
+      if (focalTarget.elapsedSec >= FOCAL_MAX_ACTIVE_SEC) {
+        startCameraRelease();
+      }
+    }
+
+    if (focalTarget && focalTarget.triggered) {
+      const sameScene = sceneForFollow !== null && focalTarget.scene === sceneForFollow;
+      const t = focalTarget.elapsedSec;
+      // Act 0: subtle anticipation pull-back before diving into the focal word
+      const antU = Math.max(0, Math.min(1, t / FOCAL_ANTICIPATION_SEC));
+      const antDip = t < FOCAL_ANTICIPATION_SEC ? Math.sin(antU * Math.PI) : 0;
+      const moveT = Math.max(0, t - FOCAL_ANTICIPATION_SEC);
+      // Act 1: silky dolly-in (smooth acceleration & gentle deceleration onto mark)
+      const env = moveT < FOCAL_ATTACK_SEC ? smoothstepRange(0, FOCAL_ATTACK_SEC, moveT) : 1.0;
+      // Act 2: staggered Dutch tilt variety & gentle handheld hover breathing
+      const hoverEnv = smoothstepRange(0.35, 0.85, moveT);
+
+      if (!camAimInit) {
+        camAimX = focalTarget.wx;
+        camAimY = focalTarget.wy;
+        camAimInit = true;
+      }
+      let followBlend = 0;
+      let baseAimX = focalTarget.wx;
+      let baseAimY = focalTarget.wy;
+      if (sameScene) {
+        // Scale wipe-follow span slightly when follow multiplier exceeds 1x
+        const followSpan = 0.22 * Math.max(1, cameraFollowX, cameraFollowY);
+        const followCap = Math.min(sceneForFollow.progress, focalTarget.wEnd + followSpan);
+        followBlend = smoothstepRange(
+          focalTarget.wEnd,
+          Math.min(1, focalTarget.wEnd + followSpan),
+          followCap
+        );
+        const sweepPt = sampleSweepPosition(
+          sceneForFollow.layout,
+          sceneForFollow.move,
+          followCap,
+          width,
+          height
+        );
+        baseAimX = focalTarget.wx + (sweepPt.x - focalTarget.wx) * followBlend * cameraFollowX;
+        baseAimY = focalTarget.wy + (sweepPt.y - focalTarget.wy) * followBlend * cameraFollowY;
+      }
+
+      // Smooth opposite-side counter-pan before pulling out (zoom right -> drift left, and vice versa)
+      const dxFromCenter = focalTarget.wx - width * 0.5;
+      const zoomDir =
+        Math.abs(dxFromCenter) >= width * 0.04
+          ? dxFromCenter > 0
+            ? 1
+            : -1
+          : focalTarget.tiltBias >= 0
+            ? 1
+            : -1;
+      const counterPanEnv = smoothstepRange(1.25, 2.55, moveT);
+      const counterTargetX = width * 0.5 - zoomDir * width * 0.14;
+      const desiredAimX = baseAimX + (counterTargetX - baseAimX) * counterPanEnv;
+      const aimAlpha = 1 - Math.exp(-2.8 * dt);
+      camAimX += (desiredAimX - camAimX) * aimAlpha;
+      camAimY += (baseAimY - camAimY) * aimAlpha;
+
+      const lensBreath = 0.014 * Math.sin(camHandTime * 1.35) * hoverEnv;
+      const trackScaleMul = 1 - 0.06 * followBlend;
+      const scaledDelta = (focalTarget.maxScale - 1.0) * cameraZoomDepth;
+      const pullBackScale = -0.042 * antDip * Math.min(1.25, 0.65 + 0.35 * cameraZoomDepth);
+      const targetScale =
+        1.0 +
+        pullBackScale +
+        scaledDelta * env * trackScaleMul +
+        lensBreath * Math.min(1.4, cameraZoomDepth);
+      const panFactor = Math.min(0.72, 0.48 * (0.65 + 0.35 * cameraZoomDepth)) * env;
+      const maxX =
+        width *
+        Math.min(
+          0.32,
+          0.16 * (0.7 + 0.3 * cameraZoomDepth) * Math.max(1, 0.65 + 0.35 * cameraFollowX)
+        );
+      const maxY =
+        height *
+        Math.min(
+          0.28,
+          0.14 * (0.7 + 0.3 * cameraZoomDepth) * Math.max(1, 0.65 + 0.35 * cameraFollowY)
+        );
+
+      const zoomIntensity = Math.max(0, Math.min(1, (camScale - 1.0) / 0.14));
+      const hoverWeight = zoomIntensity * (0.45 + 0.55 * hoverEnv);
+      const handX =
+        (Math.sin(camHandTime * 0.85 + focalTarget.handPhaseX) * 4.2 +
+          Math.sin(camHandTime * 1.15 + focalTarget.handPhaseX * 1.7) * 1.6) *
+        hoverWeight;
+      const handY =
+        (Math.cos(camHandTime * 0.65 + focalTarget.handPhaseY) * 3.0 +
+          Math.sin(camHandTime * 1.05 + focalTarget.handPhaseY * 1.3) * 1.2) *
+        hoverWeight;
+      const profileTilt = evalCameraTiltProfile(focalTarget.tiltStyle, moveT, focalTarget.tiltBias);
+      const handTilt =
+        (Math.sin(camHandTime * 0.78 + focalTarget.handPhaseTilt) * 0.0065 +
+          Math.sin(camHandTime * 1.42 + focalTarget.handPhaseTilt * 1.7) * 0.0032) *
+        hoverWeight;
+      const panBank = Math.max(-0.008, Math.min(0.008, -camVelX * 0.00001));
+      const antShiftX = zoomDir * width * 0.016 * antDip;
+
+      const targetOffX =
+        Math.max(-maxX, Math.min(maxX, (width * 0.5 - camAimX) * panFactor)) + handX + antShiftX;
+      const targetOffY =
+        Math.max(-maxY, Math.min(maxY, (height * 0.5 - camAimY) * panFactor)) + handY;
+      const targetTilt = (profileTilt + handTilt + panBank) * cameraTiltStrength;
+
+      const scaleOmega = t < FOCAL_ANTICIPATION_SEC ? 7.8 : 5.6;
+      const panOmega = 4.4 - 1.2 * followBlend;
+      [camScale, camScaleVel] = stepSpringScalar(camScale, camScaleVel, targetScale, scaleOmega, 0.96, dt);
+      [camOffsetX, camVelX] = stepSpringScalar(camOffsetX, camVelX, targetOffX, panOmega, 1.0, dt);
+      [camOffsetY, camVelY] = stepSpringScalar(camOffsetY, camVelY, targetOffY, panOmega, 1.0, dt);
+      [camTilt, camTiltVel] = stepSpringScalar(camTilt, camTiltVel, targetTilt, 3.6, 0.94, dt);
     } else {
-      camRelease = null;
+      // Act 3: unhurried, staggered pull-out with fading handheld breath & delayed horizon level
+      const zoomIntensity = Math.max(0, Math.min(1, (camScale - 1.0) / 0.14));
+      if (isPlaying && zoomIntensity > 0.01) {
+        camHandTime += dt;
+      }
+      const retX = Math.sin(camHandTime * 0.75) * 2.2 * zoomIntensity;
+      const retY = Math.cos(camHandTime * 0.62) * 1.6 * zoomIntensity;
+
+      [camScale, camScaleVel] = stepSpringScalar(camScale, camScaleVel, 1.0, 1.55, 1.0, dt);
+      [camOffsetX, camVelX] = stepSpringScalar(camOffsetX, camVelX, retX, 1.65, 1.0, dt);
+      [camOffsetY, camVelY] = stepSpringScalar(camOffsetY, camVelY, retY, 1.65, 1.0, dt);
+      [camTilt, camTiltVel] = stepSpringScalar(camTilt, camTiltVel, 0, 1.35, 1.0, dt);
+
+      if (
+        Math.abs(camScale - 1) < 0.0004 &&
+        Math.abs(camScaleVel) < 0.002 &&
+        Math.abs(camOffsetX) < 0.15 &&
+        Math.abs(camOffsetY) < 0.15 &&
+        Math.abs(camVelX) < 0.5 &&
+        Math.abs(camVelY) < 0.5 &&
+        Math.abs(camTilt) < 0.0003
+      ) {
+        camScale = 1.0;
+        camScaleVel = 0;
+        camOffsetX = 0;
+        camOffsetY = 0;
+        camVelX = 0;
+        camVelY = 0;
+        camTilt = 0;
+        camTiltVel = 0;
+        lastZoomWord = "";
+      }
+    }
+
+    const refDim = Math.min(width, height);
+    const motionSpeed =
+      Math.hypot(camVelX, camVelY) +
+      Math.abs(camScaleVel) * refDim * 0.55 +
+      Math.abs(camTiltVel) * refDim * 0.35;
+    camMotionBlurAmt = Math.max(0, Math.min(1, (motionSpeed - 55) / 420));
+
+    camStepClockSec += dt;
+    if (!cameraOnThrees) {
+      syncRenderCameraPose();
+    } else {
+      const camTick = Math.floor(camStepClockSec * 8);
+      const settledNeutral =
+        camScale === 1.0 &&
+        camOffsetX === 0 &&
+        camOffsetY === 0 &&
+        camTilt === 0 &&
+        camMotionBlurAmt === 0;
+      if (camTick !== lastCamStepTick || settledNeutral) {
+        lastCamStepTick = camTick;
+        syncRenderCameraPose();
+      }
     }
   };
   let moodSnapshot: MoodSnapshot = {
@@ -2014,6 +2464,11 @@ export function createKineticStage(
       c.drawImage(artAbsorb.canvas, 0, 0, width, height);
       c.restore();
     }
+    if (!isOverlay && titleAbsorbActive && titleAbsorb.isAvailable() && titleAbsorb.hasTexture()) {
+      c.save();
+      c.drawImage(titleAbsorb.canvas, 0, 0, width, height);
+      c.restore();
+    }
   };
 
   let dropFlashIntensity = 0;
@@ -2066,7 +2521,8 @@ export function createKineticStage(
     applyCamera = false,
     textOnly = false,
     alphaOverride = 1,
-    featherRatio = FEATHER_RATIO_ESTIMATED
+    featherRatio = FEATHER_RATIO_ESTIMATED,
+    suppressCamBlur = false
   ) => {
     const { layout, progress } = s;
     const bgHex = curBgHex;
@@ -2109,13 +2565,60 @@ export function createKineticStage(
     c.save();
     c.globalAlpha = textAlpha * fadeEase;
     const useOverlayBacking = isOverlay && !textOnly && overlayTextBacking;
-    if (
-      applyCamera &&
-      (Math.abs(camScale - 1) > 0.0005 || Math.abs(camOffsetX) > 0.05 || Math.abs(camOffsetY) > 0.05)
-    ) {
-      c.translate(width * 0.5 + camOffsetX, height * 0.5 + camOffsetY);
-      c.scale(camScale, camScale);
+    // Back-to-front shutter motion blur (continuous opacity at blurMix = 0, zero highlight flash)
+    if (applyCamera && !suppressCamBlur && renderCamMotionBlurAmt > 0.04 && camBlurCtx) {
+      const bw = Math.max(1, Math.round(width * dpr));
+      const bh = Math.max(1, Math.round(height * dpr));
+      if (camBlurCanvas.width !== bw || camBlurCanvas.height !== bh) {
+        camBlurCanvas.width = bw;
+        camBlurCanvas.height = bh;
+      }
+      camBlurCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      camBlurCtx.clearRect(0, 0, width, height);
+      drawScene(
+        camBlurCtx,
+        s,
+        nowSec,
+        holdSettleY,
+        holdScale,
+        exitT,
+        false,
+        true,
+        alphaOverride,
+        featherRatio,
+        true
+      );
+      const blurMix = Math.max(0, Math.min(1, (renderCamMotionBlurAmt - 0.04) / 0.96));
+      const shutterSec = 0.036 * renderCamMotionBlurAmt;
+      const ghostAlphas = [0.3, 0.22, 0.15, 0.1];
+      for (let k = ghostAlphas.length; k >= 1; k--) {
+        const dtTap = (k / ghostAlphas.length) * shutterSec;
+        const tScale = Math.max(0.85, renderCamScale - renderCamScaleVel * dtTap);
+        const tOffX = renderCamOffsetX - renderCamVelX * dtTap;
+        const tOffY = renderCamOffsetY - renderCamVelY * dtTap;
+        const tTilt = renderCamTilt - renderCamTiltVel * dtTap;
+        c.save();
+        c.globalAlpha = ghostAlphas[k - 1] * blurMix * textAlpha * fadeEase;
+        c.translate(width * 0.5 + tOffX, height * 0.5 + tOffY);
+        c.rotate(tTilt);
+        c.scale(tScale, tScale);
+        c.translate(-width * 0.5, -height * 0.5);
+        c.drawImage(camBlurCanvas, 0, 0, width, height);
+        c.restore();
+      }
+      c.save();
+      c.globalAlpha = (1.0 - 0.12 * blurMix) * textAlpha * fadeEase;
+      c.translate(width * 0.5 + renderCamOffsetX, height * 0.5 + renderCamOffsetY);
+      c.rotate(renderCamTilt);
+      c.scale(renderCamScale, renderCamScale);
       c.translate(-width * 0.5, -height * 0.5);
+      c.drawImage(camBlurCanvas, 0, 0, width, height);
+      c.restore();
+      c.restore();
+      return;
+    }
+    if (applyCamera) {
+      applyRenderCameraTransform(c);
     }
     if (Math.abs(holdScale - 1) > 0.0005) {
       c.translate(width * 0.5, height * 0.5);
@@ -3872,11 +4375,23 @@ export function createKineticStage(
       const safeRowW = Math.max(1, row.width);
       const startFrac = Math.max(0, Math.min(1, span.startX / safeRowW));
       const endFrac = Math.max(startFrac + 0.04, Math.min(1, span.endX / safeRowW));
-      // Tie underline draw-on to the feathered sweep crossing the matched word/phrase
+      // Tie underline draw-on strictly to 8 fps ("on 3s") ticks
+      const stepTick = Math.floor(stepOnThrees(s.playAgeSec) * 8);
       const sweepEdgeNorm = -0.15 + localP * 1.3;
-      const drawP = easeOutCubic(
+      const rawDrawP = easeOutCubic(
         Math.max(0, Math.min(1, (sweepEdgeNorm - startFrac) / Math.max(0.08, endFrac - startFrac)))
       );
+      let rowLatches = motifUnderlineLatch.get(s);
+      if (!rowLatches) {
+        rowLatches = new Map();
+        motifUnderlineLatch.set(s, rowLatches);
+      }
+      let latch = rowLatches.get(idx);
+      if (!latch || latch.tick !== stepTick) {
+        latch = { tick: stepTick, drawP: rawDrawP >= 0.995 ? 1 : rawDrawP };
+        rowLatches.set(idx, latch);
+      }
+      const drawP = latch.drawP;
       if (drawP <= 0.01) return;
       drawGraphiteUnderline(
         c,
@@ -3915,9 +4430,11 @@ export function createKineticStage(
           ? 44
           : rowHasFx
             ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
-            : row.trailingPunct || row.hasAirQuote || motifWinner
-              ? 28
-              : 8;
+            : motifWinner
+              ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
+              : row.trailingPunct || row.hasAirQuote
+                ? 28
+                : 8;
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -3958,9 +4475,11 @@ export function createKineticStage(
         ? 44
         : rowHasFx
           ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
-          : row.trailingPunct || row.hasAirQuote || motifWinner
-            ? 28
-            : 8;
+          : motifWinner
+            ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
+            : row.trailingPunct || row.hasAirQuote
+              ? 28
+              : 8;
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -4200,6 +4719,94 @@ export function createKineticStage(
     isZoomEnabled(): boolean {
       return zoomEnabled;
     },
+    toggleCameraOnThrees(): boolean {
+      cameraOnThrees = !cameraOnThrees;
+      saveCameraOnThrees(cameraOnThrees);
+      syncRenderCameraPose();
+      lastCamStepTick = -1;
+      return cameraOnThrees;
+    },
+    isCameraOnThrees(): boolean {
+      return cameraOnThrees;
+    },
+    setCameraZoomDepth(depth: number): void {
+      cameraZoomDepth = Math.max(0.4, Math.min(2.0, depth));
+      saveCameraZoomDepth(cameraZoomDepth);
+    },
+    getCameraZoomDepth(): number {
+      return cameraZoomDepth;
+    },
+    setCameraTiltStrength(strength: number): void {
+      cameraTiltStrength = Math.max(0.0, Math.min(2.5, strength));
+      saveCameraTiltStrength(cameraTiltStrength);
+    },
+    getCameraTiltStrength(): number {
+      return cameraTiltStrength;
+    },
+    setCameraFollowX(mult: number): void {
+      cameraFollowX = Math.max(0.0, Math.min(2.0, mult));
+      saveCameraFollow(CAMERA_FOLLOW_X_STORAGE_KEY, cameraFollowX);
+    },
+    getCameraFollowX(): number {
+      return cameraFollowX;
+    },
+    setCameraFollowY(mult: number): void {
+      cameraFollowY = Math.max(0.0, Math.min(2.0, mult));
+      saveCameraFollow(CAMERA_FOLLOW_Y_STORAGE_KEY, cameraFollowY);
+    },
+    getCameraFollowY(): number {
+      return cameraFollowY;
+    },
+    resetSettingsToDefaults(): void {
+      presetMode = DEFAULT_SETTINGS.presetMode;
+      savePresetMode(presetMode);
+      transitionMode = DEFAULT_SETTINGS.transitionMode;
+      saveTransitionMode(transitionMode);
+      outgoingScene = null;
+
+      inkEnabled = DEFAULT_SETTINGS.inkEnabled;
+      saveBoolPref(INK_STORAGE_KEY, inkEnabled);
+      blobSize = DEFAULT_SETTINGS.blobSize;
+      saveBlobSize(blobSize);
+      iconsEnabled = DEFAULT_SETTINGS.iconsEnabled;
+      saveBoolPref(ICONS_STORAGE_KEY, iconsEnabled);
+      if (!iconsEnabled) paperIcons.clear();
+
+      nsfwEnabled = DEFAULT_SETTINGS.nsfwEnabled;
+      saveNsfwEnabled(nsfwEnabled);
+      spokenWordMode = DEFAULT_SETTINGS.spokenWordMode;
+      saveSpokenWordMode(spokenWordMode);
+      spokenSlide = null;
+
+      zoomEnabled = DEFAULT_SETTINGS.zoomEnabled;
+      saveZoomEnabled(zoomEnabled);
+      if (!zoomEnabled) startCameraRelease();
+      cameraOnThrees = DEFAULT_SETTINGS.cameraOnThrees;
+      saveCameraOnThrees(cameraOnThrees);
+      cameraZoomDepth = DEFAULT_SETTINGS.cameraZoomDepth;
+      saveCameraZoomDepth(cameraZoomDepth);
+      cameraTiltStrength = DEFAULT_SETTINGS.cameraTiltStrength;
+      saveCameraTiltStrength(cameraTiltStrength);
+      cameraFollowX = DEFAULT_SETTINGS.cameraFollowX;
+      saveCameraFollow(CAMERA_FOLLOW_X_STORAGE_KEY, cameraFollowX);
+      cameraFollowY = DEFAULT_SETTINGS.cameraFollowY;
+      saveCameraFollow(CAMERA_FOLLOW_Y_STORAGE_KEY, cameraFollowY);
+      syncRenderCameraPose();
+      lastCamStepTick = -1;
+
+      overlayTextBacking = DEFAULT_SETTINGS.overlayTextBacking;
+      saveBoolPref(OVERLAY_TEXT_BACKING_STORAGE_KEY, overlayTextBacking);
+      overlayTextScale = DEFAULT_SETTINGS.overlayScale;
+      overlayInkOpacity = DEFAULT_SETTINGS.overlayInkOpacity;
+
+      const defaultFont = selectDisplayFont(DEFAULT_SETTINGS.fontId);
+      activeFont = defaultFont;
+      saveDisplayFont(defaultFont.id);
+      layoutDirty = true;
+      void loadDisplayFont(defaultFont).then(() => {
+        if (activeFont.id === defaultFont.id) layoutDirty = true;
+      });
+    },
     setOverlayBackdropBright(isBright: boolean): void {
       if (isOverlay) {
         overlayBackdropBright = Boolean(isBright);
@@ -4377,6 +4984,11 @@ export function createKineticStage(
         transitionMode,
         nsfwEnabled,
         zoomEnabled,
+        cameraOnThrees,
+        cameraZoomDepth,
+        cameraTiltStrength,
+        cameraFollowX,
+        cameraFollowY,
         driftDirection: activeScene ? activeScene.driftDir : "none",
         driftPhrase: activeScene ? activeScene.driftPhrase : "",
         driftStatus:
@@ -4437,6 +5049,11 @@ export function createKineticStage(
         artIntroTriggeredForTrack = false;
         artIntroActive = false;
         artIntroElapsedSec = 0;
+        introInstrumentalSec = 0;
+        titleAbsorbTriggeredForTrack = false;
+        titleAbsorbActive = false;
+        titleAbsorbElapsedSec = 0;
+        titleAbsorb.setSourceCanvas(null);
         activeScene = null;
         outgoingScene = null;
         meltActive = false;
@@ -4454,8 +5071,16 @@ export function createKineticStage(
         camScale = 1.0;
         camOffsetX = 0;
         camOffsetY = 0;
+        camTilt = 0;
+        camScaleVel = 0;
+        camVelX = 0;
+        camVelY = 0;
+        camTiltVel = 0;
+        camMotionBlurAmt = 0;
+        camAimInit = false;
+        syncRenderCameraPose();
+        lastCamStepTick = -1;
         focalTarget = null;
-        camRelease = null;
         lastZoomWord = "";
         moodEngine.resetForTrack();
         motifTracker.reset();
@@ -4497,7 +5122,11 @@ export function createKineticStage(
       // Mid-song breaks and outros stay pure, more-reactive ink blob mode.
       const inStage3 = !hasLine && gapElapsedMs >= GAP_INTERLUDE_MS;
       const inStage2 = !hasLine && gapElapsedMs >= GAP_HOLD_MS && gapElapsedMs < GAP_INTERLUDE_MS;
-      const showIntroTitle = !hasLine && !trackHasHadLyrics && gapElapsedMs >= INTRO_TITLE_DELAY_MS;
+      const showIntroTitle =
+        !hasLine &&
+        !trackHasHadLyrics &&
+        !titleAbsorbTriggeredForTrack &&
+        gapElapsedMs >= INTRO_TITLE_DELAY_MS;
 
       // Smooth bolder ink bloom for repeated (chorus) lines
       const chorusTarget = hasLine && isChorusRepeat ? 1.0 : 0.0;
@@ -4545,9 +5174,9 @@ export function createKineticStage(
       // Subtle focal-zoom parallax (35% of zoom delta + light center shift)
       // Give overlay mode extra margin so organic blob lobes stay inside the bounding box.
       const blobZoomScale =
-        blobScale * blobSize * (1 + (camScale - 1) * 0.35) * (isOverlay ? 0.84 : 1.0);
-      const blobCenterX = 0.5 + (camOffsetX / Math.max(1, width)) * 0.22;
-      const blobCenterY = 0.5 + (camOffsetY / Math.max(1, height)) * 0.22;
+        blobScale * blobSize * (1 + (renderCamScale - 1) * 0.35) * (isOverlay ? 0.84 : 1.0);
+      const blobCenterX = 0.5 + (renderCamOffsetX / Math.max(1, width)) * 0.22;
+      const blobCenterY = 0.5 + (renderCamOffsetY / Math.max(1, height)) * 0.22;
 
       // Viscous ink blob deformations & per-satellite band roles (strongest during gaps/interludes)
       const targetMix = inStage3 ? 1.0 : inStage2 ? 0.72 : 0.22;
@@ -4662,32 +5291,83 @@ export function createKineticStage(
         artIntroActive = false;
       }
 
+      // On long instrumental intros, suck the title + artist card into the blob after 6 seconds
+      if (!isOverlay && titleAbsorb.isAvailable()) {
+        if (!hasLine && !trackHasHadLyrics && !titleAbsorbTriggeredForTrack && frame.isPlaying) {
+          introInstrumentalSec += dt;
+          if (
+            introInstrumentalSec >= TITLE_ABSORB_DELAY_SEC &&
+            titleCardAlpha > 0.5 &&
+            !artIntroActive &&
+            titleSnapCtx
+          ) {
+            const tw = Math.max(1, Math.round(width * dpr));
+            const th = Math.max(1, Math.round(height * dpr));
+            if (titleSnapCanvas.width !== tw || titleSnapCanvas.height !== th) {
+              titleSnapCanvas.width = tw;
+              titleSnapCanvas.height = th;
+            }
+            titleSnapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            titleSnapCtx.clearRect(0, 0, width, height);
+            drawInstrumentalPoster(titleSnapCtx, theme, frame, 1.0);
+            titleAbsorb.setSourceCanvas(titleSnapCanvas);
+            titleAbsorbTriggeredForTrack = true;
+            titleAbsorbActive = true;
+            titleAbsorbElapsedSec = 0;
+            titleAbsorbSide = artIntroSide === 1 ? -1 : 1;
+            titleCardAlpha = 0;
+          }
+        }
+        if (titleAbsorbActive) {
+          titleAbsorbElapsedSec += dt;
+          if (titleAbsorbElapsedSec >= TITLE_ABSORB_TOTAL_SEC) {
+            titleAbsorbActive = false;
+          }
+        }
+      } else {
+        titleAbsorbActive = false;
+      }
+
       const absorbState =
         !isOverlay && artIntroActive
           ? computeBlobAbsorbState(artIntroElapsedSec, artIntroSide)
-          : undefined;
+          : !isOverlay && titleAbsorbActive
+            ? {
+                fill: 1.0,
+                entryDirX: 1.0,
+                entryDirY: 0.0,
+                swellBoost: computeTitleAbsorbSwell(titleAbsorbElapsedSec),
+                audioGate: 1.0,
+              }
+            : undefined;
+      const blobAudioGate = absorbState ? absorbState.audioGate : 1.0;
 
       if (inkEnabled && inkBlob.isAvailable()) {
         inkBlob.render(
           dt,
           width,
           height,
-          { bass: sBass, mid: sMid, high: sHigh, rms: sRms },
+          {
+            bass: sBass * blobAudioGate,
+            mid: sMid * blobAudioGate,
+            high: sHigh * blobAudioGate,
+            rms: sRms * blobAudioGate,
+          },
           curAc1Hex,
           curAc2Hex,
           blobZoomScale,
           blobCenterX,
           blobCenterY,
-          moodSnapshot.reactivityScale * blobReactivityBoost,
+          1.0 + (moodSnapshot.reactivityScale * blobReactivityBoost - 1.0) * blobAudioGate,
           moodSnapshot.saturationScale,
           {
-            press: bassPress * interludeMix,
-            swell: midSwell * interludeMix,
-            grit: gritEnv * interludeMix,
-            shimmer: shimmerEnv * interludeMix,
-            satHigh: satHighEnv * interludeMix,
-            satMid: satMidEnv * interludeMix,
-            satBass: satBassEnv * interludeMix,
+            press: bassPress * interludeMix * blobAudioGate,
+            swell: midSwell * interludeMix * blobAudioGate,
+            grit: gritEnv * interludeMix * blobAudioGate,
+            shimmer: shimmerEnv * interludeMix * blobAudioGate,
+            satHigh: satHighEnv * interludeMix * blobAudioGate,
+            satMid: satMidEnv * interludeMix * blobAudioGate,
+            satBass: satBassEnv * interludeMix * blobAudioGate,
           },
           absorbState,
           [curAc3Hex, curAc4Hex, curAc5Hex]
@@ -4702,6 +5382,17 @@ export function createKineticStage(
           blobCenterX,
           blobCenterY,
           artIntroSide
+        );
+      }
+
+      if (!isOverlay && titleAbsorbActive && titleAbsorb.isAvailable() && titleAbsorb.hasTexture()) {
+        titleAbsorb.render(
+          titleAbsorbElapsedSec,
+          width,
+          height,
+          blobCenterX,
+          blobCenterY,
+          titleAbsorbSide
         );
       }
 
@@ -4850,25 +5541,11 @@ export function createKineticStage(
       };
 
       if (!hasLine) {
-        // Smooth easeInOutQuint release on gap/interlude entry
-        if (focalTarget !== null || (!camRelease && (camScale > 1.002 || Math.abs(camOffsetX) > 0.5 || Math.abs(camOffsetY) > 0.5))) {
+        // Smooth velocity-preserving spring return on gap/interlude entry
+        if (focalTarget !== null) {
           startCameraRelease();
         }
-        if (camRelease) {
-          camRelease.elapsedSec += dt;
-          const u = Math.min(1, camRelease.elapsedSec / FOCAL_RELEASE_SEC);
-          const rem = 1 - easeInOutQuint(u);
-          camScale = 1.0 + (camRelease.startScale - 1.0) * rem;
-          camOffsetX = camRelease.startOffX * rem;
-          camOffsetY = camRelease.startOffY * rem;
-          if (u >= 1) {
-            camScale = 1.0;
-            camOffsetX = 0;
-            camOffsetY = 0;
-            camRelease = null;
-            lastZoomWord = "";
-          }
-        }
+        stepCamera(dt, frame.isPlaying, null);
         if (activeScene && gapElapsedMs < GAP_HOLD_MS) {
           // Stage 1 — Longer grace period holding final verse completely still
           currentGapStage = "hold";
@@ -4887,7 +5564,7 @@ export function createKineticStage(
           if (transitionMode === "blob-melt") {
             const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
             if (snapCtx) {
-              drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
+              drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, false, true, 1, sweepFeatherRatio);
               blobMelt.uploadSnapshot();
               meltActive = true;
               meltStartSec = nowSec;
@@ -4913,9 +5590,15 @@ export function createKineticStage(
                   moodSnapshot.saturationScale
                 )
               ) {
+                ctx.save();
+                applyRenderCameraTransform(ctx);
                 ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+                ctx.restore();
               } else {
+                ctx.save();
+                applyRenderCameraTransform(ctx);
                 ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
+                ctx.restore();
               }
             } else {
               meltActive = false;
@@ -4977,10 +5660,14 @@ export function createKineticStage(
                 moodSnapshot.saturationScale
               );
               if (rendered) {
+                ctx.save();
+                applyRenderCameraTransform(ctx);
                 ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+                ctx.restore();
               } else {
                 ctx.save();
                 ctx.globalAlpha = Math.max(0, 1 - easeOutCubic(meltT));
+                applyRenderCameraTransform(ctx);
                 ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
                 ctx.restore();
               }
@@ -5113,15 +5800,12 @@ export function createKineticStage(
           startCameraRelease();
           layoutDirty = false;
         } else if (lineChanged || layoutDirty || !activeScene) {
-          // Release any held zoom smoothly when advancing to the next line
-          if (lineChanged) {
-            startCameraRelease();
-          }
+          // Never interrupt an active or returning camera move when a new verse starts.
           if (lineChanged && activeScene && !layoutDirty) {
             if (transitionMode === "blob-melt") {
               const snapCtx = blobMelt.beginSnapshot(width, height, dpr);
               if (snapCtx) {
-                drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
+                drawScene(snapCtx, activeScene, nowSec, 0, 1, 0, false, true, 1, sweepFeatherRatio);
                 blobMelt.uploadSnapshot();
                 meltActive = true;
                 meltStartSec = nowSec;
@@ -5215,9 +5899,16 @@ export function createKineticStage(
             : null;
 
           // Pick at most one focal zoom word per line (8s cooldown):
-          // Honor one-effect-per-line budget: skip zoom when line has any word effect.
-          focalTarget = null;
-          if (zoomEnabled && !activeScene.wordFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+          // Leave any in-flight zoom or still-returning camera completely undisturbed.
+          const camBusy =
+            (focalTarget !== null && focalTarget.triggered) ||
+            Math.abs(camScale - 1) > 0.005 ||
+            Math.abs(camOffsetX) > 1 ||
+            Math.abs(camOffsetY) > 1;
+          if (!camBusy) {
+            focalTarget = null;
+          }
+          if (!camBusy && zoomEnabled && !activeScene.wordFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
             const centerX = width * 0.5;
             const totalChars = activeScene.layout.totalChars;
             const lineH = activeScene.layout.lineHeightPx;
@@ -5225,7 +5916,8 @@ export function createKineticStage(
             let bestSent: FocalZoomTarget | null = null;
             let bestMag = 0;
 
-            const sceneRows = activeScene.layout.rows;
+            const owningScene = activeScene;
+            const sceneRows = owningScene.layout.rows;
             sceneRows.forEach((row, rIdx) => {
               const rowLeft = isCascade
                 ? computeCascadeRowLeft(rIdx, sceneRows, width)
@@ -5236,20 +5928,31 @@ export function createKineticStage(
               const rSpan = Math.max(1e-4, rEnd - rStart);
               const safeRowW = Math.max(1, row.width);
 
-              for (const wm of row.words) {
+              for (let wIdx = 0; wIdx < row.words.length; wIdx++) {
+                const wm = row.words[wIdx];
+                // Skip the final word of the verse so zoom never fires right on a transition
+                if (rIdx === sceneRows.length - 1 && wIdx === row.words.length - 1) continue;
                 const mag = Math.abs(scoreWordSentiment(wm.text));
                 if (mag < FOCAL_SENTIMENT_THRESHOLD || mag <= bestMag) continue;
+                const wStart = rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW));
+                if (wStart > FOCAL_MAX_START_PROGRESS) continue;
                 bestMag = mag;
                 const wx = rowLeft + wm.xOffset + wm.width * 0.5;
-                const wStart = rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW));
                 const wEnd = rStart + rSpan * Math.max(0, Math.min(1, (wm.xOffset + wm.width) / safeRowW));
+                const { tiltBias, tiltStyle } = pickNextCameraTilt();
                 bestSent = {
+                  scene: owningScene,
                   word: wm.text.replace(/[^a-zA-Z0-9'’-]/g, "") || wm.text,
                   wx,
                   wy: rowY,
                   wStart,
                   wEnd,
-                  maxScale: 1.04 + Math.min(1, mag) * 0.02,
+                  maxScale: 1.16 + Math.min(1, mag) * 0.08,
+                  tiltBias,
+                  tiltStyle,
+                  handPhaseX: Math.random() * Math.PI * 2,
+                  handPhaseY: Math.random() * Math.PI * 2,
+                  handPhaseTilt: Math.random() * Math.PI * 2,
                   triggered: false,
                   elapsedSec: 0,
                 };
@@ -5260,16 +5963,38 @@ export function createKineticStage(
             if (!chosen && bestMatch) {
               // Derive word progress window from iconMatcher triggerProgress
               const estHalf = 0.07;
-              chosen = {
-                word: bestMatch.word.replace(/[^a-zA-Z0-9'’-]/g, "") || bestMatch.word,
-                wx: bestMatch.x,
-                wy: bestMatch.y,
-                wStart: Math.max(0, bestMatch.triggerProgress - estHalf),
-                wEnd: Math.min(1, bestMatch.triggerProgress + estHalf),
-                maxScale: 1.04 + Math.min(1, bestMatch.score * 0.7) * 0.015,
-                triggered: false,
-                elapsedSec: 0,
-              };
+              const estStart = Math.max(0, bestMatch.triggerProgress - estHalf);
+              const lastRow = sceneRows[sceneRows.length - 1];
+              const lastWord = lastRow?.words[lastRow.words.length - 1];
+              const isEndWord = Boolean(
+                lastRow &&
+                  lastWord &&
+                  bestMatch.word === lastWord.text &&
+                  bestMatch.triggerProgress > 0.65
+              );
+              if (
+                !isEndWord &&
+                estStart <= FOCAL_MAX_START_PROGRESS &&
+                bestMatch.triggerProgress <= 0.78
+              ) {
+                const { tiltBias, tiltStyle } = pickNextCameraTilt();
+                chosen = {
+                  scene: owningScene,
+                  word: bestMatch.word.replace(/[^a-zA-Z0-9'’-]/g, "") || bestMatch.word,
+                  wx: bestMatch.x,
+                  wy: bestMatch.y,
+                  wStart: estStart,
+                  wEnd: Math.min(1, bestMatch.triggerProgress + estHalf),
+                  maxScale: 1.15 + Math.min(1, bestMatch.score * 0.7) * 0.06,
+                  tiltBias,
+                  tiltStyle,
+                  handPhaseX: Math.random() * Math.PI * 2,
+                  handPhaseY: Math.random() * Math.PI * 2,
+                  handPhaseTilt: Math.random() * Math.PI * 2,
+                  triggered: false,
+                  elapsedSec: 0,
+                };
+              }
             }
 
             if (chosen) {
@@ -5280,7 +6005,7 @@ export function createKineticStage(
                 Math.abs(chosen.wx - cx) / Math.max(1, cx),
                 Math.abs(chosen.wy - cy) / Math.max(1, cy)
               );
-              const edgeTaper = edgeDist > 0.55 ? Math.max(0.6, 1 - (edgeDist - 0.55) * 0.9) : 1;
+              const edgeTaper = edgeDist > 0.62 ? Math.max(0.68, 1 - (edgeDist - 0.62) * 0.85) : 1;
               chosen.maxScale = 1.0 + (chosen.maxScale - 1.0) * edgeTaper;
               focalTarget = chosen;
               lastFocalZoomSec = nowSec;
@@ -5327,54 +6052,16 @@ export function createKineticStage(
           pendingIcon.spawned = true;
         }
 
-        // Push-in -> Linger -> Release on next line:
-        // 0.32s easeInOutExpo push-in into focal word, then stay locked for rest of line.
-        // Release runs via camRelease (0.54s easeInOutQuint) when the next line starts.
+        // Push-in -> Follow wipe -> Spring return across verse cuts
         if (focalTarget) {
-          const triggerAt = Math.max(0, focalTarget.wStart - 0.07);
+          const triggerAt = Math.max(0, focalTarget.wStart - 0.16);
           if (!focalTarget.triggered && activeScene.progress >= triggerAt) {
             focalTarget.triggered = true;
             focalTarget.elapsedSec = 0;
-            camRelease = null;
             lastZoomWord = focalTarget.word;
           }
         }
-
-        if (focalTarget && focalTarget.triggered) {
-          if (frame.isPlaying) {
-            focalTarget.elapsedSec += dt;
-          }
-          const t = focalTarget.elapsedSec;
-          const env = t < FOCAL_ATTACK_SEC ? easeInOutExpo(t / FOCAL_ATTACK_SEC) : 1.0;
-
-          const targetCamScale = 1.0 + (focalTarget.maxScale - 1.0) * env;
-          const panFactor = 0.3 * (targetCamScale - 1) + 0.055 * env;
-          const maxX = width * 0.06;
-          const maxY = height * 0.05;
-          const targetCamOffX = Math.max(-maxX, Math.min(maxX, (width * 0.5 - focalTarget.wx) * panFactor));
-          const targetCamOffY = Math.max(-maxY, Math.min(maxY, (height * 0.5 - focalTarget.wy) * panFactor));
-
-          const camEase = 1 - Math.exp(-24.0 * dt);
-          camScale += (targetCamScale - camScale) * camEase;
-          camOffsetX += (targetCamOffX - camOffsetX) * camEase;
-          camOffsetY += (targetCamOffY - camOffsetY) * camEase;
-        } else if (camRelease) {
-          if (frame.isPlaying) {
-            camRelease.elapsedSec += dt;
-          }
-          const u = Math.min(1, camRelease.elapsedSec / FOCAL_RELEASE_SEC);
-          const rem = 1 - easeInOutQuint(u);
-          camScale = 1.0 + (camRelease.startScale - 1.0) * rem;
-          camOffsetX = camRelease.startOffX * rem;
-          camOffsetY = camRelease.startOffY * rem;
-          if (u >= 1) {
-            camScale = 1.0;
-            camOffsetX = 0;
-            camOffsetY = 0;
-            camRelease = null;
-            lastZoomWord = "";
-          }
-        }
+        stepCamera(dt, frame.isPlaying, activeScene);
 
         const wipeT = Math.max(0, Math.min(1, (nowSec - wipeStartSec) / SHUTTER_WIPE_SEC));
 
@@ -5399,7 +6086,7 @@ export function createKineticStage(
                     : "ttb";
             ctx.save();
             applyClipForWipe(ctx, invDir, 1 - eased);
-            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, true, 1, sweepFeatherRatio);
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
             ctx.restore();
 
             ctx.save();
@@ -5407,7 +6094,7 @@ export function createKineticStage(
             drawScene(ctx, activeScene, nowSec, 0, 1, 0, true, true, 1, sweepFeatherRatio);
             ctx.restore();
           } else {
-            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, false, false, 1, sweepFeatherRatio);
+            drawScene(ctx, outgoingScene, nowSec, 0, 1, 0, true, false, 1, sweepFeatherRatio);
 
             ctx.save();
             applyClipForWipe(ctx, wipeDir, eased);
@@ -5436,11 +6123,15 @@ export function createKineticStage(
               moodSnapshot.saturationScale
             );
             if (rendered) {
+              ctx.save();
+              applyRenderCameraTransform(ctx);
               ctx.drawImage(blobMelt.canvas, 0, 0, width, height);
+              ctx.restore();
             } else {
               // Graceful fallback if WebGL2 is unavailable: smooth snapshot opacity fade
               ctx.save();
               ctx.globalAlpha = Math.max(0, 1 - easeOutCubic(meltT));
+              applyRenderCameraTransform(ctx);
               ctx.drawImage(blobMelt.snapshotCanvas, 0, 0, width, height);
               ctx.restore();
             }
@@ -5473,6 +6164,7 @@ export function createKineticStage(
       wordMaterials.destroy();
       dropBacklight.destroy();
       artAbsorb.destroy();
+      titleAbsorb.destroy();
       inkBlob.destroy();
     },
   };

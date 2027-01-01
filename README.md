@@ -4,7 +4,7 @@
 
 Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows whatever is playing on your PC, syncs lyrics automatically, pulls color palettes from album artwork, and renders smooth 60fps print-inspired poster typography over swirling liquid ink.
 
-![Splat full-frame poster typography with High-Contrast leading sweep](docs/screenshots/hero-high-contrast.png)
+![Splat full-frame poster typography with color-word tinting and parenthetical ad-lib over marbled liquid ink](docs/screenshots/hero-high-contrast.png)
 
 > [!WARNING]
 > **Photosensitivity & Epilepsy Warning**  
@@ -18,8 +18,8 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 - **Drop-triggered flashlight backlight:** Detects big beat drops above a rolling energy baseline and fires a restrained, IGN-dithered radial backlight wash behind the lyrics (respecting light/dark polarity and Overlay Mode).
 - **Cardstock paper cutout icons:** Filled-only local Iconify index (`@iconify-json/mdi` + `@iconify-json/game-icons`) textured as tactile cardstock cutouts and animated "on 3s" (8 fps) with playful falling-paper physics.
 
-![Staggered Cascade layout with vibrant album-art liquid ink and a falling cardstock door icon](docs/screenshots/staggered-cascade.png)
-*Staggered Cascade layout over album-art liquid ink with a falling cardstock cutout icon triggered mid-line.*
+![Staggered Cascade layout with warm liquid ink and a deckled cardstock rip on BREAK](docs/screenshots/staggered-cascade.png)
+*Staggered Cascade layout over album-art liquid ink with a deckled cardstock rip effect tearing across `BREAK`.*
 
 ### Editorial Typography, Transitions & Word Effects
 
@@ -28,8 +28,8 @@ Built with **Tauri v2**, **Rust**, **TypeScript**, and **WebGL2**, Splat follows
 - **Print polish:** Per-track **graphite-pencil motif underlines** for the most repeated meaningful word or phrase, 50%-scale dim parenthetical ad-libs, smooth Oklab palette & polarity cross-fades with a polarity-flip cooldown, and clean intro/gap title cards with split metadata subtitles.
 - **International & font support:** Detects Arabic/Hebrew RTL per line (preserving ligatures with right-to-left sweeps and lazy-loaded **Cairo**), splits extra-long rapid verses cleanly, and ships with **Caprasimo** (SIL OFL 1.1) plus on-demand Google Fonts.
 
-![Inverted light cardstock surface with dim parenthetical ad-libs](docs/screenshots/light-editorial.png)
-*Inverted light cardstock polarity pairing crisp black display type with 50%-scale dim parenthetical ad-libs.*
+![Inverted light cardstock surface with WebGL2 ember burn effect on FIRE](docs/screenshots/light-editorial.png)
+*Inverted light cardstock polarity pairing crisp black display type with a live WebGL2 ember-burn dissolve on `FIRE`.*
 
 ### Zero-Setup Sync, YouTube Fallback & Desktop Overlay
 
@@ -88,9 +88,13 @@ npm run tauri build    # Build release .exe, .msi, and NSIS installers
 ## Licensing
 
 - Source code is licensed under the [MIT License](LICENSE).
-- Bundled font (**Caprasimo**, SIL OFL 1.1) and icon pack attributions (**Material Design Icons**, **Game Icons**) are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- Bundled font (**Caprasimo**, SIL OFL 1.1) and icon pack attributions (**Nieobie Free Icon Pack**, **Material Design Icons**, **Game Icons**) are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 - Optional proprietary local fonts in `public/fonts/` are gitignored and not redistributed in this repository.
 
 ## AI Disclosure
 
 AI tools were used to assist in the design and development of this project.
+
+## Credits
+
+- Primary icon pack: [Nieobie's Free Icons](https://nieobie.itch.io/free-icons) (`no-padding` SVG set), released under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/).

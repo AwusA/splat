@@ -3,8 +3,9 @@ import { isNsfwWord } from "./nsfwWords";
 
 /**
  * High-coverage filled-only vector icon matcher backed by:
- * 1) Curated solid-filled Tabler overrides (`tabler:*`, 24x24, immediate startup)
- * 2) Lazy-loaded compact Iconify index (`game:*` 512x512 + `mdi:*` 24x24)
+ * 1) Primary Nieobie Free Icon Pack (`nieobie:*`, CC0 1.0, lazy-loaded via icon-index.json)
+ * 2) Curated solid-filled Tabler fallbacks (`tabler:*`, 24x24, immediate startup)
+ * 3) Lazy-loaded compact Iconify fallbacks (`game:*` 512x512 + `mdi:*` 24x24)
  *
  * Zero outlines, zero emojis, zero multi-MB JS bundle bloat.
  * Path2D objects are compiled lazily once and cached by prefixed IconId.
@@ -19,7 +20,15 @@ export interface IconRenderData {
   fillRule: CanvasFillRule;
 }
 
-type PackedIconEntry = [id: string, width: number, height: number, fillRule: 0 | 1, d: string];
+type PackedIconEntry = [
+  id: string,
+  width: number,
+  height: number,
+  fillRule: 0 | 1,
+  d: string,
+  minX?: number,
+  minY?: number
+];
 
 interface PackedIconIndex {
   icons: PackedIconEntry[];
@@ -374,6 +383,36 @@ const ICON_CATEGORY: Record<string, string> = {
   "tabler:drop": "emotion",
 };
 
+// Preferred Nieobie equivalents for curated Tabler concepts
+const TABLER_TO_NIEOBIE: Record<string, IconId> = {
+  "tabler:heart": "nieobie:heart",
+  "tabler:heart-broken": "nieobie:heart-break",
+  "tabler:flame": "nieobie:fire",
+  "tabler:bolt": "nieobie:lightning",
+  "tabler:cloud-rain": "nieobie:rain",
+  "tabler:sun": "nieobie:sun",
+  "tabler:star": "nieobie:star",
+  "tabler:wind": "nieobie:wind",
+  "tabler:mountain": "nieobie:mountain",
+  "tabler:rocket": "nieobie:rocket",
+  "tabler:clock": "nieobie:clock",
+  "tabler:music": "nieobie:music",
+  "tabler:mic": "nieobie:mic",
+  "tabler:crown": "nieobie:crown",
+  "tabler:diamond": "nieobie:diamond",
+  "tabler:coin": "nieobie:coin",
+  "tabler:plane": "nieobie:plane",
+  "tabler:compass": "nieobie:compass",
+  "tabler:ghost": "nieobie:ghost",
+  "tabler:skull": "nieobie:skull",
+  "tabler:sword": "nieobie:sword",
+  "tabler:shield": "nieobie:shield",
+  "tabler:key": "nieobie:key",
+  "tabler:lock": "nieobie:lock",
+  "tabler:flower": "nieobie:flower",
+  "tabler:drop": "nieobie:water",
+};
+
 const renderCache = new Map<IconId, IconRenderData>();
 let packedIndex: PackedIconIndex | null = null;
 const packedMetaById = new Map<string, PackedIconEntry>();
@@ -417,8 +456,16 @@ export function getIconRenderData(id: IconId): IconRenderData | null {
 
   const packed = packedMetaById.get(id);
   if (packed) {
+    const rawPath = new Path2D(packed[4]);
+    const minX = packed[5] ?? 0;
+    const minY = packed[6] ?? 0;
+    let path = rawPath;
+    if ((minX !== 0 || minY !== 0) && typeof DOMMatrix !== "undefined") {
+      path = new Path2D();
+      path.addPath(rawPath, new DOMMatrix().translate(-minX, -minY));
+    }
     const data: IconRenderData = {
-      path: new Path2D(packed[4]),
+      path,
       width: packed[1],
       height: packed[2],
       fillRule: packed[3] === 1 ? "evenodd" : "nonzero",
@@ -452,9 +499,18 @@ function buildStems(w: string): string[] {
 function categoryForId(id: IconId): string {
   const curated = ICON_CATEGORY[id];
   if (curated) return curated;
+  if (id.startsWith("nieobie:")) return "nieobie";
   if (id.startsWith("game:")) return "game-icons";
   if (id.startsWith("mdi:")) return "mdi";
   return "tabler";
+}
+
+function preferNieobie(tablerId: IconId): IconId {
+  const nieobieId = TABLER_TO_NIEOBIE[tablerId];
+  if (nieobieId && packedMetaById.has(nieobieId)) {
+    return nieobieId;
+  }
+  return tablerId;
 }
 
 function scoreWord(
@@ -465,32 +521,67 @@ function scoreWord(
   if (w.length < 3) return null;
   if (STOP_WORDS.has(w)) return null;
 
-  // 1. Priority curated Tabler overrides (exact * 1.15, stemmed * 1.02)
+  const stems = buildStems(w);
+
+  // 1. Primary Nieobie Free Icon Pack (`nieobie:*`)
+  if (packedIndex) {
+    const exactPack = packedIndex.index[w];
+    if (exactPack) {
+      const entry = packedIndex.icons[exactPack[0]];
+      if (entry && entry[0].startsWith("nieobie:")) {
+        return {
+          icon: entry[0],
+          stem: w,
+          category: categoryForId(entry[0]),
+          score: exactPack[1] * 1.2,
+        };
+      }
+    }
+
+    for (const s of stems) {
+      if (STOP_WORDS.has(s)) continue;
+      const packHit = packedIndex.index[s];
+      if (packHit) {
+        const entry = packedIndex.icons[packHit[0]];
+        if (entry && entry[0].startsWith("nieobie:")) {
+          return {
+            icon: entry[0],
+            stem: s,
+            category: categoryForId(entry[0]),
+            score: packHit[1] * 1.08,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Curated poetic lexicon (preferring Nieobie equivalent, falling back to Tabler)
   const exactCurated = LEXICON[w];
   if (exactCurated) {
+    const icon = preferNieobie(exactCurated.icon);
     return {
-      icon: exactCurated.icon,
+      icon,
       stem: w,
-      category: categoryForId(exactCurated.icon),
+      category: categoryForId(icon),
       score: exactCurated.weight * 1.15,
     };
   }
 
-  const stems = buildStems(w);
   for (const s of stems) {
     if (STOP_WORDS.has(s)) continue;
     const hit = LEXICON[s];
     if (hit) {
+      const icon = preferNieobie(hit.icon);
       return {
-        icon: hit.icon,
+        icon,
         stem: s,
-        category: categoryForId(hit.icon),
+        category: categoryForId(icon),
         score: hit.weight * 1.02,
       };
     }
   }
 
-  // 2. Expanded lazy-loaded Iconify index (`game:*` + `mdi:*`)
+  // 3. Fallback Iconify index (`game:*` + `mdi:*`)
   if (packedIndex) {
     const exactPack = packedIndex.index[w];
     if (exactPack) {

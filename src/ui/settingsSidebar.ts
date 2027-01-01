@@ -1,10 +1,32 @@
+import { DEFAULT_SETTINGS } from "../config/defaultSettings";
 import type { SpokenWordMode, TransitionMode } from "../scenes/kineticStage";
 import { DISPLAY_FONTS, type DisplayFontId } from "../styles/fonts";
 import type { PresetMode } from "../styles/presets";
 
 export type OverlaySnapPreset = "top" | "mid" | "bot";
 export type OffsetScope = "track" | "global";
-type SettingsTab = "display" | "overlay" | "timing";
+export type SourceMode = "live" | "youtube";
+type SettingsTab = "display" | "source" | "camera" | "overlay" | "timing";
+
+export interface YtTrackView {
+  videoId: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+}
+
+export interface YoutubeSidebarState {
+  mode: SourceMode;
+  loading: boolean;
+  status: string;
+  playlistTitle: string | null;
+  tracks: YtTrackView[];
+  activeIndex: number;
+  isPlaying: boolean;
+  timeMs: number;
+  durationMs: number;
+}
 
 export interface SettingsSidebarCallbacks {
   onToggleOverlay(): void;
@@ -19,11 +41,17 @@ export interface SettingsSidebarCallbacks {
   onClearTrackOffset(): void;
   onToggleNsfw(): void;
   onToggleZoom(): void;
+  onToggleCameraOnThrees(): void;
+  onChangeCameraZoomDepth(depth: number): void;
+  onChangeCameraTiltStrength(strength: number): void;
+  onChangeCameraFollowX(mult: number): void;
+  onChangeCameraFollowY(mult: number): void;
   onSelectTransitionMode(mode: TransitionMode): void;
   onToggleInk(): void;
   onChangeBlobSize(size: number): void;
   onChangeAudioSensitivity(sensitivity: number): void;
   onToggleIcons(): void;
+  onToggleHighRefreshFps(): void;
   onSelectPresetMode(mode: PresetMode): void;
   onSelectSpokenWordMode(mode: SpokenWordMode): void;
   onSelectFont(id: DisplayFontId): void;
@@ -32,6 +60,14 @@ export interface SettingsSidebarCallbacks {
   onReloadSample(): void;
   onToggleShowcase(): void;
   onCheckOrInstallUpdate(): void;
+  onResetAllSettings(): void;
+  onSelectSourceMode(mode: SourceMode): void;
+  onLoadYoutubeUrl(url: string): void;
+  onYtTogglePlay(): void;
+  onYtPrev(): void;
+  onYtNext(): void;
+  onYtSeek(timeMs: number): void;
+  onYtSelectTrack(index: number): void;
 }
 
 export interface SettingsSidebarState {
@@ -45,11 +81,17 @@ export interface SettingsSidebarState {
   hasTrackOffsetOverride: boolean;
   nsfwEnabled: boolean;
   zoomEnabled: boolean;
+  cameraOnThrees: boolean;
+  cameraZoomDepth: number;
+  cameraTiltStrength: number;
+  cameraFollowX: number;
+  cameraFollowY: number;
   transitionMode: TransitionMode;
   inkEnabled: boolean;
   blobSize: number;
   audioSensitivity: number;
   iconsEnabled: boolean;
+  highRefreshFps: boolean;
   presetMode: PresetMode;
   spokenWordMode: SpokenWordMode;
   fontId: DisplayFontId;
@@ -64,6 +106,8 @@ export interface SettingsSidebar {
   toggle(): boolean;
   setStatusNote(note: string): void;
   setUpdateStatus(text: string, hasUpdate?: boolean, busy?: boolean): void;
+  setCompanionUrl(url: string | null): void;
+  setYoutubeState(state: YoutubeSidebarState): void;
   updateState(state: SettingsSidebarState): void;
 }
 
@@ -94,8 +138,8 @@ function injectSettingsStyles(): void {
   style.textContent = `
 .sp-settings-trigger {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  right: calc(14px + env(safe-area-inset-right, 0px));
   z-index: 75;
   display: inline-flex;
   align-items: center;
@@ -125,8 +169,8 @@ function injectSettingsStyles(): void {
 
 .sp-showcase-stop {
   position: fixed;
-  top: 16px;
-  right: 100px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  right: calc(98px + env(safe-area-inset-right, 0px));
   z-index: 75;
   display: none;
   align-items: center;
@@ -161,13 +205,16 @@ function injectSettingsStyles(): void {
 
 .sp-settings-card {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  right: calc(14px + env(safe-area-inset-right, 0px));
   z-index: 70;
-  width: 316px;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 32px);
+  width: 344px;
+  max-width: calc(100vw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -229,21 +276,21 @@ function injectSettingsStyles(): void {
 
 .sp-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
   padding: 3px;
   border-radius: 8px;
   border: 1.5px solid rgba(242, 242, 240, 0.14);
   background: #0f0f11;
 }
 .sp-tab {
-  padding: 5px 4px;
+  padding: 5px 2px;
   border-radius: 5px;
   border: none;
   background: transparent;
   color: rgba(242, 242, 240, 0.62);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, transform 70ms ease;
@@ -726,6 +773,8 @@ export function createSettingsSidebar(
 
   for (const [id, label] of [
     ["display", "Display"],
+    ["source", "Source"],
+    ["camera", "Camera"],
     ["overlay", "Overlay"],
     ["timing", "Timing"],
   ] as const) {
@@ -826,7 +875,7 @@ export function createSettingsSidebar(
     0.5,
     1.3,
     0.05,
-    1.0,
+    DEFAULT_SETTINGS.blobSize,
     (v) => `${v.toFixed(2)}x`,
     "Scale the liquid ink blobs up or down.",
     cb.onChangeBlobSize
@@ -836,7 +885,7 @@ export function createSettingsSidebar(
     0.35,
     2.0,
     0.05,
-    0.8,
+    DEFAULT_SETTINGS.audioSensitivity,
     (v) => `${v.toFixed(2)}x`,
     "Adjust how strongly visuals and meters react to audio.",
     cb.onChangeAudioSensitivity
@@ -851,10 +900,60 @@ export function createSettingsSidebar(
     cb.onToggleIcons,
     "Falling cardstock cutout icons matched to lyrics."
   );
+  const fpsRow = makeToggleRow(
+    "Frame Rate",
+    cb.onToggleHighRefreshFps,
+    "60 FPS (default, lower GPU use) or 120 FPS on high-refresh displays."
+  );
   const zoomRow = makeToggleRow(
     "Word Zoom",
     cb.onToggleZoom,
     "Gentle emphasis zoom toward key lyric words."
+  );
+  const cameraStepRow = makeToggleRow(
+    "Camera Motion",
+    cb.onToggleCameraOnThrees,
+    "Normal: smooth 60fps camera. On 3s: 8fps stop-motion camera cadence."
+  );
+  const zoomDepthCtrl = makeSlider(
+    "Zoom Closeness",
+    0.4,
+    2.0,
+    0.05,
+    DEFAULT_SETTINGS.cameraZoomDepth,
+    (v) => `${v.toFixed(2)}x`,
+    "Adjust how close the camera zooms in on key lyric words.",
+    cb.onChangeCameraZoomDepth
+  );
+  const tiltStrengthCtrl = makeSlider(
+    "Tilt Aggressiveness",
+    0.0,
+    2.5,
+    0.05,
+    DEFAULT_SETTINGS.cameraTiltStrength,
+    (v) => `${v.toFixed(2)}x`,
+    "Adjust how aggressively the camera tilts and banks during zooms (0x disables tilt).",
+    cb.onChangeCameraTiltStrength
+  );
+  const followXCtrl = makeSlider(
+    "Follow X",
+    0.0,
+    2.0,
+    0.05,
+    DEFAULT_SETTINGS.cameraFollowX,
+    (v) => `${v.toFixed(2)}x`,
+    "Multiplier for how strongly the camera follows the lyric wipe horizontally.",
+    cb.onChangeCameraFollowX
+  );
+  const followYCtrl = makeSlider(
+    "Follow Y",
+    0.0,
+    2.0,
+    0.05,
+    DEFAULT_SETTINGS.cameraFollowY,
+    (v) => `${v.toFixed(2)}x`,
+    "Multiplier for how strongly the camera follows the lyric wipe vertically.",
+    cb.onChangeCameraFollowY
   );
   const nsfwRow = makeToggleRow(
     "NSFW Mode",
@@ -882,7 +981,7 @@ export function createSettingsSidebar(
     spokenSeg.appendChild(b);
   }
   spokenRow.append(spokenLbl, spokenSeg);
-  extrasGroup.append(iconsRow.row, zoomRow.row, nsfwRow.row, spokenRow);
+  extrasGroup.append(iconsRow.row, fpsRow.row, nsfwRow.row, spokenRow);
 
   const showcaseBtn = makeBtn(
     "Play Effects Showcase",
@@ -890,6 +989,43 @@ export function createSettingsSidebar(
     "sp-btn sp-showcase-btn"
   );
   showcaseBtn.title = "Preview all semantic word effects back-to-back without playing a track.";
+
+  const phoneRow = document.createElement("div");
+  phoneRow.style.display = "none";
+  phoneRow.style.alignItems = "center";
+  phoneRow.style.justifyContent = "space-between";
+  phoneRow.style.gap = "8px";
+  phoneRow.style.marginTop = "2px";
+  const phoneLabel = document.createElement("span");
+  phoneLabel.className = "sp-label";
+  phoneLabel.textContent = "Phone";
+  const phoneRight = document.createElement("div");
+  phoneRight.style.display = "inline-flex";
+  phoneRight.style.alignItems = "center";
+  phoneRight.style.gap = "6px";
+  const phoneUrlEl = document.createElement("span");
+  phoneUrlEl.style.fontSize = "10.5px";
+  phoneUrlEl.style.opacity = "0.78";
+  phoneUrlEl.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, monospace";
+  let currentCompanionUrl = "";
+  const phoneCopyBtn = makeBtn(
+    "Copy",
+    () => {
+      if (!currentCompanionUrl) return;
+      void navigator.clipboard?.writeText(currentCompanionUrl).then(() => {
+        phoneCopyBtn.textContent = "Copied";
+        window.setTimeout(() => {
+          phoneCopyBtn.textContent = "Copy";
+        }, 1200);
+      });
+    },
+    "sp-btn"
+  );
+  phoneCopyBtn.style.padding = "3px 8px";
+  phoneCopyBtn.style.fontSize = "10.5px";
+  phoneRight.append(phoneUrlEl, phoneCopyBtn);
+  phoneRow.append(phoneLabel, phoneRight);
+  phoneRow.title = "Open this URL on your phone (same Wi-Fi) for live synced lyrics & visuals.";
 
   const updateRow = document.createElement("div");
   updateRow.style.display = "flex";
@@ -906,6 +1042,13 @@ export function createSettingsSidebar(
   updateBtn.title = "Check GitHub Releases for a newer version of Splat.";
   updateRow.append(updateLabel, updateBtn);
 
+  const resetAllBtn = makeBtn("Reset All Settings", cb.onResetAllSettings, "sp-btn");
+  resetAllBtn.style.width = "100%";
+  resetAllBtn.style.padding = "6px 10px";
+  resetAllBtn.style.fontSize = "11px";
+  resetAllBtn.style.opacity = "0.86";
+  resetAllBtn.title = "Reset all settings back to Splat's default configuration.";
+
   displayPane.append(
     presetField,
     fontField,
@@ -913,10 +1056,176 @@ export function createSettingsSidebar(
     inkGroup,
     extrasGroup,
     showcaseBtn,
-    updateRow
+    phoneRow,
+    updateRow,
+    resetAllBtn
   );
 
-  // ==================== TAB 2: OVERLAY ====================
+  // ==================== TAB 2: SOURCE ====================
+  const sourcePane = panes.get("source")!;
+  const formatClock = (ms: number): string => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  };
+
+  const modeField = document.createElement("div");
+  modeField.className = "sp-field";
+  const modeLbl = document.createElement("span");
+  modeLbl.className = "sp-label";
+  modeLbl.textContent = "Audio Source";
+  const modeSeg = document.createElement("div");
+  modeSeg.className = "sp-seg-2";
+  const modeBtns = new Map<SourceMode, HTMLButtonElement>();
+  for (const [id, label] of [
+    ["live", "Live Audio"],
+    ["youtube", "YouTube"],
+  ] as const) {
+    const b = makeBtn(label, () => cb.onSelectSourceMode(id));
+    if (id === "live") b.classList.add("is-active");
+    modeBtns.set(id, b);
+    modeSeg.appendChild(b);
+  }
+  modeField.append(modeLbl, modeSeg);
+
+  const ytGroup = document.createElement("div");
+  ytGroup.className = "sp-group";
+
+  const ytInputRow = document.createElement("div");
+  ytInputRow.style.display = "flex";
+  ytInputRow.style.gap = "6px";
+  const ytUrlInput = document.createElement("input");
+  ytUrlInput.type = "text";
+  ytUrlInput.placeholder = "Paste YouTube or YT Music URL...";
+  ytUrlInput.style.flex = "1";
+  ytUrlInput.style.minWidth = "0";
+  ytUrlInput.style.padding = "6px 8px";
+  ytUrlInput.style.borderRadius = "6px";
+  ytUrlInput.style.border = "1.5px solid rgba(242, 242, 240, 0.2)";
+  ytUrlInput.style.background = "#0f0f11";
+  ytUrlInput.style.color = "#f2f2f0";
+  ytUrlInput.style.fontSize = "11px";
+  ytUrlInput.style.fontFamily = "inherit";
+  const ytLoadBtn = makeBtn("Load", () => {
+    const val = ytUrlInput.value.trim();
+    if (val) cb.onLoadYoutubeUrl(val);
+  });
+  ytLoadBtn.style.padding = "6px 10px";
+  ytLoadBtn.style.fontSize = "11px";
+  ytUrlInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const val = ytUrlInput.value.trim();
+      if (val) cb.onLoadYoutubeUrl(val);
+    }
+  });
+  ytInputRow.append(ytUrlInput, ytLoadBtn);
+
+  const ytStatusEl = document.createElement("div");
+  ytStatusEl.style.fontSize = "10.5px";
+  ytStatusEl.style.opacity = "0.72";
+  ytStatusEl.style.lineHeight = "1.35";
+  ytStatusEl.textContent = "Paste any YouTube video or YT Music album URL.";
+
+  const ytNowPlaying = document.createElement("div");
+  ytNowPlaying.style.display = "none";
+  ytNowPlaying.style.flexDirection = "column";
+  ytNowPlaying.style.gap = "2px";
+  ytNowPlaying.style.padding = "6px 8px";
+  ytNowPlaying.style.borderRadius = "6px";
+  ytNowPlaying.style.background = "rgba(242, 242, 240, 0.05)";
+  const ytTrackTitle = document.createElement("div");
+  ytTrackTitle.style.fontSize = "11.5px";
+  ytTrackTitle.style.fontWeight = "600";
+  ytTrackTitle.style.whiteSpace = "nowrap";
+  ytTrackTitle.style.overflow = "hidden";
+  ytTrackTitle.style.textOverflow = "ellipsis";
+  const ytTrackSub = document.createElement("div");
+  ytTrackSub.style.fontSize = "10.5px";
+  ytTrackSub.style.opacity = "0.68";
+  ytTrackSub.style.whiteSpace = "nowrap";
+  ytTrackSub.style.overflow = "hidden";
+  ytTrackSub.style.textOverflow = "ellipsis";
+  ytNowPlaying.append(ytTrackTitle, ytTrackSub);
+
+  const ytControls = document.createElement("div");
+  ytControls.className = "sp-seg-3";
+  ytControls.style.display = "none";
+  const ytPrevBtn = makeBtn("Prev", cb.onYtPrev);
+  const ytPlayBtn = makeBtn("Play", cb.onYtTogglePlay);
+  const ytNextBtn = makeBtn("Next", cb.onYtNext);
+  for (const b of [ytPrevBtn, ytPlayBtn, ytNextBtn]) {
+    b.style.padding = "5px 6px";
+    b.style.fontSize = "11px";
+  }
+  ytControls.append(ytPrevBtn, ytPlayBtn, ytNextBtn);
+
+  const ytSeekWrap = document.createElement("div");
+  ytSeekWrap.style.display = "none";
+  ytSeekWrap.style.flexDirection = "column";
+  ytSeekWrap.style.gap = "4px";
+  let isSeekingYt = false;
+  const ytSeekSlider = document.createElement("input");
+  ytSeekSlider.type = "range";
+  ytSeekSlider.className = "sp-range";
+  ytSeekSlider.min = "0";
+  ytSeekSlider.max = "1000";
+  ytSeekSlider.step = "1";
+  ytSeekSlider.value = "0";
+  const ytTimeRow = document.createElement("div");
+  ytTimeRow.style.display = "flex";
+  ytTimeRow.style.justifyContent = "space-between";
+  ytTimeRow.style.fontSize = "10px";
+  ytTimeRow.style.opacity = "0.65";
+  const ytCurTime = document.createElement("span");
+  ytCurTime.textContent = "0:00";
+  const ytDurTime = document.createElement("span");
+  ytDurTime.textContent = "0:00";
+  ytTimeRow.append(ytCurTime, ytDurTime);
+  ytSeekSlider.addEventListener("pointerdown", () => {
+    isSeekingYt = true;
+  });
+  const endYtSeek = () => {
+    isSeekingYt = false;
+  };
+  ytSeekSlider.addEventListener("pointerup", () => {
+    isSeekingYt = false;
+    cb.onYtSeek(Number.parseInt(ytSeekSlider.value, 10) || 0);
+  });
+  ytSeekSlider.addEventListener("pointercancel", endYtSeek);
+  ytSeekSlider.addEventListener("input", () => {
+    ytCurTime.textContent = formatClock(Number.parseInt(ytSeekSlider.value, 10) || 0);
+  });
+  ytSeekWrap.append(ytSeekSlider, ytTimeRow);
+
+  const ytQueueList = document.createElement("div");
+  ytQueueList.style.display = "none";
+  ytQueueList.style.flexDirection = "column";
+  ytQueueList.style.gap = "3px";
+  ytQueueList.style.maxHeight = "150px";
+  ytQueueList.style.overflowY = "auto";
+  ytQueueList.style.paddingRight = "2px";
+  let lastQueueSig = "";
+
+  ytGroup.append(ytInputRow, ytStatusEl, ytNowPlaying, ytControls, ytSeekWrap, ytQueueList);
+  sourcePane.append(modeField, ytGroup);
+
+  // ==================== TAB 3: CAMERA ====================
+  const cameraPane = panes.get("camera")!;
+  const cameraGroup = document.createElement("div");
+  cameraGroup.className = "sp-group";
+  cameraGroup.append(
+    zoomRow.row,
+    cameraStepRow.row,
+    zoomDepthCtrl.wrap,
+    tiltStrengthCtrl.wrap,
+    followXCtrl.wrap,
+    followYCtrl.wrap
+  );
+  cameraPane.append(cameraGroup);
+
+  // ==================== TAB 3: OVERLAY ====================
   const overlayPane = panes.get("overlay")!;
 
   const heroOverlay = document.createElement("div");
@@ -978,7 +1287,7 @@ export function createSettingsSidebar(
     0.7,
     1.4,
     0.05,
-    1.0,
+    DEFAULT_SETTINGS.overlayScale,
     (v) => `${v.toFixed(2)}x`,
     "Scale lyric size inside the overlay window.",
     cb.onChangeOverlayScale
@@ -988,7 +1297,7 @@ export function createSettingsSidebar(
     0,
     1,
     0.05,
-    0.78,
+    DEFAULT_SETTINGS.overlayInkOpacity,
     (v) => `${Math.round(v * 100)}%`,
     "Transparency of the liquid ink behind overlay lyrics.",
     cb.onChangeOverlayInkOpacity
@@ -1113,7 +1422,7 @@ export function createSettingsSidebar(
   keys.append(makeKbd("S"), makeKbd("Esc"));
   footer.append(statusEl, keys);
 
-  card.append(header, tabBar, displayPane, overlayPane, timingPane, footer);
+  card.append(header, tabBar, displayPane, sourcePane, cameraPane, overlayPane, timingPane, footer);
   root.append(card, triggerBtn, stopShowcaseBtn);
 
   let lastShowcaseActive = false;
@@ -1151,6 +1460,87 @@ export function createSettingsSidebar(
       updateBtn.classList.toggle("is-active", hasUpdate);
       triggerBtn.style.boxShadow = hasUpdate ? "0 0 0 1.5px rgba(255, 196, 84, 0.9)" : "";
     },
+    setCompanionUrl(url: string | null): void {
+      currentCompanionUrl = url ?? "";
+      if (url) {
+        phoneUrlEl.textContent = url.replace(/^https?:\/\//, "");
+        phoneRow.style.display = "flex";
+      } else {
+        phoneRow.style.display = "none";
+      }
+    },
+    setYoutubeState(ys: YoutubeSidebarState): void {
+      modeBtns.forEach((btn, id) => {
+        btn.classList.toggle("is-active", id === ys.mode);
+      });
+      ytLoadBtn.disabled = ys.loading;
+      ytLoadBtn.textContent = ys.loading ? "..." : "Load";
+      ytStatusEl.textContent =
+        ys.status ||
+        (ys.playlistTitle
+          ? `${ys.playlistTitle} (${ys.tracks.length} tracks)`
+          : "Paste any YouTube video or YT Music album URL.");
+
+      const activeTrack =
+        ys.activeIndex >= 0 && ys.activeIndex < ys.tracks.length
+          ? ys.tracks[ys.activeIndex]
+          : null;
+      if (activeTrack) {
+        ytNowPlaying.style.display = "flex";
+        ytControls.style.display = "grid";
+        ytSeekWrap.style.display = "flex";
+        ytTrackTitle.textContent = activeTrack.title;
+        const posLabel = ys.tracks.length > 1 ? ` · ${ys.activeIndex + 1}/${ys.tracks.length}` : "";
+        ytTrackSub.textContent = `${activeTrack.artist || "YouTube"}${posLabel}`;
+        ytPlayBtn.textContent = ys.isPlaying ? "Pause" : "Play";
+        ytPrevBtn.disabled = ys.activeIndex <= 0;
+        ytNextBtn.disabled = ys.activeIndex >= ys.tracks.length - 1;
+        const maxMs = Math.max(1000, ys.durationMs || activeTrack.durationMs || 1000);
+        if (!isSeekingYt) {
+          ytSeekSlider.max = String(maxMs);
+          ytSeekSlider.value = String(Math.min(maxMs, Math.max(0, Math.round(ys.timeMs))));
+          ytCurTime.textContent = formatClock(ys.timeMs);
+        }
+        ytDurTime.textContent = formatClock(maxMs);
+      } else {
+        ytNowPlaying.style.display = "none";
+        ytControls.style.display = "none";
+        ytSeekWrap.style.display = "none";
+      }
+
+      const queueSig = `${ys.activeIndex}|${ys.tracks.map((t) => t.videoId).join(",")}`;
+      if (queueSig !== lastQueueSig) {
+        lastQueueSig = queueSig;
+        ytQueueList.replaceChildren();
+        if (ys.tracks.length > 1) {
+          ytQueueList.style.display = "flex";
+          ys.tracks.forEach((track, i) => {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = i === ys.activeIndex ? "sp-btn is-active" : "sp-btn";
+            item.style.justifyContent = "space-between";
+            item.style.padding = "4px 7px";
+            item.style.fontSize = "10.5px";
+            item.style.textAlign = "left";
+            const nameSpan = document.createElement("span");
+            nameSpan.style.overflow = "hidden";
+            nameSpan.style.textOverflow = "ellipsis";
+            nameSpan.style.whiteSpace = "nowrap";
+            nameSpan.textContent = `${i + 1}. ${track.title}`;
+            const durSpan = document.createElement("span");
+            durSpan.style.opacity = "0.6";
+            durSpan.style.flexShrink = "0";
+            durSpan.style.marginLeft = "6px";
+            durSpan.textContent = track.durationMs > 0 ? formatClock(track.durationMs) : "";
+            item.append(nameSpan, durSpan);
+            item.addEventListener("click", () => cb.onYtSelectTrack(i));
+            ytQueueList.appendChild(item);
+          });
+        } else {
+          ytQueueList.style.display = "none";
+        }
+      }
+    },
     updateState(s: SettingsSidebarState): void {
       if (!isDraggingOffset) {
         const rounded = Math.round(s.offsetMs);
@@ -1171,11 +1561,17 @@ export function createSettingsSidebar(
         s.overlayInkOpacity.toFixed(2),
         s.nsfwEnabled ? 1 : 0,
         s.zoomEnabled ? 1 : 0,
+        s.cameraOnThrees ? 1 : 0,
+        s.cameraZoomDepth.toFixed(2),
+        s.cameraTiltStrength.toFixed(2),
+        s.cameraFollowX.toFixed(2),
+        s.cameraFollowY.toFixed(2),
         s.transitionMode,
         s.inkEnabled ? 1 : 0,
         s.blobSize.toFixed(2),
         s.audioSensitivity.toFixed(2),
         s.iconsEnabled ? 1 : 0,
+        s.highRefreshFps ? 1 : 0,
         s.presetMode,
         s.spokenWordMode,
         s.fontId,
@@ -1210,7 +1606,27 @@ export function createSettingsSidebar(
       audioSensCtrl.val.textContent = audioSensCtrl.fmt(s.audioSensitivity);
 
       setToggleVisual(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
+      setToggleVisual(fpsRow.btn, s.highRefreshFps, s.highRefreshFps ? "120 FPS" : "60 FPS");
       setToggleVisual(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
+      setToggleVisual(cameraStepRow.btn, s.cameraOnThrees, s.cameraOnThrees ? "On 3s" : "Normal");
+      cameraStepRow.btn.disabled = !s.zoomEnabled;
+      cameraStepRow.row.style.opacity = s.zoomEnabled ? "1" : "0.45";
+      zoomDepthCtrl.slider.disabled = !s.zoomEnabled;
+      zoomDepthCtrl.wrap.style.opacity = s.zoomEnabled ? "1" : "0.45";
+      zoomDepthCtrl.slider.value = s.cameraZoomDepth.toFixed(2);
+      zoomDepthCtrl.val.textContent = zoomDepthCtrl.fmt(s.cameraZoomDepth);
+      tiltStrengthCtrl.slider.disabled = !s.zoomEnabled;
+      tiltStrengthCtrl.wrap.style.opacity = s.zoomEnabled ? "1" : "0.45";
+      tiltStrengthCtrl.slider.value = s.cameraTiltStrength.toFixed(2);
+      tiltStrengthCtrl.val.textContent = tiltStrengthCtrl.fmt(s.cameraTiltStrength);
+      followXCtrl.slider.disabled = !s.zoomEnabled;
+      followXCtrl.wrap.style.opacity = s.zoomEnabled ? "1" : "0.45";
+      followXCtrl.slider.value = s.cameraFollowX.toFixed(2);
+      followXCtrl.val.textContent = followXCtrl.fmt(s.cameraFollowX);
+      followYCtrl.slider.disabled = !s.zoomEnabled;
+      followYCtrl.wrap.style.opacity = s.zoomEnabled ? "1" : "0.45";
+      followYCtrl.slider.value = s.cameraFollowY.toFixed(2);
+      followYCtrl.val.textContent = followYCtrl.fmt(s.cameraFollowY);
       setToggleVisual(nsfwRow.btn, s.nsfwEnabled, s.nsfwEnabled ? "ON" : "OFF", "crimson");
       lastShowcaseActive = s.showcaseActive;
       setToggleVisual(

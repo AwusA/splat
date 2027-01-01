@@ -7,6 +7,58 @@ const OUT_DIR = path.join(ROOT, "src", "generated");
 const OUT_FILE = path.join(OUT_DIR, "icon-index.json");
 const MIN_SCORE = 0.78;
 
+const NIEOBIE_DIR = path.join(ROOT, "assets", "icons", "nieobie");
+const NIEOBIE_FOLDER_ORDER = [
+  "1-game",
+  "2-items",
+  "3-gear",
+  "4-nature",
+  "5-food",
+  "6-buildings",
+  "7-vehicles",
+  "9-media",
+  "11-symbols",
+  "12-misc",
+  "8-ui",
+  "10-editing",
+];
+const NIEOBIE_EXACT_SCORE = 1.0;
+const NIEOBIE_TWO_WORD_SCORE = 0.92;
+
+// Core Nieobie icons referenced by TABLER_TO_NIEOBIE (always kept even if name is in UI_BLOCK_TOKENS)
+const NIEOBIE_CORE_WHITELIST = new Set([
+  "heart",
+  "heart-break",
+  "fire",
+  "lightning",
+  "rain",
+  "sun",
+  "star",
+  "wind",
+  "mountain",
+  "rocket",
+  "clock",
+  "music",
+  "mic",
+  "crown",
+  "diamond",
+  "coin",
+  "plane",
+  "compass",
+  "ghost",
+  "skull",
+  "sword",
+  "shield",
+  "key",
+  "lock",
+  "flower",
+  "water",
+]);
+
+const NIEOBIE_POETIC_ALIASES = {
+  "heart-break": ["heartbreak"],
+};
+
 const PACKS = [
   {
     prefix: "game",
@@ -300,11 +352,36 @@ function isSearchableToken(tok, prefix) {
   return true;
 }
 
-function build() {
-  const candidates = new Map(); // token -> { id, w, h, fillRule, d, score }
+function parseSvgViewBox(svg, fallbackW = 24, fallbackH = 24) {
+  const vbMatch = /\bviewBox=["']([^"']+)["']/i.exec(svg);
+  if (vbMatch) {
+    const parts = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+      return {
+        minX: parts[0],
+        minY: parts[1],
+        w: parts[2],
+        h: parts[3],
+      };
+    }
+  }
+  const wMatch = /\bwidth=["']([0-9.]+)/i.exec(svg);
+  const hMatch = /\bheight=["']([0-9.]+)/i.exec(svg);
+  return {
+    minX: 0,
+    minY: 0,
+    w: wMatch ? Number(wMatch[1]) : fallbackW,
+    h: hMatch ? Number(hMatch[1]) : fallbackH,
+  };
+}
 
-  function offerToken(token, iconMeta, score, prefix) {
-    if (!isSearchableToken(token, prefix)) return;
+function build() {
+  const candidates = new Map(); // token -> { id, w, h, minX, minY, fillRule, d, score }
+  const forcedIcons = new Map(); // id -> { id, w, h, minX, minY, fillRule, d }
+
+  function offerToken(token, iconMeta, score, prefix, allowBlocked = false) {
+    if (!allowBlocked && !isSearchableToken(token, prefix)) return;
+    if (allowBlocked && (!token || !/^[a-z]+$/.test(token) || token.length < 3)) return;
     if (score < MIN_SCORE) return;
     const prev = candidates.get(token);
     if (!prev || score > prev.score) {
@@ -312,7 +389,91 @@ function build() {
     }
   }
 
-  const stats = { scanned: 0, solidPassed: 0, namePassed: 0, gameDroppedLarge: 0 };
+  const stats = {
+    nieobieLoaded: 0,
+    nieobieSkipped: 0,
+    scanned: 0,
+    solidPassed: 0,
+    namePassed: 0,
+    gameDroppedLarge: 0,
+  };
+
+  // 1. Primary local icon pack: Nieobie Game Icon Pack (CC0 1.0, no-padding SVGs)
+  if (fs.existsSync(NIEOBIE_DIR)) {
+    const seenNieobieNames = new Set();
+    const presentFolders = fs
+      .readdirSync(NIEOBIE_DIR, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+    const orderedFolders = [
+      ...NIEOBIE_FOLDER_ORDER.filter((f) => presentFolders.includes(f)),
+      ...presentFolders.filter((f) => !NIEOBIE_FOLDER_ORDER.includes(f)).sort(),
+    ];
+
+    for (const folder of orderedFolders) {
+      const folderPath = path.join(NIEOBIE_DIR, folder);
+      const files = fs
+        .readdirSync(folderPath)
+        .filter((f) => f.endsWith(".svg"))
+        .sort();
+      const isUiFolder = folder === "8-ui" || folder === "10-editing";
+
+      for (const file of files) {
+        const name = file.slice(0, -4);
+        if (seenNieobieNames.has(name)) continue;
+
+        const svg = fs.readFileSync(path.join(folderPath, file), "utf8");
+        const extracted = extractSolidPaths(svg);
+        if (!extracted) {
+          stats.nieobieSkipped += 1;
+          continue;
+        }
+
+        const isCore = NIEOBIE_CORE_WHITELIST.has(name);
+        const vb = parseSvgViewBox(svg, 24, 24);
+        const meta = {
+          id: `nieobie:${name}`,
+          w: Number(vb.w.toFixed(4)),
+          h: Number(vb.h.toFixed(4)),
+          minX: Number(vb.minX.toFixed(4)),
+          minY: Number(vb.minY.toFixed(4)),
+          fillRule: extracted.fillRule,
+          d: extracted.d,
+        };
+
+        seenNieobieNames.add(name);
+
+        if (isCore) {
+          forcedIcons.set(meta.id, meta);
+        }
+
+        // Skip non-core numeric variants (-02, -03, etc.) and UI/editing clutter
+        if (!isCore && (isUiFolder || !isCleanIconName(name, "nieobie"))) {
+          continue;
+        }
+
+        stats.nieobieLoaded += 1;
+
+        const aliases = NIEOBIE_POETIC_ALIASES[name];
+        if (aliases) {
+          for (const alias of aliases) {
+            offerToken(alias, meta, 0.98, "nieobie", true);
+          }
+        }
+
+        const parts = name.split("-");
+        if (parts.length === 1) {
+          offerToken(parts[0], meta, NIEOBIE_EXACT_SCORE, "nieobie", isCore);
+        } else if (parts.length === 2) {
+          const joined = parts.join("");
+          if (joined.length <= 16) {
+            offerToken(joined, meta, NIEOBIE_EXACT_SCORE - 0.02, "nieobie", isCore);
+          }
+          offerToken(parts[1], meta, NIEOBIE_TWO_WORD_SCORE, "nieobie", false);
+        }
+      }
+    }
+  }
 
   for (const pack of PACKS) {
     if (!fs.existsSync(pack.file)) {
@@ -396,15 +557,33 @@ function build() {
   const index = {};
 
   const sortedTokens = [...candidates.keys()].sort();
+  const pushIconEntry = (c) => {
+    const minX = c.minX ?? 0;
+    const minY = c.minY ?? 0;
+    if (minX !== 0 || minY !== 0) {
+      icons.push([c.id, c.w, c.h, c.fillRule, c.d, minX, minY]);
+    } else {
+      icons.push([c.id, c.w, c.h, c.fillRule, c.d]);
+    }
+  };
+
   for (const token of sortedTokens) {
     const c = candidates.get(token);
     let idx = iconIdxById.get(c.id);
     if (idx === undefined) {
       idx = icons.length;
       iconIdxById.set(c.id, idx);
-      icons.push([c.id, c.w, c.h, c.fillRule, c.d]);
+      pushIconEntry(c);
     }
     index[token] = [idx, Number(c.score.toFixed(3))];
+  }
+
+  for (const meta of forcedIcons.values()) {
+    if (!iconIdxById.has(meta.id)) {
+      const idx = icons.length;
+      iconIdxById.set(meta.id, idx);
+      pushIconEntry(meta);
+    }
   }
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -414,11 +593,13 @@ function build() {
   const rawBytes = Buffer.byteLength(payload, "utf8");
   const gzBytes = zlib.gzipSync(payload).byteLength;
 
+  const nieobieIcons = icons.filter((e) => e[0].startsWith("nieobie:")).length;
+  const gameIcons = icons.filter((e) => e[0].startsWith("game:")).length;
+  const mdiIcons = icons.filter((e) => e[0].startsWith("mdi:")).length;
+
   console.log("[build-icon-index] done:");
-  console.log(`  scanned:     ${stats.scanned}`);
-  console.log(`  namePassed:  ${stats.namePassed}`);
-  console.log(`  solidPassed: ${stats.solidPassed}`);
-  console.log(`  gameDropped: ${stats.gameDroppedLarge}`);
+  console.log(`  nieobie:     ${nieobieIcons} icons (indexed ${stats.nieobieLoaded}, skipped ${stats.nieobieSkipped})`);
+  console.log(`  game/mdi:    ${gameIcons} game, ${mdiIcons} mdi (scanned ${stats.scanned}, namePassed ${stats.namePassed}, solidPassed ${stats.solidPassed}, gameDropped ${stats.gameDroppedLarge})`);
   console.log(`  icons kept:  ${icons.length}`);
   console.log(`  tokens:      ${sortedTokens.length}`);
   console.log(`  size (raw):  ${(rawBytes / 1024).toFixed(1)} KB`);

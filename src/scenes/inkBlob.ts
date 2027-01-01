@@ -18,10 +18,11 @@ export interface BlobDeform {
 }
 
 export interface BlobAbsorbState {
-  fill: number;      // [0, 1] pigment bleed from entry angle into full marbled ink
+  fill: number;      // [0, 1] pigment bleed from center outward into full marbled ink
   entryDirX: number; // Normalized entry direction X (WebGL Y-up)
   entryDirY: number; // Normalized entry direction Y (WebGL Y-up)
   swellBoost: number; // Gentle damped radial swell while absorbing
+  audioGate: number; // [0, 1] 0x audio reactivity until artwork card is fully consumed
 }
 
 export interface InkBlobRenderer {
@@ -276,15 +277,25 @@ void main() {
   float auraLuma = dot(auraCol, vec3(0.2126, 0.7152, 0.0722));
   auraCol = clamp(mix(vec3(auraLuma), auraCol, u_saturation), 0.0, 1.0);
 
-  // Smooth directional pigment bleed from entry angle during artwork absorption
+  // Organic center-outward inky pigment spread during artwork absorption
   if (u_absorb_fill < 0.999) {
-    vec2 dirNorm = normalize(u_absorb_dir + vec2(1e-5, 0.0));
-    float along = dot(normalize(p + vec2(1e-5, 0.0)), dirNorm) * 0.5 + 0.5;
-    float radial = length(p) / max(0.25, u_scale * 0.48);
-    float wave = (1.0 - along) * 0.55 + radial * 0.35 + (1.0 - f) * 0.30;
-    float bleed = smoothstep(wave - 0.18, wave + 0.22, u_absorb_fill * 1.38);
+    float radNorm = length(p) / max(0.25, u_scale * 0.68);
+    float inkTendrils = (f - 0.5) * 0.34 + (f2 - 0.5) * 0.22 + (q.x - 0.5) * 0.14;
+    float capillary = (fbm(np * 2.6 + r * 0.9) - 0.5) * 0.14;
+    float inkFront = radNorm + inkTendrils + capillary;
+
+    float spreadRadius = mix(-0.38, 1.38, u_absorb_fill);
+    float bleed = (1.0 - smoothstep(spreadRadius - 0.09, spreadRadius + 0.06, inkFront))
+                * smoothstep(0.0, 0.04, u_absorb_fill);
+
+    // Subtle concentrated pigment pooling along the advancing wet-ink frontier
+    float frontRim = smoothstep(spreadRadius - 0.15, spreadRadius - 0.02, inkFront)
+                   * (1.0 - smoothstep(spreadRadius - 0.02, spreadRadius + 0.07, inkFront));
+    float rimFade = 1.0 - smoothstep(0.84, 1.0, u_absorb_fill);
+
     vec3 neutralBase = vec3(0.14, 0.14, 0.155) * (0.85 + 0.20 * interiorDepth);
-    col = mix(neutralBase, col, bleed);
+    vec3 saturatedCol = mix(col, mix(col, u_color1, 0.40) * 0.84, frontRim * 0.52 * rimFade);
+    col = mix(neutralBase, saturatedCol, bleed);
     auraCol = mix(vec3(0.14, 0.14, 0.155), auraCol, bleed);
   }
 

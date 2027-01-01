@@ -15,6 +15,15 @@ This repository includes or extracts the following third-party assets.
 
 ---
 
+## Nieobie Free Icon Pack (`nieobie:*`)
+- **Directory:** `assets/icons/nieobie/` (`no-padding` SVG set, 815 icons)
+- **Embedded Assets:** Primary extracted SVG path strings and `viewBox` bounds in `src/generated/icon-index.json`
+- **Source:** `https://nieobie.itch.io/free-icons`
+- **License:** Creative Commons Zero v1.0 Universal (`CC0 1.0`) — `https://creativecommons.org/publicdomain/zero/1.0/`
+- **Modifications:** SVG `<path>` data and `viewBox` offsets were extracted and indexed by `scripts/build-icon-index.mjs` as the primary icon set with fallback to Tabler overrides, Material Design Icons, and Game Icons.
+
+---
+
 ## Material Design Icons (`mdi:*`)
 - **Package:** `@iconify-json/mdi` (`devDependencies`)
 - **Embedded Assets:** Extracted solid SVG path strings in `src/generated/icon-index.json`

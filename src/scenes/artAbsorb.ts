@@ -1,14 +1,14 @@
 import type { BlobAbsorbState } from "./inkBlob";
 
-export const ART_ABSORB_TOTAL_SEC = 2.4;
+export const ART_ABSORB_TOTAL_SEC = 2.55;
 export const ART_FLY_END_SEC = 0.75;
 export const ART_WARP_END_SEC = 1.85;
 export const ART_DRAIN_START_SEC = 0.95;
 export const ART_DRAIN_END_SEC = 1.72;
 export const ART_FADE_START_SEC = 1.48;
 export const ART_FADE_END_SEC = 1.88;
-export const ART_BLOB_FILL_START_SEC = 1.3;
-export const ART_BLOB_FILL_END_SEC = 2.4;
+export const ART_BLOB_FILL_START_SEC = 1.25;
+export const ART_BLOB_FILL_END_SEC = 2.55;
 export const ART_STEP_FPS = 8; // "on 3s" at 24fps
 export const ART_INTRO_MAX_TRACK_MS = 8_000;
 
@@ -169,11 +169,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function easeOutCubic(t: number): number {
-  const u = clamp01(t);
-  return 1 - Math.pow(1 - u, 3);
-}
-
 function compileShader(
   gl: WebGL2RenderingContext,
   type: number,
@@ -202,13 +197,14 @@ export function computeBlobAbsorbState(
     (elapsedSec - ART_BLOB_FILL_START_SEC) /
       (ART_BLOB_FILL_END_SEC - ART_BLOB_FILL_START_SEC)
   );
-  const fill = elapsedSec <= ART_BLOB_FILL_START_SEC ? 0 : easeOutCubic(fillU);
+  const fill = elapsedSec <= ART_BLOB_FILL_START_SEC ? 0 : smoothstep(0, 1, fillU);
+  const audioGate = smoothstep(ART_FADE_END_SEC, ART_ABSORB_TOTAL_SEC, elapsedSec);
 
   const rawX = entrySide * 0.92;
   const rawY = 0.38;
   const invLen = 1 / Math.hypot(rawX, rawY);
 
-  const swellU = clamp01((elapsedSec - 1.15) / 1.25);
+  const swellU = clamp01((elapsedSec - 1.15) / (ART_ABSORB_TOTAL_SEC - 1.15));
   const swellBoost =
     elapsedSec > 1.15 && elapsedSec < ART_ABSORB_TOTAL_SEC
       ? Math.pow(Math.sin(Math.PI * swellU), 1.4) * Math.exp(-swellU * 1.2) * 0.36
@@ -219,6 +215,7 @@ export function computeBlobAbsorbState(
     entryDirX: rawX * invLen,
     entryDirY: rawY * invLen,
     swellBoost,
+    audioGate,
   };
 }
 

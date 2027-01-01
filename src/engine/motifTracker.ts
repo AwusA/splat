@@ -271,8 +271,8 @@ function seededRand(seed: number): () => number {
 }
 
 /**
- * Draws a smooth, slightly bowed, deterministic graphite-pencil underline synced
- * left-to-right to the feathered lyric sweep (`drawProgress` in [0, 1]).
+ * Draws a thicker, static hand-drawn graphite-pencil underline synced left-to-right
+ * to the lyric sweep (`drawProgress` in [0, 1]).
  */
 export function drawGraphiteUnderline(
   ctx: CanvasRenderingContext2D,
@@ -291,50 +291,77 @@ export function drawGraphiteUnderline(
   if (spanW < 6) return;
 
   const rand = seededRand(seed);
-  const bow = (rand() - 0.5) * Math.min(6, fontSize * 0.055);
-  const endDrop = (rand() - 0.5) * Math.min(4, fontSize * 0.032);
-  const cp1x = startX + spanW * (0.28 + (rand() - 0.5) * 0.08);
-  const cp1y = y + bow + (rand() - 0.5) * 2.2;
-  const cp2x = startX + spanW * (0.72 + (rand() - 0.5) * 0.08);
-  const cp2y = y - bow * 0.55 + endDrop * 0.5 + (rand() - 0.5) * 2.2;
 
-  const baseThickness = Math.max(2.0, Math.min(5.2, fontSize * 0.042));
+  // Slight natural pencil overshoot on both ends
+  const x0 = startX - Math.min(8, fontSize * 0.05);
+  const x1 = endX + Math.min(10, fontSize * 0.065);
+  const drawSpan = x1 - x0;
+
+  const segCount = Math.max(7, Math.min(18, Math.round(spanW / 24)));
+  const arch = (rand() - 0.5) * Math.min(10, fontSize * 0.085);
+  const slant = (rand() - 0.5) * Math.min(8, fontSize * 0.075);
+  const wobbleAmp = Math.min(5.5, Math.max(1.8, fontSize * 0.048));
+  const startFlick = (rand() - 0.5) * Math.min(5, fontSize * 0.04);
+  const endFlick = (rand() - 0.5) * Math.min(6, fontSize * 0.05);
+
+  const basePts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= segCount; i++) {
+    const t = i / segCount;
+    const x = x0 + drawSpan * t + (i > 0 && i < segCount ? (rand() - 0.5) * 3.0 : 0);
+    const archOffset = Math.sin(t * Math.PI) * arch;
+    const slantOffset = (t - 0.5) * slant;
+    const wobble =
+      i === 0 ? startFlick : i === segCount ? endFlick : (rand() - 0.5) * wobbleAmp * 2;
+    basePts.push({
+      x,
+      y: y + archOffset + slantOffset + wobble,
+    });
+  }
+
+  const baseThickness = Math.max(3.2, Math.min(7.6, fontSize * 0.062));
   const pat = getGraphitePattern(ctx, fgHex);
 
   ctx.save();
-  // Smooth left-to-right sweep reveal clip
+  // Stepped left-to-right sweep reveal clip
   ctx.beginPath();
-  ctx.rect(startX - 4, y - baseThickness * 4 - 6, (spanW + 8) * p, baseThickness * 8 + 16);
+  ctx.rect(x0 - 6, y - baseThickness * 5 - 18, (x1 - x0 + 12) * p, baseThickness * 10 + 36);
   ctx.clip();
 
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = pat ?? fgHex;
 
-  // 3 tight overlapping graphite passes for natural pencil texture & weight
+  // 3 overlapping hand-drawn graphite passes for chunky pencil texture & double-sketched weight
   const passes = [
-    { dy: 0, widthMul: 1.0, alpha: 0.54 },
-    { dy: baseThickness * 0.36, widthMul: 0.68, alpha: 0.34 },
-    { dy: -baseThickness * 0.28, widthMul: 0.52, alpha: 0.26 },
+    { dy: 0, widthMul: 1.0, alpha: 0.72, drift: 0, trimStart: 0, trimEnd: 0 },
+    { dy: baseThickness * 0.32, widthMul: 0.72, alpha: 0.44, drift: 1.8, trimStart: 1, trimEnd: 1 },
+    { dy: -baseThickness * 0.26, widthMul: 0.52, alpha: 0.30, drift: 1.4, trimStart: 0, trimEnd: 0 },
   ];
 
   for (let i = 0; i < passes.length; i++) {
     const pass = passes[i];
-    const jitterStart = (rand() - 0.5) * 1.4;
-    const jitterEnd = (rand() - 0.5) * 1.4;
+    const startIdx = Math.min(basePts.length - 2, pass.trimStart);
+    const endIdx = Math.max(startIdx + 1, basePts.length - 1 - pass.trimEnd);
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let j = startIdx; j <= endIdx; j++) {
+      const dx = pass.drift > 0 ? (rand() - 0.5) * pass.drift : 0;
+      const dy = pass.dy + (pass.drift > 0 ? (rand() - 0.5) * pass.drift : 0);
+      pts.push({ x: basePts[j].x + dx, y: basePts[j].y + dy });
+    }
+    if (pts.length < 2) continue;
+
     ctx.save();
     ctx.globalAlpha *= pass.alpha;
     ctx.lineWidth = baseThickness * pass.widthMul;
     ctx.beginPath();
-    ctx.moveTo(startX + jitterStart, y + pass.dy);
-    ctx.bezierCurveTo(
-      cp1x,
-      cp1y + pass.dy,
-      cp2x,
-      cp2y + pass.dy,
-      endX + jitterEnd,
-      y + endDrop + pass.dy * 0.7
-    );
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let j = 1; j < pts.length - 1; j++) {
+      const midX = (pts[j].x + pts[j + 1].x) * 0.5;
+      const midY = (pts[j].y + pts[j + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[j].x, pts[j].y, midX, midY);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
     ctx.stroke();
     ctx.restore();
   }

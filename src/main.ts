@@ -645,6 +645,10 @@ if (isRecordMode) {
         const enabled = stage.toggleIcons();
         setStatus(`icons: ${enabled ? "on" : "off"}`);
       },
+      onChangeMaxEffectsPerLine: (value) => {
+        const clamped = stage.setMaxEffectsPerLine(value);
+        setStatus(`max effects/line: ${clamped}`);
+      },
       onToggleHighRefreshFps: () => {
         highRefreshFps = !highRefreshFps;
         savePref(HIGH_REFRESH_FPS_KEY, String(highRefreshFps));
@@ -1182,6 +1186,7 @@ if (isRecordMode) {
         const telemetryVisible = debugHud.isVisible();
         const inkEnabled = stage.isInkEnabled();
         const iconsEnabled = stage.isIconsEnabled();
+        const maxEffectsPerLine = stage.getMaxEffectsPerLine();
         const activeFont = stage.getActiveFont();
         const presetMode = stage.getPresetMode();
 
@@ -1206,6 +1211,7 @@ if (isRecordMode) {
           blobSize: stage.getBlobSize(),
           audioSensitivity,
           iconsEnabled,
+          maxEffectsPerLine,
           highRefreshFps,
           presetMode,
           spokenWordMode: stage.getSpokenWordMode(),

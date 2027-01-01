@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   blobSize: 0.85,
   audioSensitivity: 0.95,
   iconsEnabled: true,
+  maxEffectsPerLine: 2 as 0 | 1 | 2 | 3,
   nsfwEnabled: true,
   spokenWordMode: "off" as const,
   zoomEnabled: true,

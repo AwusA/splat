@@ -1,4 +1,5 @@
 import { lookupPackColorToken, type LanguagePack } from "./languages";
+import { normalizeLyricToken } from "./lyricNormalize";
 import { hexToRgb } from "../styles/theme";
 
 export interface ColorWordSpec {
@@ -144,7 +145,7 @@ export function matchColorWord(rawWord: string, pack?: LanguagePack): ColorWordS
       return getColorSpecByToken(token);
     }
   }
-  const clean = rawWord.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
+  const clean = normalizeLyricToken(rawWord);
   if (clean.length < 3) return null;
   return COLOR_WORD_MAP[clean] ?? null;
 }

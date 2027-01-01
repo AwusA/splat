@@ -30,7 +30,7 @@ export const en: LanguagePack = {
       letterSpacing: "-0.03em",
     },
   ],
-  lineHeightMultiplier: 0.92,
+  lineHeightMultiplier: 1.04,
   normalize: {
     stripDiacritics: false,
     lowercase: true,

@@ -1,5 +1,6 @@
 import iconIndexUrl from "../generated/icon-index.json?url";
 import { lookupPackIconKeyword, type LanguagePack } from "./languages";
+import { getLyricStemCandidates, normalizeLyricToken } from "./lyricNormalize";
 import { isNsfwWord } from "./nsfwWords";
 
 /**
@@ -481,20 +482,11 @@ export function getIconRenderData(id: IconId): IconRenderData | null {
 const MIN_MATCH_SCORE = 0.78;
 
 function cleanWord(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/['’]s$/u, "")
-    .replace(/[^a-z]/g, "");
+  return normalizeLyricToken(raw.replace(/['’]s$/u, ""));
 }
 
 function buildStems(w: string): string[] {
-  const stems: string[] = [];
-  if (w.endsWith("ing") && w.length > 5) stems.push(w.slice(0, -3), `${w.slice(0, -3)}e`);
-  if (w.endsWith("ies") && w.length > 4) stems.push(`${w.slice(0, -3)}y`);
-  if (w.endsWith("es") && w.length > 4) stems.push(w.slice(0, -2));
-  if (w.endsWith("ed") && w.length > 4) stems.push(w.slice(0, -2), w.slice(0, -1));
-  if (w.endsWith("s") && w.length > 3) stems.push(w.slice(0, -1));
-  return stems;
+  return getLyricStemCandidates(w);
 }
 
 function categoryForId(id: IconId): string {

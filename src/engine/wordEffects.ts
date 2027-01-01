@@ -1,4 +1,5 @@
 import { lookupPackWordEffect, type LanguagePack } from "./languages";
+import { lookupWordWithStem, normalizeLyricToken } from "./lyricNormalize";
 import { getCardstockPattern, isDarkHex } from "./paperIcons";
 
 export type WordEffectKind =
@@ -202,10 +203,25 @@ const WORD_RULES: Record<string, EffectRule> = {
   split: { kind: "snap-split", priority: 10 },
   apart: { kind: "snap-split", priority: 9 },
   half: { kind: "snap-split", priority: 9 },
+  shatter: { kind: "snap-split", priority: 10 },
+  crack: { kind: "snap-split", priority: 9 },
+  fracture: { kind: "snap-split", priority: 9 },
+  snap: { kind: "snap-split", priority: 9 },
+  splinter: { kind: "snap-split", priority: 9 },
+  divide: { kind: "snap-split", priority: 9 },
+  sever: { kind: "snap-split", priority: 9 },
+  burst: { kind: "snap-split", priority: 9 },
+  rupture: { kind: "snap-split", priority: 9 },
   // Heartbeat double-pulse
   heart: { kind: "heartbeat", priority: 9 },
   heartbeat: { kind: "heartbeat", priority: 10 },
   pulse: { kind: "heartbeat", priority: 9 },
+  beat: { kind: "heartbeat", priority: 8 },
+  thump: { kind: "heartbeat", priority: 9 },
+  throb: { kind: "heartbeat", priority: 9 },
+  chest: { kind: "heartbeat", priority: 8 },
+  vein: { kind: "heartbeat", priority: 8 },
+  rhythm: { kind: "heartbeat", priority: 8 },
   // Fade / ghost
   fade: { kind: "fade-ghost", priority: 8 },
   vanish: { kind: "fade-ghost", priority: 8 },
@@ -217,6 +233,17 @@ const WORD_RULES: Record<string, EffectRule> = {
   whisper: { kind: "fade-ghost", priority: 8 },
   empty: { kind: "fade-ghost", priority: 8 },
   blur: { kind: "fade-ghost", priority: 8 },
+  dissolve: { kind: "fade-ghost", priority: 8 },
+  faint: { kind: "fade-ghost", priority: 8 },
+  phantom: { kind: "fade-ghost", priority: 8 },
+  spirit: { kind: "fade-ghost", priority: 8 },
+  hollow: { kind: "fade-ghost", priority: 8 },
+  silent: { kind: "fade-ghost", priority: 8 },
+  stillness: { kind: "fade-ghost", priority: 8 },
+  void: { kind: "fade-ghost", priority: 8 },
+  dim: { kind: "fade-ghost", priority: 7 },
+  haze: { kind: "fade-ghost", priority: 7 },
+  mist: { kind: "fade-ghost", priority: 7 },
   // Echo / repeat (misregistered print ghost)
   echo: { kind: "echo", priority: 8 },
   again: { kind: "echo", priority: 8 },
@@ -226,6 +253,14 @@ const WORD_RULES: Record<string, EffectRule> = {
   shadow: { kind: "echo", priority: 8 },
   mirror: { kind: "echo", priority: 8 },
   double: { kind: "echo", priority: 8 },
+  reflect: { kind: "echo", priority: 8 },
+  reflection: { kind: "echo", priority: 8 },
+  replay: { kind: "echo", priority: 8 },
+  haunt: { kind: "echo", priority: 8 },
+  reverberate: { kind: "echo", priority: 8 },
+  reverb: { kind: "echo", priority: 8 },
+  resonate: { kind: "echo", priority: 8 },
+  twin: { kind: "echo", priority: 8 },
   // Stretch / squeeze (volume-preserving centered scale)
   slow: { kind: "spacing-expand", priority: 8 },
   slower: { kind: "spacing-expand", priority: 8 },
@@ -237,6 +272,15 @@ const WORD_RULES: Record<string, EffectRule> = {
   wider: { kind: "spacing-expand", priority: 8 },
   far: { kind: "spacing-expand", priority: 8 },
   alone: { kind: "spacing-expand", priority: 8 },
+  endless: { kind: "spacing-expand", priority: 8 },
+  infinite: { kind: "spacing-expand", priority: 8 },
+  vast: { kind: "spacing-expand", priority: 8 },
+  miles: { kind: "spacing-expand", priority: 8 },
+  distance: { kind: "spacing-expand", priority: 8 },
+  distant: { kind: "spacing-expand", priority: 8 },
+  horizon: { kind: "spacing-expand", priority: 8 },
+  forever: { kind: "spacing-expand", priority: 8 },
+  lonely: { kind: "spacing-expand", priority: 8 },
   close: { kind: "spacing-tighten", priority: 8 },
   closer: { kind: "spacing-tighten", priority: 8 },
   tight: { kind: "spacing-tighten", priority: 8 },
@@ -247,20 +291,62 @@ const WORD_RULES: Record<string, EffectRule> = {
   narrow: { kind: "spacing-tighten", priority: 8 },
   together: { kind: "spacing-tighten", priority: 8 },
   trapped: { kind: "spacing-tighten", priority: 8 },
+  crowd: { kind: "spacing-tighten", priority: 8 },
+  choke: { kind: "spacing-tighten", priority: 8 },
+  suffocate: { kind: "spacing-tighten", priority: 8 },
+  pinch: { kind: "spacing-tighten", priority: 8 },
+  clench: { kind: "spacing-tighten", priority: 8 },
+  press: { kind: "spacing-tighten", priority: 8 },
+  cramped: { kind: "spacing-tighten", priority: 8 },
+  cage: { kind: "spacing-tighten", priority: 8 },
   // Volume words
   tiny: { kind: "soft-whisper", priority: 6 },
   little: { kind: "soft-whisper", priority: 5 },
+  soft: { kind: "soft-whisper", priority: 6 },
+  hush: { kind: "soft-whisper", priority: 7 },
+  murmur: { kind: "soft-whisper", priority: 7 },
+  mumble: { kind: "soft-whisper", priority: 7 },
+  gentle: { kind: "soft-whisper", priority: 6 },
+  small: { kind: "soft-whisper", priority: 5 },
+  tiptoe: { kind: "soft-whisper", priority: 7 },
   loud: { kind: "loud-lift", priority: 8 },
   scream: { kind: "loud-lift", priority: 8 },
   huge: { kind: "loud-lift", priority: 6 },
   big: { kind: "loud-lift", priority: 5 },
+  shout: { kind: "loud-lift", priority: 8 },
+  yell: { kind: "loud-lift", priority: 8 },
+  roar: { kind: "loud-lift", priority: 8 },
+  howl: { kind: "loud-lift", priority: 8 },
+  shriek: { kind: "loud-lift", priority: 8 },
+  blast: { kind: "loud-lift", priority: 8 },
+  deafening: { kind: "loud-lift", priority: 8 },
+  massive: { kind: "loud-lift", priority: 7 },
+  giant: { kind: "loud-lift", priority: 7 },
+  blare: { kind: "loud-lift", priority: 8 },
   // Soft focus & warm glow
   blurry: { kind: "soft-blur", priority: 7 },
   fog: { kind: "soft-blur", priority: 7 },
   dream: { kind: "soft-blur", priority: 6 },
+  fuzzy: { kind: "soft-blur", priority: 7 },
+  daze: { kind: "soft-blur", priority: 7 },
+  sleepy: { kind: "soft-blur", priority: 6 },
+  smudge: { kind: "soft-blur", priority: 7 },
+  smear: { kind: "soft-blur", priority: 7 },
   glow: { kind: "warm-glow", priority: 7 },
   shine: { kind: "warm-glow", priority: 7 },
   bright: { kind: "warm-glow", priority: 6 },
+  radiate: { kind: "warm-glow", priority: 7 },
+  radiant: { kind: "warm-glow", priority: 7 },
+  sparkle: { kind: "warm-glow", priority: 7 },
+  shimmer: { kind: "warm-glow", priority: 7 },
+  gleam: { kind: "warm-glow", priority: 7 },
+  glimmer: { kind: "warm-glow", priority: 7 },
+  sunlight: { kind: "warm-glow", priority: 7 },
+  sunbeam: { kind: "warm-glow", priority: 7 },
+  lantern: { kind: "warm-glow", priority: 7 },
+  beam: { kind: "warm-glow", priority: 7 },
+  aura: { kind: "warm-glow", priority: 7 },
+  halo: { kind: "warm-glow", priority: 7 },
   // Heavy / weighty
   heavy: { kind: "heavy", priority: 9 },
   weight: { kind: "heavy", priority: 9 },
@@ -271,6 +357,19 @@ const WORD_RULES: Record<string, EffectRule> = {
   gravity: { kind: "heavy", priority: 9 },
   crush: { kind: "heavy", priority: 9 },
   deep: { kind: "heavy", priority: 9 },
+  anchor: { kind: "heavy", priority: 9 },
+  drag: { kind: "heavy", priority: 8 },
+  burden: { kind: "heavy", priority: 9 },
+  dense: { kind: "heavy", priority: 8 },
+  brick: { kind: "heavy", priority: 9 },
+  iron: { kind: "heavy", priority: 9 },
+  steel: { kind: "heavy", priority: 9 },
+  concrete: { kind: "heavy", priority: 9 },
+  boulder: { kind: "heavy", priority: 9 },
+  dread: { kind: "heavy", priority: 9 },
+  plunge: { kind: "heavy", priority: 9 },
+  plummet: { kind: "heavy", priority: 9 },
+  weigh: { kind: "heavy", priority: 9 },
   // Electric / static
   shock: { kind: "electric", priority: 9 },
   spark: { kind: "electric", priority: 9 },
@@ -280,6 +379,15 @@ const WORD_RULES: Record<string, EffectRule> = {
   wire: { kind: "electric", priority: 9 },
   glitch: { kind: "electric", priority: 9 },
   voltage: { kind: "electric", priority: 9 },
+  lightning: { kind: "electric", priority: 9 },
+  bolt: { kind: "electric", priority: 9 },
+  zap: { kind: "electric", priority: 9 },
+  jolt: { kind: "electric", priority: 9 },
+  surge: { kind: "electric", priority: 9 },
+  current: { kind: "electric", priority: 8 },
+  charge: { kind: "electric", priority: 8 },
+  flicker: { kind: "electric", priority: 8 },
+  circuit: { kind: "electric", priority: 9 },
   // Wet / melt / drip
   rain: { kind: "wet-drip", priority: 9 },
   cry: { kind: "wet-drip", priority: 9 },
@@ -291,6 +399,25 @@ const WORD_RULES: Record<string, EffectRule> = {
   pour: { kind: "wet-drip", priority: 9 },
   spill: { kind: "wet-drip", priority: 9 },
   melt: { kind: "wet-drip", priority: 9 },
+  soak: { kind: "wet-drip", priority: 9 },
+  drench: { kind: "wet-drip", priority: 9 },
+  weep: { kind: "wet-drip", priority: 9 },
+  sob: { kind: "wet-drip", priority: 9 },
+  gush: { kind: "wet-drip", priority: 9 },
+  flood: { kind: "wet-drip", priority: 9 },
+  raindrop: { kind: "wet-drip", priority: 9 },
+  teardrop: { kind: "wet-drip", priority: 9 },
+  leak: { kind: "wet-drip", priority: 9 },
+  ooze: { kind: "wet-drip", priority: 9 },
+  splash: { kind: "wet-drip", priority: 9 },
+  spray: { kind: "wet-drip", priority: 8 },
+  dew: { kind: "wet-drip", priority: 8 },
+  puddle: { kind: "wet-drip", priority: 9 },
+  stream: { kind: "wet-drip", priority: 8 },
+  river: { kind: "wet-drip", priority: 8 },
+  wash: { kind: "wet-drip", priority: 8 },
+  liquid: { kind: "wet-drip", priority: 9 },
+  water: { kind: "wet-drip", priority: 8 },
   // Float / drift
   float: { kind: "float-drift", priority: 8 },
   fly: { kind: "float-drift", priority: 8 },
@@ -302,6 +429,17 @@ const WORD_RULES: Record<string, EffectRule> = {
   high: { kind: "float-drift", priority: 8 },
   feather: { kind: "float-drift", priority: 8 },
   breathe: { kind: "float-drift", priority: 8 },
+  soar: { kind: "float-drift", priority: 8 },
+  hover: { kind: "float-drift", priority: 8 },
+  glide: { kind: "float-drift", priority: 8 },
+  breeze: { kind: "float-drift", priority: 8 },
+  wind: { kind: "float-drift", priority: 8 },
+  ascend: { kind: "float-drift", priority: 8 },
+  levitate: { kind: "float-drift", priority: 8 },
+  balloon: { kind: "float-drift", priority: 8 },
+  weightless: { kind: "float-drift", priority: 8 },
+  angel: { kind: "float-drift", priority: 8 },
+  wing: { kind: "float-drift", priority: 8 },
   // Spin / dizzy
   spin: { kind: "spin-dizzy", priority: 10 },
   dizzy: { kind: "spin-dizzy", priority: 10 },
@@ -310,6 +448,16 @@ const WORD_RULES: Record<string, EffectRule> = {
   spiral: { kind: "spin-dizzy", priority: 10 },
   drunk: { kind: "spin-dizzy", priority: 10 },
   circle: { kind: "spin-dizzy", priority: 10 },
+  whirl: { kind: "spin-dizzy", priority: 10 },
+  swirl: { kind: "spin-dizzy", priority: 10 },
+  revolve: { kind: "spin-dizzy", priority: 10 },
+  orbit: { kind: "spin-dizzy", priority: 10 },
+  rotate: { kind: "spin-dizzy", priority: 10 },
+  vortex: { kind: "spin-dizzy", priority: 10 },
+  carousel: { kind: "spin-dizzy", priority: 10 },
+  twirl: { kind: "spin-dizzy", priority: 10 },
+  tumble: { kind: "spin-dizzy", priority: 10 },
+  vertigo: { kind: "spin-dizzy", priority: 10 },
   // Sharp / cut
   cut: { kind: "sharp-cut", priority: 10 },
   slice: { kind: "sharp-cut", priority: 10 },
@@ -319,6 +467,18 @@ const WORD_RULES: Record<string, EffectRule> = {
   tear: { kind: "sharp-cut", priority: 10 },
   ripped: { kind: "sharp-cut", priority: 10 },
   scar: { kind: "sharp-cut", priority: 10 },
+  slash: { kind: "sharp-cut", priority: 10 },
+  stab: { kind: "sharp-cut", priority: 10 },
+  pierce: { kind: "sharp-cut", priority: 10 },
+  razor: { kind: "sharp-cut", priority: 10 },
+  dagger: { kind: "sharp-cut", priority: 10 },
+  sword: { kind: "sharp-cut", priority: 10 },
+  shred: { kind: "sharp-cut", priority: 10 },
+  thorn: { kind: "sharp-cut", priority: 9 },
+  needle: { kind: "sharp-cut", priority: 9 },
+  spike: { kind: "sharp-cut", priority: 9 },
+  wound: { kind: "sharp-cut", priority: 9 },
+  gash: { kind: "sharp-cut", priority: 10 },
   // Temperature — Heat
   hot: { kind: "heat", priority: 9 },
   heat: { kind: "heat", priority: 9 },
@@ -334,6 +494,22 @@ const WORD_RULES: Record<string, EffectRule> = {
   fever: { kind: "heat", priority: 9 },
   boil: { kind: "heat", priority: 9 },
   melting: { kind: "heat", priority: 9 },
+  scorch: { kind: "heat", priority: 9 },
+  sear: { kind: "heat", priority: 9 },
+  ember: { kind: "heat", priority: 9 },
+  inferno: { kind: "heat", priority: 9 },
+  wildfire: { kind: "heat", priority: 9 },
+  ignite: { kind: "heat", priority: 9 },
+  lava: { kind: "heat", priority: 9 },
+  magma: { kind: "heat", priority: 9 },
+  volcano: { kind: "heat", priority: 9 },
+  sizzle: { kind: "heat", priority: 9 },
+  simmer: { kind: "heat", priority: 9 },
+  char: { kind: "heat", priority: 9 },
+  campfire: { kind: "heat", priority: 9 },
+  bonfire: { kind: "heat", priority: 9 },
+  torch: { kind: "heat", priority: 9 },
+  warmth: { kind: "heat", priority: 9 },
   // Temperature — Freeze
   cold: { kind: "freeze", priority: 9 },
   freeze: { kind: "freeze", priority: 9 },
@@ -347,6 +523,20 @@ const WORD_RULES: Record<string, EffectRule> = {
   snow: { kind: "freeze", priority: 9 },
   winter: { kind: "freeze", priority: 9 },
   numb: { kind: "freeze", priority: 9 },
+  glacier: { kind: "freeze", priority: 9 },
+  blizzard: { kind: "freeze", priority: 9 },
+  arctic: { kind: "freeze", priority: 9 },
+  polar: { kind: "freeze", priority: 9 },
+  sleet: { kind: "freeze", priority: 9 },
+  hail: { kind: "freeze", priority: 9 },
+  icicle: { kind: "freeze", priority: 9 },
+  shudder: { kind: "freeze", priority: 9 },
+  tremble: { kind: "freeze", priority: 9 },
+  frostbite: { kind: "freeze", priority: 9 },
+  frigid: { kind: "freeze", priority: 9 },
+  subzero: { kind: "freeze", priority: 9 },
+  snowfall: { kind: "freeze", priority: 9 },
+  snowflake: { kind: "freeze", priority: 9 },
   // Metallic foil (stacks on top of colorWords.ts swatches)
   gold: { kind: "metallic-foil", priority: 9 },
   golden: { kind: "metallic-foil", priority: 9 },
@@ -356,6 +546,15 @@ const WORD_RULES: Record<string, EffectRule> = {
   chrome: { kind: "metallic-foil", priority: 9 },
   brass: { kind: "metallic-foil", priority: 9 },
   platinum: { kind: "metallic-foil", priority: 9 },
+  titanium: { kind: "metallic-foil", priority: 9 },
+  foil: { kind: "metallic-foil", priority: 9 },
+  gilded: { kind: "metallic-foil", priority: 9 },
+  metallic: { kind: "metallic-foil", priority: 9 },
+  metal: { kind: "metallic-foil", priority: 9 },
+  alloy: { kind: "metallic-foil", priority: 9 },
+  coin: { kind: "metallic-foil", priority: 8 },
+  crown: { kind: "metallic-foil", priority: 9 },
+  bling: { kind: "metallic-foil", priority: 9 },
   // Crystal / faceted glass (keep `mirror` in `echo`)
   diamond: { kind: "crystal-facet", priority: 9 },
   diamonds: { kind: "crystal-facet", priority: 9 },
@@ -364,6 +563,15 @@ const WORD_RULES: Record<string, EffectRule> = {
   prism: { kind: "crystal-facet", priority: 9 },
   gem: { kind: "crystal-facet", priority: 9 },
   jewel: { kind: "crystal-facet", priority: 9 },
+  quartz: { kind: "crystal-facet", priority: 9 },
+  emerald: { kind: "crystal-facet", priority: 9 },
+  ruby: { kind: "crystal-facet", priority: 9 },
+  sapphire: { kind: "crystal-facet", priority: 9 },
+  opal: { kind: "crystal-facet", priority: 9 },
+  pearl: { kind: "crystal-facet", priority: 9 },
+  shard: { kind: "crystal-facet", priority: 9 },
+  chandelier: { kind: "crystal-facet", priority: 9 },
+  glitter: { kind: "crystal-facet", priority: 9 },
   // Woodblock / linocut
   wood: { kind: "wood-block", priority: 8 },
   wooden: { kind: "wood-block", priority: 8 },
@@ -373,6 +581,16 @@ const WORD_RULES: Record<string, EffectRule> = {
   pine: { kind: "wood-block", priority: 8 },
   forest: { kind: "wood-block", priority: 8 },
   carved: { kind: "wood-block", priority: 8 },
+  cedar: { kind: "wood-block", priority: 8 },
+  birch: { kind: "wood-block", priority: 8 },
+  maple: { kind: "wood-block", priority: 8 },
+  redwood: { kind: "wood-block", priority: 8 },
+  mahogany: { kind: "wood-block", priority: 8 },
+  branch: { kind: "wood-block", priority: 8 },
+  trunk: { kind: "wood-block", priority: 8 },
+  lumber: { kind: "wood-block", priority: 8 },
+  cabin: { kind: "wood-block", priority: 8 },
+  root: { kind: "wood-block", priority: 8 },
   // Chalk / pastel dust (inherits colorWords.ts swatch on `chalk`)
   chalk: { kind: "chalk-dust", priority: 8 },
   dust: { kind: "chalk-dust", priority: 8 },
@@ -384,12 +602,27 @@ const WORD_RULES: Record<string, EffectRule> = {
   crumble: { kind: "chalk-dust", priority: 8 },
   soil: { kind: "chalk-dust", priority: 8 },
   dirt: { kind: "chalk-dust", priority: 8 },
+  powder: { kind: "chalk-dust", priority: 8 },
+  soot: { kind: "chalk-dust", priority: 8 },
+  cinder: { kind: "chalk-dust", priority: 8 },
+  gravel: { kind: "chalk-dust", priority: 8 },
+  pebble: { kind: "chalk-dust", priority: 8 },
+  clay: { kind: "chalk-dust", priority: 8 },
+  plaster: { kind: "chalk-dust", priority: 8 },
+  pollen: { kind: "chalk-dust", priority: 8 },
   // Fluorescent neon risograph overprint (`neon` moved out of `electric`)
   neon: { kind: "neon-risograph", priority: 9 },
   laser: { kind: "neon-risograph", priority: 9 },
   fluorescent: { kind: "neon-risograph", priority: 9 },
   acid: { kind: "neon-risograph", priority: 9 },
   radioactive: { kind: "neon-risograph", priority: 9 },
+  strobe: { kind: "neon-risograph", priority: 9 },
+  ultraviolet: { kind: "neon-risograph", priority: 9 },
+  rave: { kind: "neon-risograph", priority: 9 },
+  toxic: { kind: "neon-risograph", priority: 9 },
+  plasma: { kind: "neon-risograph", priority: 9 },
+  cyber: { kind: "neon-risograph", priority: 9 },
+  synth: { kind: "neon-risograph", priority: 9 },
   // Hand-stitched running stitch
   thread: { kind: "fabric-stitch", priority: 8 },
   stitch: { kind: "fabric-stitch", priority: 8 },
@@ -401,6 +634,20 @@ const WORD_RULES: Record<string, EffectRule> = {
   velvet: { kind: "fabric-stitch", priority: 8 },
   silk: { kind: "fabric-stitch", priority: 8 },
   denim: { kind: "fabric-stitch", priority: 8 },
+  lace: { kind: "fabric-stitch", priority: 8 },
+  satin: { kind: "fabric-stitch", priority: 8 },
+  linen: { kind: "fabric-stitch", priority: 8 },
+  cotton: { kind: "fabric-stitch", priority: 8 },
+  wool: { kind: "fabric-stitch", priority: 8 },
+  flannel: { kind: "fabric-stitch", priority: 8 },
+  canvas: { kind: "fabric-stitch", priority: 8 },
+  ribbon: { kind: "fabric-stitch", priority: 8 },
+  seam: { kind: "fabric-stitch", priority: 8 },
+  knit: { kind: "fabric-stitch", priority: 8 },
+  weave: { kind: "fabric-stitch", priority: 8 },
+  woven: { kind: "fabric-stitch", priority: 8 },
+  embroider: { kind: "fabric-stitch", priority: 8 },
+  threadbare: { kind: "fabric-stitch", priority: 8 },
   // Elastic squash-and-stretch hop
   bounce: { kind: "elastic-bounce", priority: 9 },
   bouncing: { kind: "elastic-bounce", priority: 9 },
@@ -410,6 +657,15 @@ const WORD_RULES: Record<string, EffectRule> = {
   hop: { kind: "elastic-bounce", priority: 9 },
   ricochet: { kind: "elastic-bounce", priority: 9 },
   rebound: { kind: "elastic-bounce", priority: 9 },
+  leap: { kind: "elastic-bounce", priority: 9 },
+  pounce: { kind: "elastic-bounce", priority: 9 },
+  vault: { kind: "elastic-bounce", priority: 9 },
+  trampoline: { kind: "elastic-bounce", priority: 9 },
+  rubber: { kind: "elastic-bounce", priority: 9 },
+  elastic: { kind: "elastic-bounce", priority: 9 },
+  bungee: { kind: "elastic-bounce", priority: 9 },
+  skip: { kind: "elastic-bounce", priority: 8 },
+  catapult: { kind: "elastic-bounce", priority: 9 },
   // Camera-register quake jitter
   shake: { kind: "quake-rumble", priority: 9 },
   shaking: { kind: "quake-rumble", priority: 9 },
@@ -421,6 +677,17 @@ const WORD_RULES: Record<string, EffectRule> = {
   bang: { kind: "quake-rumble", priority: 9 },
   slam: { kind: "quake-rumble", priority: 9 },
   thunder: { kind: "quake-rumble", priority: 9 },
+  tremor: { kind: "quake-rumble", priority: 9 },
+  shockwave: { kind: "quake-rumble", priority: 9 },
+  collide: { kind: "quake-rumble", priority: 9 },
+  collision: { kind: "quake-rumble", priority: 9 },
+  vibrate: { kind: "quake-rumble", priority: 9 },
+  vibration: { kind: "quake-rumble", priority: 9 },
+  stampede: { kind: "quake-rumble", priority: 9 },
+  avalanche: { kind: "quake-rumble", priority: 9 },
+  detonate: { kind: "quake-rumble", priority: 9 },
+  explode: { kind: "quake-rumble", priority: 9 },
+  explosion: { kind: "quake-rumble", priority: 9 },
   // VHS rewind scrub & tracking tear
   rewind: { kind: "rewind-tape", priority: 10 },
   back: { kind: "rewind-tape", priority: 10 },
@@ -429,6 +696,13 @@ const WORD_RULES: Record<string, EffectRule> = {
   undo: { kind: "rewind-tape", priority: 10 },
   flashback: { kind: "rewind-tape", priority: 10 },
   yesterday: { kind: "rewind-tape", priority: 10 },
+  cassette: { kind: "rewind-tape", priority: 10 },
+  vinyl: { kind: "rewind-tape", priority: 10 },
+  tape: { kind: "rewind-tape", priority: 10 },
+  vhs: { kind: "rewind-tape", priority: 10 },
+  nostalgia: { kind: "rewind-tape", priority: 9 },
+  reminisce: { kind: "rewind-tape", priority: 9 },
+  retreat: { kind: "rewind-tape", priority: 9 },
   // Aggressive marker strike-through redaction
   secret: { kind: "redact-stamp", priority: 9 },
   hidden: { kind: "redact-stamp", priority: 9 },
@@ -440,6 +714,19 @@ const WORD_RULES: Record<string, EffectRule> = {
   erased: { kind: "redact-stamp", priority: 9 },
   delete: { kind: "redact-stamp", priority: 9 },
   cross: { kind: "redact-stamp", priority: 9 },
+  censor: { kind: "redact-stamp", priority: 9 },
+  redact: { kind: "redact-stamp", priority: 9 },
+  redacted: { kind: "redact-stamp", priority: 9 },
+  deceive: { kind: "redact-stamp", priority: 9 },
+  deceit: { kind: "redact-stamp", priority: 9 },
+  betray: { kind: "redact-stamp", priority: 9 },
+  shroud: { kind: "redact-stamp", priority: 9 },
+  mask: { kind: "redact-stamp", priority: 9 },
+  conceal: { kind: "redact-stamp", priority: 9 },
+  blank: { kind: "redact-stamp", priority: 9 },
+  forbid: { kind: "redact-stamp", priority: 9 },
+  forbidden: { kind: "redact-stamp", priority: 9 },
+  ban: { kind: "redact-stamp", priority: 9 },
   // Baseline bloom / grow with drifting pollen petals (keep `rise` / `float` out)
   grow: { kind: "bloom-grow", priority: 8 },
   growing: { kind: "bloom-grow", priority: 8 },
@@ -448,6 +735,17 @@ const WORD_RULES: Record<string, EffectRule> = {
   blossom: { kind: "bloom-grow", priority: 8 },
   expand: { kind: "bloom-grow", priority: 8 },
   swell: { kind: "bloom-grow", priority: 8 },
+  sprout: { kind: "bloom-grow", priority: 8 },
+  bud: { kind: "bloom-grow", priority: 8 },
+  petal: { kind: "bloom-grow", priority: 8 },
+  garden: { kind: "bloom-grow", priority: 8 },
+  vine: { kind: "bloom-grow", priority: 8 },
+  flourish: { kind: "bloom-grow", priority: 8 },
+  thrive: { kind: "bloom-grow", priority: 8 },
+  unfurl: { kind: "bloom-grow", priority: 8 },
+  meadow: { kind: "bloom-grow", priority: 8 },
+  daisy: { kind: "bloom-grow", priority: 8 },
+  lily: { kind: "bloom-grow", priority: 8 },
   // Frantic looping graphite pencil scribble
   mess: { kind: "tangle-scribble", priority: 9 },
   messy: { kind: "tangle-scribble", priority: 9 },
@@ -458,6 +756,17 @@ const WORD_RULES: Record<string, EffectRule> = {
   lost: { kind: "tangle-scribble", priority: 9 },
   tangled: { kind: "tangle-scribble", priority: 9 },
   confused: { kind: "tangle-scribble", priority: 9 },
+  doodle: { kind: "tangle-scribble", priority: 9 },
+  scribble: { kind: "tangle-scribble", priority: 9 },
+  scrawl: { kind: "tangle-scribble", priority: 9 },
+  scratch: { kind: "tangle-scribble", priority: 9 },
+  jagged: { kind: "tangle-scribble", priority: 9 },
+  scramble: { kind: "tangle-scribble", priority: 9 },
+  knot: { kind: "tangle-scribble", priority: 9 },
+  frantic: { kind: "tangle-scribble", priority: 9 },
+  manic: { kind: "tangle-scribble", priority: 9 },
+  psycho: { kind: "tangle-scribble", priority: 9 },
+  haywire: { kind: "tangle-scribble", priority: 9 },
   // Gentle per-letter sine-wave bob (`ocean` moved out of `wet-drip`; keep `drunk` in `spin-dizzy`)
   wave: { kind: "liquid-wave", priority: 8 },
   waves: { kind: "liquid-wave", priority: 8 },
@@ -466,6 +775,14 @@ const WORD_RULES: Record<string, EffectRule> = {
   surf: { kind: "liquid-wave", priority: 8 },
   ripple: { kind: "liquid-wave", priority: 8 },
   sway: { kind: "liquid-wave", priority: 8 },
+  ebb: { kind: "liquid-wave", priority: 8 },
+  flow: { kind: "liquid-wave", priority: 8 },
+  tsunami: { kind: "liquid-wave", priority: 8 },
+  crest: { kind: "liquid-wave", priority: 8 },
+  shore: { kind: "liquid-wave", priority: 8 },
+  lagoon: { kind: "liquid-wave", priority: 8 },
+  sea: { kind: "liquid-wave", priority: 8 },
+  undulate: { kind: "liquid-wave", priority: 8 },
 };
 
 export function blendHex(fromHex: string, toHex: string, t: number): string {
@@ -730,7 +1047,7 @@ function spawnInkRunners(centerX: number, centerY: number, wordW: number, fontSi
 }
 
 function cleanToken(raw: string): string {
-  return raw.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
+  return normalizeLyricToken(raw);
 }
 
 function easeOutCubic(t: number): number {
@@ -804,32 +1121,40 @@ const EFFECT_PRIORITY: Record<WordEffectKind, number> = {
 };
 
 /**
- * Picks at most ONE word effect per line (highest priority, ties broken by earliest word).
- * Preserves existing English `WORD_RULES` verbatim and augments matching with the active
- * `LanguagePack`'s native trigger words (and RTL reading-order trigger progress).
+ * Picks up to `maxCount` (0..3) distinct word effects per line in `EFFECT_PRIORITY` order
+ * (ties broken by earliest reading-order word), enforcing:
+ * - No duplicate `WordEffectKind` on the same line.
+ * - No overlapping words, with at least 1 word of separation in reading order (RTL-safe).
  */
-export function matchLineWordEffect(
+export function matchLineWordEffects(
   rows: readonly LayoutRowLike[],
   totalChars: number,
+  maxCount: number,
   pack?: LanguagePack,
   isRtl = false
-): WordEffectState | null {
-  if (rows.length === 0 || totalChars <= 0) return null;
+): WordEffectState[] {
+  const limit = Math.max(0, Math.min(3, Math.round(maxCount)));
+  if (limit === 0 || rows.length === 0 || totalChars <= 0) return [];
 
-  let best: {
+  interface Candidate {
     rule: EffectRule;
     word: string;
     rowIdx: number;
     wordIdx: number;
+    readingIdx: number;
     triggerProgress: number;
     echoDir: EchoDirection;
-  } | null = null;
+  }
+
+  const candidates: Candidate[] = [];
+  let rowWordBase = 0;
 
   rows.forEach((row, rIdx) => {
     const rStart = row.charStart / totalChars;
     const rEnd = row.charEnd / totalChars;
     const rSpan = Math.max(1e-4, rEnd - rStart);
     const safeRowW = Math.max(1, row.width);
+    const rowLen = row.words.length;
 
     row.words.forEach((wm, wIdx) => {
       let rule: EffectRule | undefined;
@@ -842,48 +1167,57 @@ export function matchLineWordEffect(
       if (!rule) {
         const clean = cleanToken(wm.text);
         if (clean.length >= 3) {
-          rule = WORD_RULES[clean];
+          rule = lookupWordWithStem(wm.text, WORD_RULES);
         }
       }
       if (!rule) return;
 
-      if (!best || rule.priority > best.rule.priority) {
-        const localFrac = isRtl
-          ? 1 - (wm.xOffset + wm.width) / safeRowW
-          : wm.xOffset / safeRowW;
-        const triggerProgress = Math.max(
-          0,
-          Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, localFrac)))
-        );
-        let echoDir: EchoDirection = "down";
-        if (wIdx === 0) echoDir = isRtl ? "right" : "left";
-        else if (wIdx === row.words.length - 1) echoDir = isRtl ? "left" : "right";
-        else if (rIdx === 0) echoDir = "up";
-        else echoDir = "down";
+      const localFrac = isRtl
+        ? 1 - (wm.xOffset + wm.width) / safeRowW
+        : wm.xOffset / safeRowW;
+      const triggerProgress = Math.max(
+        0,
+        Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, localFrac)))
+      );
+      let echoDir: EchoDirection = "down";
+      if (wIdx === 0) echoDir = isRtl ? "right" : "left";
+      else if (wIdx === rowLen - 1) echoDir = isRtl ? "left" : "right";
+      else if (rIdx === 0) echoDir = "up";
+      else echoDir = "down";
 
-        best = {
-          rule,
-          word: wm.text.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") || wm.text,
-          rowIdx: rIdx,
-          wordIdx: wIdx,
-          triggerProgress,
-          echoDir,
-        };
-      }
+      const localReadingIdx = isRtl ? rowLen - 1 - wIdx : wIdx;
+      candidates.push({
+        rule,
+        word: wm.text.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") || wm.text,
+        rowIdx: rIdx,
+        wordIdx: wIdx,
+        readingIdx: rowWordBase + localReadingIdx,
+        triggerProgress,
+        echoDir,
+      });
     });
+
+    rowWordBase += rowLen;
   });
 
-  if (!best) return null;
-  const chosen = best as {
-    rule: EffectRule;
-    word: string;
-    rowIdx: number;
-    wordIdx: number;
-    triggerProgress: number;
-    echoDir: EchoDirection;
-  };
+  if (candidates.length === 0) return [];
 
-  return {
+  candidates.sort(
+    (a, b) => b.rule.priority - a.rule.priority || a.readingIdx - b.readingIdx
+  );
+
+  const usedKinds = new Set<WordEffectKind>();
+  const picked: Candidate[] = [];
+
+  for (const cand of candidates) {
+    if (picked.length >= limit) break;
+    if (usedKinds.has(cand.rule.kind)) continue;
+    if (picked.some((p) => Math.abs(cand.readingIdx - p.readingIdx) < 2)) continue;
+    usedKinds.add(cand.rule.kind);
+    picked.push(cand);
+  }
+
+  return picked.map((chosen) => ({
     kind: chosen.rule.kind,
     word: chosen.word,
     rowIdx: chosen.rowIdx,
@@ -932,7 +1266,21 @@ export function matchLineWordEffect(
     warmGlints: [],
     dustSpecks: [],
     cloudProps: [],
-  };
+  }));
+}
+
+/**
+ * Picks at most ONE word effect per line (highest priority, ties broken by earliest word).
+ * Preserves existing English `WORD_RULES` verbatim and augments matching with the active
+ * `LanguagePack`'s native trigger words (and RTL reading-order trigger progress).
+ */
+export function matchLineWordEffect(
+  rows: readonly LayoutRowLike[],
+  totalChars: number,
+  pack?: LanguagePack,
+  isRtl = false
+): WordEffectState | null {
+  return matchLineWordEffects(rows, totalChars, 1, pack, isRtl)[0] ?? null;
 }
 
 export function advanceWordEffect(

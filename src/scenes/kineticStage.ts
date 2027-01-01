@@ -30,7 +30,7 @@ import {
   blendHex,
   buildDeckledTearPoints,
   drawWordEffectCrumbs,
-  matchLineWordEffect,
+  matchLineWordEffects,
   stepOnThrees,
   type WordEffectState,
 } from "../engine/wordEffects";
@@ -166,6 +166,8 @@ export interface KineticStage {
   isInkEnabled(): boolean;
   toggleIcons(): boolean;
   isIconsEnabled(): boolean;
+  setMaxEffectsPerLine(val: number): 0 | 1 | 2 | 3;
+  getMaxEffectsPerLine(): 0 | 1 | 2 | 3;
   setTransitionMode(mode: TransitionMode): void;
   cycleTransitionMode(): TransitionMode;
   getTransitionMode(): TransitionMode;
@@ -302,7 +304,7 @@ interface SceneSnapshot {
   ellipsisAgeSec: number;
   ellipsisTriggered: boolean;
   airQuotes: { triggered: boolean; elapsedSec: number }[];
-  wordFx: WordEffectState | null;
+  wordEffects: WordEffectState[];
 }
 
 const DISPLAY_FONT_STACK =
@@ -325,6 +327,27 @@ const CAMERA_FOLLOW_Y_STORAGE_KEY = "splat.cameraFollowY";
 const INK_STORAGE_KEY = "splat.inkEnabled";
 const BLOB_SIZE_STORAGE_KEY = "splat.blobSize";
 const ICONS_STORAGE_KEY = "splat.iconsEnabled";
+const MAX_EFFECTS_STORAGE_KEY = "splat.maxEffectsPerLine";
+
+function loadMaxEffectsPerLine(): 0 | 1 | 2 | 3 {
+  try {
+    const raw = window.localStorage.getItem(MAX_EFFECTS_STORAGE_KEY);
+    if (raw === null) return DEFAULT_SETTINGS.maxEffectsPerLine;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return DEFAULT_SETTINGS.maxEffectsPerLine;
+    return Math.max(0, Math.min(3, Math.round(parsed))) as 0 | 1 | 2 | 3;
+  } catch {
+    return DEFAULT_SETTINGS.maxEffectsPerLine;
+  }
+}
+
+function saveMaxEffectsPerLine(val: 0 | 1 | 2 | 3): void {
+  try {
+    window.localStorage.setItem(MAX_EFFECTS_STORAGE_KEY, String(val));
+  } catch {
+    // Ignore storage errors
+  }
+}
 const PRESET_MODE_STORAGE_KEY = "splat.presetMode";
 const SPOKEN_WORD_MODE_STORAGE_KEY = "splat.spokenWordMode";
 const OVERLAY_TEXT_BACKING_STORAGE_KEY = "splat.overlayTextBacking";
@@ -1670,6 +1693,18 @@ export function createKineticStage(
     } else if (e.key === ICONS_STORAGE_KEY) {
       iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
+    } else if (e.key === MAX_EFFECTS_STORAGE_KEY) {
+      maxEffectsPerLine = loadMaxEffectsPerLine();
+      if (activeScene) {
+        activeScene.wordEffects = matchLineWordEffects(
+          activeScene.layout.rows,
+          activeScene.layout.totalChars,
+          maxEffectsPerLine,
+          activeScene.layout.pack,
+          activeScene.layout.isRtl
+        );
+      }
+      if (outgoingScene) outgoingScene.wordEffects = [];
     } else if (e.key === PRESET_MODE_STORAGE_KEY) {
       presetMode = loadPresetMode();
       if (presetMode !== "auto") {
@@ -1700,6 +1735,7 @@ export function createKineticStage(
   let sRms = 0;
   let inkEnabled = loadBoolPref(INK_STORAGE_KEY, DEFAULT_SETTINGS.inkEnabled);
   let iconsEnabled = loadBoolPref(ICONS_STORAGE_KEY, DEFAULT_SETTINGS.iconsEnabled);
+  let maxEffectsPerLine: 0 | 1 | 2 | 3 = loadMaxEffectsPerLine();
   let transitionMode: TransitionMode = loadTransitionMode();
   let meltActive = false;
   let meltStartSec = -BLOB_MELT_DUR_SEC * 2;
@@ -2562,7 +2598,13 @@ export function createKineticStage(
       ellipsisAgeSec: 0,
       ellipsisTriggered: false,
       airQuotes: layout.airQuotePairs.map(() => ({ triggered: false, elapsedSec: 0 })),
-      wordFx: matchLineWordEffect(layout.rows, layout.totalChars, layout.pack, layout.isRtl),
+      wordEffects: matchLineWordEffects(
+        layout.rows,
+        layout.totalChars,
+        maxEffectsPerLine,
+        layout.pack,
+        layout.isRtl
+      ),
     };
   };
 
@@ -2740,8 +2782,9 @@ export function createKineticStage(
       c.scale(holdScale, holdScale);
       c.translate(-width * 0.5, -height * 0.5);
     }
-    if (s.wordFx && Math.abs(s.wordFx.verseLift) > 0.0004) {
-      const vs = 1 + s.wordFx.verseLift;
+    const primaryFx = s.wordEffects[0] ?? null;
+    if (primaryFx && Math.abs(primaryFx.verseLift) > 0.0004) {
+      const vs = 1 + primaryFx.verseLift;
       c.translate(width * 0.5, height * 0.5);
       c.scale(vs, vs);
       c.translate(-width * 0.5, -height * 0.5);
@@ -2956,8 +2999,9 @@ export function createKineticStage(
       localP: number,
       outlineStyle: string | CanvasGradient | null
     ) => {
-      const fx = s.wordFx;
-      const isFxWord = fx !== null && fx.rowIdx === rowIdx && fx.wordIdx === wi;
+      const fx =
+        s.wordEffects.find((e) => e.rowIdx === rowIdx && e.wordIdx === wi) ?? null;
+      const isFxWord = fx !== null;
       const baseDrawX = rowLeft + wm.xOffset;
 
       if (!isFxWord || !fx || !fx.triggered) {
@@ -4415,7 +4459,7 @@ export function createKineticStage(
             featherRatio
           )
         : null;
-      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
+      const rowHasFx = s.wordEffects.some((e) => e.rowIdx === rowIdx);
       if (layout.connectedScript && !rowHasFx && !row.hasColorWord && !row.hasNsfwWord && !row.hasParenWord) {
         // Render connected scripts (Arabic, Urdu, Devanagari, Bengali) as one contiguous flattened silhouette
         // in a single pass so overlapping cursive letter joins never double-composite and ligatures stay intact.
@@ -4658,8 +4702,16 @@ export function createKineticStage(
       }
       const drawP = latch.drawP;
       if (drawP <= 0.01) return;
-      const underlineY =
-        drawY + Math.max(layout.maxDescent, layout.fontSize * 0.34) + Math.max(4, layout.fontSize * 0.08);
+      const strokeThickness = Math.max(3.2, Math.min(7.6, layout.fontSize * 0.062));
+      const baseUnderlineOffset = Math.max(2, layout.fontSize * 0.05);
+      const desiredY = drawY + layout.maxDescent + baseUnderlineOffset;
+      let underlineY = desiredY;
+      if (idx < layout.rows.length - 1) {
+        const nextRowTopY = drawY + layout.lineHeightPx - layout.maxAscent;
+        const maxSafeY = nextRowTopY - strokeThickness - 2;
+        const minSafeY = drawY + Math.max(0, layout.maxDescent * 0.85);
+        underlineY = Math.max(minSafeY, Math.min(desiredY, maxSafeY));
+      }
       drawGraphiteUnderline(
         c,
         rowLeft + span.startX,
@@ -4695,7 +4747,7 @@ export function createKineticStage(
             ? (1 - easeOutExpo(riseT)) * layout.lineHeightPx * 1.05
             : fadeSettleY;
 
-        const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
+        const rowHasFx = s.wordEffects.some((e) => e.rowIdx === idx);
         const clipPad =
           metricPad +
           (row.hasNsfwWord
@@ -4717,7 +4769,9 @@ export function createKineticStage(
         c.restore();
       });
 
-      drawWordEffectCrumbs(c, s.wordFx, fgHex, curAc1Hex, curAc2Hex);
+      for (const fx of s.wordEffects) {
+        drawWordEffectCrumbs(c, fx, fgHex, curAc1Hex, curAc2Hex);
+      }
       c.restore();
       return;
     }
@@ -4742,7 +4796,7 @@ export function createKineticStage(
           : fadeSettleY;
       const drawY = rowCenterY + riseY;
 
-      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
+      const rowHasFx = s.wordEffects.some((e) => e.rowIdx === idx);
       const clipPad =
         metricPad +
         (row.hasNsfwWord
@@ -4764,7 +4818,9 @@ export function createKineticStage(
       renderMotifForRow(row, idx, rowLeft, drawY, localP);
       c.restore();
     });
-    drawWordEffectCrumbs(c, s.wordFx, fgHex, curAc1Hex, curAc2Hex);
+    for (const fx of s.wordEffects) {
+      drawWordEffectCrumbs(c, fx, fgHex, curAc1Hex, curAc2Hex);
+    }
     c.restore();
   };
 
@@ -4956,6 +5012,25 @@ export function createKineticStage(
     isIconsEnabled(): boolean {
       return iconsEnabled;
     },
+    setMaxEffectsPerLine(val: number): 0 | 1 | 2 | 3 {
+      const clamped = Math.max(0, Math.min(3, Math.round(val))) as 0 | 1 | 2 | 3;
+      maxEffectsPerLine = clamped;
+      saveMaxEffectsPerLine(clamped);
+      if (activeScene) {
+        activeScene.wordEffects = matchLineWordEffects(
+          activeScene.layout.rows,
+          activeScene.layout.totalChars,
+          maxEffectsPerLine,
+          activeScene.layout.pack,
+          activeScene.layout.isRtl
+        );
+      }
+      if (outgoingScene) outgoingScene.wordEffects = [];
+      return clamped;
+    },
+    getMaxEffectsPerLine(): 0 | 1 | 2 | 3 {
+      return maxEffectsPerLine;
+    },
     setTransitionMode(mode: TransitionMode): void {
       transitionMode = mode;
       saveTransitionMode(mode);
@@ -5045,6 +5120,8 @@ export function createKineticStage(
       iconsEnabled = DEFAULT_SETTINGS.iconsEnabled;
       saveBoolPref(ICONS_STORAGE_KEY, iconsEnabled);
       if (!iconsEnabled) paperIcons.clear();
+      maxEffectsPerLine = DEFAULT_SETTINGS.maxEffectsPerLine;
+      saveMaxEffectsPerLine(maxEffectsPerLine);
 
       nsfwEnabled = DEFAULT_SETTINGS.nsfwEnabled;
       saveNsfwEnabled(nsfwEnabled);
@@ -5271,8 +5348,8 @@ export function createKineticStage(
             : activeScene.driftTriggered
               ? "active"
               : "armed",
-        fxName: activeScene?.wordFx ? activeScene.wordFx.kind : "",
-        fxWord: activeScene?.wordFx ? activeScene.wordFx.word : "",
+        fxName: activeScene?.wordEffects[0] ? activeScene.wordEffects[0].kind : "",
+        fxWord: activeScene?.wordEffects[0] ? activeScene.wordEffects[0].word : "",
         dropFlash: dropDetector.getIntensity(),
         dropCooldownSec: dropDetector.getCooldownSec(),
         spokenWordActive: isSpokenWordActive(),
@@ -5678,7 +5755,9 @@ export function createKineticStage(
       const advanceSceneDrift = (s: SceneSnapshot | null) => {
         if (!s || s.driftDir === "none" || !frame.isPlaying) return;
         // Lock line completely rigid once a freeze word finishes its brief shiver
-        if (s.wordFx?.kind === "freeze" && s.wordFx.triggered && s.wordFx.freezeLocked) {
+        if (
+          s.wordEffects.some((fx) => fx.kind === "freeze" && fx.triggered && fx.freezeLocked)
+        ) {
           return;
         }
         // Wait until the feathered sweep reaches the matched word/phrase
@@ -5773,44 +5852,46 @@ export function createKineticStage(
       };
 
       const stepSceneWordFx = (s: SceneSnapshot | null) => {
-        if (!s || !s.wordFx) return;
+        if (!s || s.wordEffects.length === 0) return;
         const fontSize = s.layout.fontSize;
-        let seamX = width * 0.5;
-        let seamY = height * 0.5;
-        let wordW = 80;
-        let wordH = fontSize;
-        const row = s.layout.rows[s.wordFx.rowIdx];
-        const wm = row?.words[s.wordFx.wordIdx];
-        if (row && wm) {
-          const isCascade = s.move === "staggered-cascade";
-          const rowLeft = isCascade
-            ? computeCascadeRowLeft(s.wordFx.rowIdx, s.layout.rows, width)
-            : width * 0.5 - row.width * 0.5;
-          const topY = height * 0.5 - s.layout.totalHeight * 0.5;
-          const rowCenterY =
-            topY + s.wordFx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
+        const isCascade = s.move === "staggered-cascade";
+        const topY = height * 0.5 - s.layout.totalHeight * 0.5;
+        for (const fx of s.wordEffects) {
+          let seamX = width * 0.5;
+          let seamY = height * 0.5;
+          let wordW = 80;
+          let wordH = fontSize;
+          const row = s.layout.rows[fx.rowIdx];
+          const wm = row?.words[fx.wordIdx];
+          if (row && wm) {
+            const rowLeft = isCascade
+              ? computeCascadeRowLeft(fx.rowIdx, s.layout.rows, width)
+              : width * 0.5 - row.width * 0.5;
+            const rowCenterY =
+              topY + fx.rowIdx * s.layout.lineHeightPx + s.layout.lineHeightPx * 0.5;
 
-          ctx.save();
-          ctx.font = s.layout.fontCss;
-          setLetterSpacing(ctx, s.layout.letterSpacingCss);
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          const m = ctx.measureText(wm.text);
-          ctx.restore();
+            ctx.save();
+            ctx.font = s.layout.fontCss;
+            setLetterSpacing(ctx, s.layout.letterSpacingCss);
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            const m = ctx.measureText(wm.text);
+            ctx.restore();
 
-          const boxLeft = rowLeft + wm.xOffset - (m.actualBoundingBoxLeft || 0);
-          const boxRight = rowLeft + wm.xOffset + (m.actualBoundingBoxRight || wm.width);
-          const ascent = m.actualBoundingBoxAscent || fontSize * 0.36;
-          const descent = m.actualBoundingBoxDescent || fontSize * 0.36;
-          seamX = (boxLeft + boxRight) * 0.5;
-          seamY = rowCenterY + (descent - ascent) * 0.5;
-          wordW = Math.max(8, boxRight - boxLeft);
-          wordH = Math.max(fontSize * 0.55, ascent + descent);
-        }
-        advanceWordEffect(s.wordFx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, wordH);
-        // Suppress legacy unanchored word-width runners; kineticStage draws pixel-anchored meniscus drips
-        if (s.wordFx.kind === "wet-drip" && s.wordFx.inkRunners.length > 0) {
-          s.wordFx.inkRunners.length = 0;
+            const boxLeft = rowLeft + wm.xOffset - (m.actualBoundingBoxLeft || 0);
+            const boxRight = rowLeft + wm.xOffset + (m.actualBoundingBoxRight || wm.width);
+            const ascent = m.actualBoundingBoxAscent || fontSize * 0.36;
+            const descent = m.actualBoundingBoxDescent || fontSize * 0.36;
+            seamX = (boxLeft + boxRight) * 0.5;
+            seamY = rowCenterY + (descent - ascent) * 0.5;
+            wordW = Math.max(8, boxRight - boxLeft);
+            wordH = Math.max(fontSize * 0.55, ascent + descent);
+          }
+          advanceWordEffect(fx, s.progress, dt, frame.isPlaying, seamX, seamY, wordW, wordH);
+          // Suppress legacy unanchored word-width runners; kineticStage draws pixel-anchored meniscus drips
+          if (fx.kind === "wet-drip" && fx.inkRunners.length > 0) {
+            fx.inkRunners.length = 0;
+          }
         }
       };
 
@@ -6070,9 +6151,10 @@ export function createKineticStage(
             triggered: false,
             elapsedSec: 0,
           }));
-          activeScene.wordFx = matchLineWordEffect(
+          activeScene.wordEffects = matchLineWordEffects(
             activeScene.layout.rows,
             activeScene.layout.totalChars,
+            maxEffectsPerLine,
             activeScene.layout.pack,
             activeScene.layout.isRtl
           );
@@ -6189,7 +6271,7 @@ export function createKineticStage(
           if (!camBusy) {
             focalTarget = null;
           }
-          if (!camBusy && zoomEnabled && !activeScene.wordFx && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
+          if (!camBusy && zoomEnabled && activeScene.wordEffects.length === 0 && nowSec - lastFocalZoomSec >= FOCAL_ZOOM_COOLDOWN_SEC) {
             const centerX = width * 0.5;
             const totalChars = activeScene.layout.totalChars;
             const lineH = activeScene.layout.lineHeightPx;

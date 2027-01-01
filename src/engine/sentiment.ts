@@ -4,6 +4,7 @@ import {
   segmentLine,
   type LanguagePack,
 } from "./languages";
+import { lookupWordWithStem, normalizeLyricToken } from "./lyricNormalize";
 
 /**
  * Fast, deterministic local sentiment scorer (VADER-style lexicon) returning
@@ -355,7 +356,7 @@ export function scoreLineSentiment(line: string, pack?: LanguagePack): number {
 
   for (let i = 0; i < tokens.length; i++) {
     const word = tokens[i];
-    const base = VALENCE[word];
+    const base = lookupWordWithStem(word, VALENCE);
     if (base === undefined) continue;
 
     hits += 1;
@@ -398,31 +399,10 @@ export function scoreWordSentiment(rawWord: string, pack?: LanguagePack): number
     return Math.max(-1.0, Math.min(1.0, norm));
   }
 
-  const clean = rawWord
-    .toLowerCase()
-    .replace(/['’]s$/u, "")
-    .replace(/['’]/gu, "")
-    .replace(/[^a-z]/g, "");
+  const clean = normalizeLyricToken(rawWord.replace(/['’]s$/u, ""));
   if (clean.length < 3) return 0.0;
 
-  let base = VALENCE[clean];
-  if (base === undefined) {
-    const stems: string[] = [];
-    if (clean.endsWith("ing") && clean.length > 5) {
-      stems.push(clean.slice(0, -3), `${clean.slice(0, -3)}e`);
-    }
-    if (clean.endsWith("es") && clean.length > 4) stems.push(clean.slice(0, -2));
-    if (clean.endsWith("ed") && clean.length > 4) {
-      stems.push(clean.slice(0, -2), clean.slice(0, -1));
-    }
-    if (clean.endsWith("s") && clean.length > 3) stems.push(clean.slice(0, -1));
-    for (const s of stems) {
-      if (VALENCE[s] !== undefined) {
-        base = VALENCE[s];
-        break;
-      }
-    }
-  }
+  const base = lookupWordWithStem(clean, VALENCE);
 
   if (base === undefined) return 0.0;
   const norm = base / Math.sqrt(base * base + 2.6);

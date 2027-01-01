@@ -322,11 +322,11 @@ export function drawGraphiteUnderline(
   const drawSpan = x1 - x0;
 
   const segCount = Math.max(7, Math.min(18, Math.round(spanW / 24)));
-  const arch = (rand() - 0.5) * Math.min(10, fontSize * 0.085);
-  const slant = (rand() - 0.5) * Math.min(8, fontSize * 0.075);
-  const wobbleAmp = Math.min(5.5, Math.max(1.8, fontSize * 0.048));
-  const startFlick = (rand() - 0.5) * Math.min(5, fontSize * 0.04);
-  const endFlick = (rand() - 0.5) * Math.min(6, fontSize * 0.05);
+  const arch = (rand() - 0.5) * Math.min(5.5, fontSize * 0.045);
+  const slant = (rand() - 0.5) * Math.min(4.5, fontSize * 0.038);
+  const wobbleAmp = Math.min(3.5, Math.max(1.4, fontSize * 0.028));
+  const startFlick = (rand() - 0.5) * Math.min(3.5, fontSize * 0.025);
+  const endFlick = (rand() - 0.5) * Math.min(4.0, fontSize * 0.03);
 
   const basePts: Array<{ x: number; y: number }> = [];
   for (let i = 0; i <= segCount; i++) {

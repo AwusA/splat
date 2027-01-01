@@ -8,8 +8,10 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { chromium } from "playwright";
 
-const VIEWPORT_WIDTH = 1280;
-const VIEWPORT_HEIGHT = 720;
+const DEFAULT_VIEWPORT_WIDTH = 1280;
+const DEFAULT_VIEWPORT_HEIGHT = 720;
+const SHORTS_WIDTH = 1080;
+const SHORTS_HEIGHT = 1920;
 const MAX_OUTPUT_BYTES = Math.floor(9.4 * 1024 * 1024); // Stay safely under 9.5 MB
 const AUDIO_SAMPLE_RATE = 16000;
 const AUDIO_BAND_FPS = 60;
@@ -34,6 +36,9 @@ Options:
   --start <seconds>     Start offset in seconds (default: 0)
   --duration <seconds>  Clip duration in seconds (default: full .lrc + 1.5s)
   --fps <number>        Output MP4 frame rate (default: 60)
+  --width <number>      Output viewport/video width in pixels, even (default: 1280)
+  --height <number>     Output viewport/video height in pixels, even (default: 720)
+  --shorts              Convenience preset for 9:16 YouTube Shorts (1080x1920)
   --format <jpeg|png>   Screenshot capture format (default: jpeg @ quality 93)
   --encoder <mode>      Video encoder: auto | nvenc | x264 (default: auto)
   --max-mb <number>     Single-pass target MP4 size cap in MB (no forced re-encode for clips > 30s when omitted)
@@ -64,6 +69,8 @@ function parseArgs(argv) {
     start: 0,
     duration: undefined,
     fps: 60,
+    width: DEFAULT_VIEWPORT_WIDTH,
+    height: DEFAULT_VIEWPORT_HEIGHT,
     format: "jpeg",
     encoder: "auto",
     maxMb: undefined,
@@ -165,6 +172,31 @@ function parseArgs(argv) {
         }
         args.fps = Math.round(num);
         i = res.nextIndex;
+        break;
+      }
+      case "--width": {
+        const res = takeValue(i, flag, inlineVal);
+        const num = Number.parseInt(res.value, 10);
+        if (!Number.isFinite(num) || num < 2 || num > 7680 || num % 2 !== 0) {
+          throw new Error(`Invalid --width value: ${res.value} (expected an even integer between 2 and 7680)`);
+        }
+        args.width = num;
+        i = res.nextIndex;
+        break;
+      }
+      case "--height": {
+        const res = takeValue(i, flag, inlineVal);
+        const num = Number.parseInt(res.value, 10);
+        if (!Number.isFinite(num) || num < 2 || num > 7680 || num % 2 !== 0) {
+          throw new Error(`Invalid --height value: ${res.value} (expected an even integer between 2 and 7680)`);
+        }
+        args.height = num;
+        i = res.nextIndex;
+        break;
+      }
+      case "--shorts": {
+        args.width = SHORTS_WIDTH;
+        args.height = SHORTS_HEIGHT;
         break;
       }
       case "--format": {
@@ -968,6 +1000,8 @@ function computeTargetVideoKbps(maxMb, durationSec, hasAudio) {
 
 function buildPipedMp4Args({
   fps,
+  width,
+  height,
   format,
   encoder,
   fast,
@@ -999,7 +1033,7 @@ function buildPipedMp4Args({
   if (audioPath) {
     ffArgs.push("-map", "1:a:0");
   }
-  ffArgs.push("-r", String(fps));
+  ffArgs.push("-vf", `scale=${width}:${height}:flags=lanczos`, "-r", String(fps));
 
   if (encoder === "h264_nvenc") {
     ffArgs.push("-c:v", "h264_nvenc", "-preset", fast ? "p1" : "p4");
@@ -1084,7 +1118,7 @@ function capMp4SizeIfNeeded({ mp4Path, tmpDir, fps, encoder, fast, durationSec, 
   return size;
 }
 
-function exportWebpFromMp4({ mp4Path, outputPath }) {
+function exportWebpFromMp4({ mp4Path, outputPath, maxWidth = DEFAULT_VIEWPORT_WIDTH }) {
   const ladder = [
     { width: 1280, fps: 22, quality: 75 },
     { width: 960, fps: 20, quality: 68 },
@@ -1095,12 +1129,13 @@ function exportWebpFromMp4({ mp4Path, outputPath }) {
 
   let size = 0;
   for (const step of ladder) {
+    const targetWidth = Math.min(step.width, maxWidth);
     runFfmpeg(
       [
         "-i",
         mp4Path,
         "-vf",
-        `fps=${step.fps},scale=${step.width}:-2:flags=lanczos`,
+        `fps=${step.fps},scale=${targetWidth}:-2:flags=lanczos`,
         "-c:v",
         "libwebp",
         "-lossless",
@@ -1114,12 +1149,12 @@ function exportWebpFromMp4({ mp4Path, outputPath }) {
         "-an",
         outputPath,
       ],
-      `webp ${step.width}w @${step.fps}fps q${step.quality}`
+      `webp ${targetWidth}w @${step.fps}fps q${step.quality}`
     );
     size = fs.statSync(outputPath).size;
     if (size <= MAX_OUTPUT_BYTES) break;
     console.log(
-      `${path.basename(outputPath)} (${step.width}w q${step.quality}) was ${formatMb(size)} MB, stepping down...`
+      `${path.basename(outputPath)} (${targetWidth}w q${step.quality}) was ${formatMb(size)} MB, stepping down...`
     );
   }
   return size;
@@ -1354,10 +1389,10 @@ async function main() {
       throw new Error(`${err.message}\n${viteStderr}`);
     }
 
-    console.log(`Launching Playwright Chromium (${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT}, WebGL2, ${args.fps} fps stepped)...`);
+    console.log(`Launching Playwright Chromium (${args.width}x${args.height}, WebGL2, ${args.fps} fps stepped)...`);
     browser = await launchChromium();
     const context = await browser.newContext({
-      viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+      viewport: { width: args.width, height: args.height },
       deviceScaleFactor: 1,
     });
 
@@ -1436,6 +1471,8 @@ async function main() {
 
     const ffArgs = buildPipedMp4Args({
       fps: args.fps,
+      width: args.width,
+      height: args.height,
       format: args.format,
       encoder,
       fast: args.fast,
@@ -1516,6 +1553,7 @@ async function main() {
       webpSize = exportWebpFromMp4({
         mp4Path,
         outputPath: webpPath,
+        maxWidth: args.width,
       });
     }
 

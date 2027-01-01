@@ -1,4 +1,5 @@
 import { isPackNsfwWord, type LanguagePack } from "./languages";
+import { normalizeApostrophes } from "./lyricNormalize";
 
 /**
  * Whole-word profanity detection and deterministic visual helpers for
@@ -77,10 +78,10 @@ const NSFW_WORDS = new Set([
 ]);
 
 function normalizeNsfwToken(raw: string): string {
-  return raw
+  return normalizeApostrophes(raw)
     .toLowerCase()
-    .replace(/’/g, "'")
-    .replace(/^[^a-z0-9*]+|[^a-z0-9*]+$/g, "")
+    .replace(/^[^a-z0-9*]+|[^a-z0-9*']+$/g, "")
+    .replace(/^([a-z]{2,})in'$/, "$1ing")
     .replace(/'/g, "");
 }
 

@@ -4,6 +4,7 @@ import {
   segmentLine,
   type LanguagePack,
 } from "./languages";
+import { normalizeLyricLine } from "./lyricNormalize";
 
 export type DriftDirection = "none" | "up" | "down" | "left" | "right";
 export type ActiveDriftDirection = Exclude<DriftDirection, "none">;
@@ -146,13 +147,7 @@ const TIER1_REGEXES = TIER1_WORDS.map((entry) => ({
 }));
 
 function normalizeLine(line: string): string {
-  return line
-    .trim()
-    .toLowerCase()
-    .replace(/’/g, "'")
-    .replace(/[^a-z0-9'\s]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return normalizeLyricLine(line);
 }
 
 /**

@@ -51,6 +51,7 @@ export interface SettingsSidebarCallbacks {
   onChangeBlobSize(size: number): void;
   onChangeAudioSensitivity(sensitivity: number): void;
   onToggleIcons(): void;
+  onChangeMaxEffectsPerLine(value: number): void;
   onToggleHighRefreshFps(): void;
   onSelectPresetMode(mode: PresetMode): void;
   onSelectSpokenWordMode(mode: SpokenWordMode): void;
@@ -91,6 +92,7 @@ export interface SettingsSidebarState {
   blobSize: number;
   audioSensitivity: number;
   iconsEnabled: boolean;
+  maxEffectsPerLine: number;
   highRefreshFps: boolean;
   presetMode: PresetMode;
   spokenWordMode: SpokenWordMode;
@@ -900,6 +902,17 @@ export function createSettingsSidebar(
     cb.onToggleIcons,
     "Falling cardstock cutout icons matched to lyrics."
   );
+  const MAX_EFFECT_LABELS = ["0 — Off", "1 — Subtle", "2 — Balanced", "3 — Dense"] as const;
+  const maxEffectsCtrl = makeSlider(
+    "Max Effects Per Line",
+    0,
+    3,
+    1,
+    DEFAULT_SETTINGS.maxEffectsPerLine,
+    (v) => MAX_EFFECT_LABELS[Math.max(0, Math.min(3, Math.round(v)))] ?? `${Math.round(v)}`,
+    "Cap simultaneous semantic word effects per line (0 disables word effects).",
+    cb.onChangeMaxEffectsPerLine
+  );
   const fpsRow = makeToggleRow(
     "Frame Rate",
     cb.onToggleHighRefreshFps,
@@ -981,7 +994,7 @@ export function createSettingsSidebar(
     spokenSeg.appendChild(b);
   }
   spokenRow.append(spokenLbl, spokenSeg);
-  extrasGroup.append(iconsRow.row, fpsRow.row, nsfwRow.row, spokenRow);
+  extrasGroup.append(iconsRow.row, maxEffectsCtrl.wrap, fpsRow.row, nsfwRow.row, spokenRow);
 
   const showcaseBtn = makeBtn(
     "Play Effects Showcase",
@@ -1571,6 +1584,7 @@ export function createSettingsSidebar(
         s.blobSize.toFixed(2),
         s.audioSensitivity.toFixed(2),
         s.iconsEnabled ? 1 : 0,
+        s.maxEffectsPerLine,
         s.highRefreshFps ? 1 : 0,
         s.presetMode,
         s.spokenWordMode,
@@ -1606,6 +1620,11 @@ export function createSettingsSidebar(
       audioSensCtrl.val.textContent = audioSensCtrl.fmt(s.audioSensitivity);
 
       setToggleVisual(iconsRow.btn, s.iconsEnabled, s.iconsEnabled ? "ON" : "OFF");
+      if (document.activeElement !== maxEffectsCtrl.slider) {
+        const clampedMax = Math.max(0, Math.min(3, Math.round(s.maxEffectsPerLine)));
+        maxEffectsCtrl.slider.value = String(clampedMax);
+        maxEffectsCtrl.val.textContent = MAX_EFFECT_LABELS[clampedMax] ?? String(clampedMax);
+      }
       setToggleVisual(fpsRow.btn, s.highRefreshFps, s.highRefreshFps ? "120 FPS" : "60 FPS");
       setToggleVisual(zoomRow.btn, s.zoomEnabled, s.zoomEnabled ? "ON" : "OFF");
       setToggleVisual(cameraStepRow.btn, s.cameraOnThrees, s.cameraOnThrees ? "On 3s" : "Normal");

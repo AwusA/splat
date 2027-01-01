@@ -1,3 +1,10 @@
+import {
+  detectLanguagePack,
+  lookupPackDirection,
+  segmentLine,
+  type LanguagePack,
+} from "./languages";
+
 export type DriftDirection = "none" | "up" | "down" | "left" | "right";
 export type ActiveDriftDirection = Exclude<DriftDirection, "none">;
 
@@ -153,7 +160,35 @@ function normalizeLine(line: string): string {
  * Returns the matched direction, phrase, and normalized triggerProgress (0..0.95),
  * or null if no directional cue survives idiom masking and axis cancellation.
  */
-export function detectLineDrift(line: string): DriftMatch | null {
+export function detectLineDrift(line: string, pack?: LanguagePack): DriftMatch | null {
+  const activePack = pack ?? detectLanguagePack(line);
+  if (activePack.code !== "en") {
+    const tokens = segmentLine(line, activePack);
+    if (tokens.length === 0) return null;
+    let hasUp = false;
+    let hasDown = false;
+    let hasLeft = false;
+    let hasRight = false;
+    let firstHit: { direction: ActiveDriftDirection; phrase: string; idx: number } | null = null;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const dir = lookupPackDirection(tokens[i], activePack);
+      if (!dir) continue;
+      if (dir === "up") hasUp = true;
+      else if (dir === "down") hasDown = true;
+      else if (dir === "left") hasLeft = true;
+      else if (dir === "right") hasRight = true;
+      if (!firstHit) {
+        firstHit = { direction: dir, phrase: tokens[i], idx: i };
+      }
+    }
+    if (!firstHit || (hasUp && hasDown) || (hasLeft && hasRight)) return null;
+    return {
+      direction: firstHit.direction,
+      phrase: firstHit.phrase,
+      triggerProgress: Math.max(0, Math.min(0.95, firstHit.idx / Math.max(1, tokens.length))),
+    };
+  }
+
   const normalized = normalizeLine(line);
   if (!normalized) return null;
 

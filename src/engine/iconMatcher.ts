@@ -1,4 +1,5 @@
 import iconIndexUrl from "../generated/icon-index.json?url";
+import { lookupPackIconKeyword, type LanguagePack } from "./languages";
 import { isNsfwWord } from "./nsfwWords";
 
 /**
@@ -514,10 +515,21 @@ function preferNieobie(tablerId: IconId): IconId {
 }
 
 function scoreWord(
-  rawWord: string
+  rawWord: string,
+  pack?: LanguagePack
 ): { icon: IconId; stem: string; category: string; score: number } | null {
-  if (isNsfwWord(rawWord)) return null;
-  const w = cleanWord(rawWord);
+  if (isNsfwWord(rawWord, pack)) return null;
+
+  // Map non-English words to canonical English icon keywords through the pack pipeline
+  let lookupWord = rawWord;
+  if (pack && pack.code !== "en") {
+    const mapped = lookupPackIconKeyword(rawWord, pack);
+    if (mapped) {
+      lookupWord = mapped;
+    }
+  }
+
+  const w = cleanWord(lookupWord);
   if (w.length < 3) return null;
   if (STOP_WORDS.has(w)) return null;
 
@@ -645,7 +657,9 @@ export function matchBestWordInLayout(
   topY: number,
   lineHeightPx: number,
   isLeftAligned: boolean,
-  marginX: number
+  marginX: number,
+  pack?: LanguagePack,
+  isRtl = false
 ): IconWordMatch | null {
   if (rows.length === 0 || totalChars <= 0) return null;
 
@@ -661,11 +675,14 @@ export function matchBestWordInLayout(
     const safeRowW = Math.max(1, row.width);
 
     for (const wm of row.words) {
-      const hit = scoreWord(wm.text);
+      const hit = scoreWord(wm.text, pack);
       if (!hit || hit.score < MIN_MATCH_SCORE) continue;
       if (!best || hit.score > best.score) {
         const wordCenterOffset = wm.xOffset + wm.width * 0.5;
-        const fracInRow = Math.max(0, Math.min(1, wordCenterOffset / safeRowW));
+        const fracInRow = Math.max(
+          0,
+          Math.min(1, isRtl ? 1 - wordCenterOffset / safeRowW : wordCenterOffset / safeRowW)
+        );
         best = {
           icon: hit.icon,
           word: wm.text,

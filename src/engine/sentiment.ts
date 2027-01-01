@@ -1,3 +1,10 @@
+import {
+  detectLanguagePack,
+  lookupPackSentiment,
+  segmentLine,
+  type LanguagePack,
+} from "./languages";
+
 /**
  * Fast, deterministic local sentiment scorer (VADER-style lexicon) returning
  * a clamped lyric valence score in [-1.0, 1.0].
@@ -319,7 +326,25 @@ function tokenize(line: string): string[] {
  * Scores a single lyric line once when it becomes active.
  * Returns a clamped valence in [-1.0, 1.0] (0.0 for empty/short lines).
  */
-export function scoreLineSentiment(line: string): number {
+export function scoreLineSentiment(line: string, pack?: LanguagePack): number {
+  const activePack = pack ?? detectLanguagePack(line);
+  if (activePack.code !== "en") {
+    const tokens = segmentLine(line, activePack);
+    if (tokens.length === 0) return 0.0;
+    let sum = 0;
+    let hits = 0;
+    for (const tok of tokens) {
+      const val = lookupPackSentiment(tok, activePack);
+      if (val !== 0) {
+        sum += val;
+        hits += 1;
+      }
+    }
+    if (hits === 0) return 0.0;
+    const norm = sum / Math.sqrt(sum * sum + 2.6);
+    return Math.max(-1.0, Math.min(1.0, norm));
+  }
+
   const tokens = tokenize(line);
   if (tokens.length < 2) {
     return 0.0;
@@ -364,7 +389,15 @@ export function scoreLineSentiment(line: string): number {
  * Scores a single word against the sentiment lexicon using the same
  * VADER-style normalization into [-1.0, 1.0]. Returns 0.0 if absent.
  */
-export function scoreWordSentiment(rawWord: string): number {
+export function scoreWordSentiment(rawWord: string, pack?: LanguagePack): number {
+  const activePack = pack ?? detectLanguagePack(rawWord);
+  if (activePack.code !== "en") {
+    const base = lookupPackSentiment(rawWord, activePack);
+    if (base === 0) return 0.0;
+    const norm = base / Math.sqrt(base * base + 2.6);
+    return Math.max(-1.0, Math.min(1.0, norm));
+  }
+
   const clean = rawWord
     .toLowerCase()
     .replace(/['’]s$/u, "")

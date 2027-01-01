@@ -1,3 +1,11 @@
+import {
+  detectLanguagePack,
+  isPackFunctionWord,
+  normalizeForPack,
+  segmentLine,
+  type LanguagePack,
+} from "./languages";
+
 export interface MotifWinner {
   phrase: string;
   tokens: string[];
@@ -39,11 +47,22 @@ function normalizeToken(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/['’‘]/g, "")
-    .replace(/^[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff]+|[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff]+$/g, "");
+    .replace(/^[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0980-\u09ff\u4e00-\u9fff]+|[^a-z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0980-\u09ff\u4e00-\u9fff]+$/g, "");
 }
 
-function isMeaningfulToken(tok: string): boolean {
-  return tok.length >= 3 && !STOP_WORDS.has(tok);
+function isMeaningfulToken(tok: string, pack?: LanguagePack): boolean {
+  const activePack = pack;
+  const minLen =
+    activePack?.script === "cjk"
+      ? 1
+      : activePack && activePack.script !== "latin" && activePack.script !== "cyrillic"
+        ? 2
+        : 3;
+  if (tok.length < minLen) return false;
+  if (activePack && activePack.code !== "en") {
+    return !isPackFunctionWord(tok, activePack);
+  }
+  return !STOP_WORDS.has(tok);
 }
 
 /**
@@ -79,7 +98,11 @@ export class MotifTracker {
   }
 
   observeLine(rawLine: string): MotifWinner | null {
-    const tokens = normalizeLineTokens(rawLine);
+    const pack = detectLanguagePack(rawLine);
+    const withoutParens = rawLine.replace(/\([^)]*\)/g, " ");
+    const tokens = (pack.code === "en"
+      ? normalizeLineTokens(rawLine)
+      : segmentLine(withoutParens, pack).map((t) => normalizeForPack(t, pack)).filter(Boolean));
     if (tokens.length === 0) return this.winner;
 
     // Count unique n-grams (1..4) once per line so one line repeating "la la la" doesn't flood counts
@@ -88,7 +111,7 @@ export class MotifTracker {
     // Single meaningful words
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i];
-      if (!isMeaningfulToken(t)) continue;
+      if (!isMeaningfulToken(t, pack)) continue;
       const key = t;
       if (!seenOnLine.has(key)) {
         seenOnLine.add(key);
@@ -102,7 +125,7 @@ export class MotifTracker {
     for (let n = 2; n <= 4; n++) {
       for (let i = 0; i <= tokens.length - n; i++) {
         const slice = tokens.slice(i, i + n);
-        if (!isMeaningfulToken(slice[0]) || !isMeaningfulToken(slice[n - 1])) continue;
+        if (!isMeaningfulToken(slice[0], pack) || !isMeaningfulToken(slice[n - 1], pack)) continue;
         const key = slice.join(" ");
         if (!seenOnLine.has(key)) {
           seenOnLine.add(key);
@@ -197,11 +220,11 @@ export function findMotifSpanOnRow(
     const last = rowWords[i + mLen - 1];
 
     // Trim leading quotes/punctuation from startX
-    const leadMatch = /^[^a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff]+/.exec(first.text);
+    const leadMatch = /^[^a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0980-\u09ff\u4e00-\u9fff]+/.exec(first.text);
     const leadTrimW = leadMatch ? measureText(leadMatch[0]) : 0;
 
     // Trim trailing punctuation/quotes from endX
-    const trailMatch = /[^a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff]+$/.exec(last.text);
+    const trailMatch = /[^a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0600-\u06ff\u0900-\u097f\u0980-\u09ff\u4e00-\u9fff]+$/.exec(last.text);
     const trailTrimW = trailMatch ? measureText(trailMatch[0]) : 0;
 
     const startX = first.xOffset + Math.min(first.width * 0.25, leadTrimW);
@@ -282,7 +305,8 @@ export function drawGraphiteUnderline(
   fontSize: number,
   fgHex: string,
   drawProgress: number,
-  seed: number
+  seed: number,
+  isRtl = false
 ): void {
   const p = Math.max(0, Math.min(1, drawProgress));
   if (p <= 0.01) return;
@@ -322,9 +346,11 @@ export function drawGraphiteUnderline(
   const pat = getGraphitePattern(ctx, fgHex);
 
   ctx.save();
-  // Stepped left-to-right sweep reveal clip
+  // Stepped reading-direction sweep reveal clip (LTR or RTL)
+  const clipW = (x1 - x0 + 12) * p;
+  const clipX = isRtl ? x1 + 6 - clipW : x0 - 6;
   ctx.beginPath();
-  ctx.rect(x0 - 6, y - baseThickness * 5 - 18, (x1 - x0 + 12) * p, baseThickness * 10 + 36);
+  ctx.rect(clipX, y - baseThickness * 5 - 18, clipW, baseThickness * 10 + 36);
   ctx.clip();
 
   ctx.lineCap = "round";

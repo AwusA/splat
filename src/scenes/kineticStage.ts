@@ -35,8 +35,15 @@ import {
   type WordEffectState,
 } from "../engine/wordEffects";
 import {
-  ARABIC_FONT_STACK,
-  ensureArabicFontLoaded,
+  buildPackFontSpec,
+  detectLanguagePack,
+  ensureLanguageFontsLoaded,
+  isConnectedScript,
+  segmentLine,
+  type LanguagePack,
+  type LanguageScript,
+} from "../engine/languages";
+import {
   getSavedDisplayFont,
   loadDisplayFont,
   nextDisplayFont,
@@ -250,8 +257,6 @@ interface RowMetric {
   trailingPunct: TrailingPunctMetric | null;
 }
 
-type ScriptKind = "arabic" | "hebrew" | "cjk" | "latin";
-
 interface FullFrameLayout {
   rows: RowMetric[];
   fontSize: number;
@@ -263,8 +268,12 @@ interface FullFrameLayout {
   letterSpacingCss: string;
   punctTriggerProgress: number | null;
   airQuotePairs: { triggerProgress: number }[];
-  script: ScriptKind;
+  pack: LanguagePack;
+  script: LanguageScript;
   isRtl: boolean;
+  connectedScript: boolean;
+  maxAscent: number;
+  maxDescent: number;
 }
 
 interface SceneSnapshot {
@@ -513,7 +522,10 @@ function sampleSweepPosition(
     ? computeCascadeRowLeft(rowIdx, rows, canvasWidth)
     : canvasWidth * 0.5 - row.width * 0.5;
   const rowY = topY + rowIdx * layout.lineHeightPx + layout.lineHeightPx * 0.5;
-  return { x: rowLeft + row.width * localP, y: rowY };
+  const x = layout.isRtl
+    ? rowLeft + row.width * (1 - localP)
+    : rowLeft + row.width * localP;
+  return { x, y: rowY };
 }
 
 function computeCascadeRowLeft(
@@ -777,19 +789,6 @@ function splitIntoSpokenRows(words: string[]): string[] {
   return rows;
 }
 
-function detectScript(text: string): ScriptKind {
-  if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text)) {
-    return "arabic";
-  }
-  if (/[\u0590-\u05FF]/.test(text)) {
-    return "hebrew";
-  }
-  if (/[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(text)) {
-    return "cjk";
-  }
-  return "latin";
-}
-
 function normalizeForRepeatCheck(text: string): string {
   return text
     .toLowerCase()
@@ -802,13 +801,57 @@ function normalizeForRepeatCheck(text: string): string {
  * Splits long/rapid-verse lines into 2 sequential display segments so poster scale stays bold
  * without shrinking into 4 cramped rows.
  */
+interface MeasuredWordBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+  ascent: number;
+  descent: number;
+}
+
+/** Measures real glyph ink bounds so overlays/effects stay font- and script-agnostic. */
+function measureWordBox(
+  c: CanvasRenderingContext2D,
+  text: string,
+  fallbackWidth: number,
+  baseDrawX: number,
+  drawY: number,
+  fontSize: number
+): MeasuredWordBox {
+  const m = c.measureText(text);
+  const left = baseDrawX - (m.actualBoundingBoxLeft || 0);
+  const right = baseDrawX + (m.actualBoundingBoxRight || fallbackWidth);
+  const ascent = m.actualBoundingBoxAscent > 0 ? m.actualBoundingBoxAscent : fontSize * 0.42;
+  const descent = m.actualBoundingBoxDescent > 0 ? m.actualBoundingBoxDescent : fontSize * 0.28;
+  const top = drawY - ascent;
+  const bottom = drawY + descent;
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    width: Math.max(8, right - left),
+    height: Math.max(fontSize * 0.45, ascent + descent),
+    cx: (left + right) * 0.5,
+    cy: (top + bottom) * 0.5,
+    ascent,
+    descent,
+  };
+}
+
 function resolveDisplayedSegment(
   rawLine: string,
   progress: number
 ): { text: string; progress: number; partIdx: number } {
   const trimmed = rawLine.trim();
-  const script = detectScript(trimmed);
-  const words = trimmed.split(/\s+/).filter(Boolean);
+  const pack = detectLanguagePack(trimmed);
+  const script = pack.script;
+  const words = segmentLine(trimmed, pack);
 
   const needsSplit =
     script === "cjk"
@@ -822,7 +865,24 @@ function resolveDisplayedSegment(
   let partA = "";
   let partB = "";
 
-  if (script === "cjk" && words.length <= 2) {
+  if (script === "cjk" && words.length > 2) {
+    const mid = Math.floor(words.length / 2);
+    let splitAt = mid;
+    for (let offset = 0; offset <= 3; offset++) {
+      const rightIdx = mid + offset;
+      const leftIdx = mid - offset;
+      if (rightIdx > 2 && rightIdx < words.length - 1 && /[，。！？、；,.!?]$/.test(words[rightIdx - 1])) {
+        splitAt = rightIdx;
+        break;
+      }
+      if (leftIdx > 2 && leftIdx < words.length - 1 && /[，。！？、；,.!?]$/.test(words[leftIdx - 1])) {
+        splitAt = leftIdx;
+        break;
+      }
+    }
+    partA = words.slice(0, splitAt).join("").trim();
+    partB = words.slice(splitAt).join("").trim();
+  } else if (script === "cjk") {
     const mid = Math.floor(trimmed.length / 2);
     let splitAt = mid;
     for (let offset = 0; offset <= 6; offset++) {
@@ -843,11 +903,11 @@ function resolveDisplayedSegment(
     for (let offset = 0; offset <= 2; offset++) {
       const rightIdx = mid + offset;
       const leftIdx = mid - offset;
-      if (rightIdx > 2 && rightIdx < words.length - 1 && /[,.;:!?—–،؟]$/.test(words[rightIdx - 1])) {
+      if (rightIdx > 2 && rightIdx < words.length - 1 && /[,.;:!?—–،؟।]$/.test(words[rightIdx - 1])) {
         splitAt = rightIdx;
         break;
       }
-      if (leftIdx > 2 && leftIdx < words.length - 1 && /[,.;:!?—–،؟]$/.test(words[leftIdx - 1])) {
+      if (leftIdx > 2 && leftIdx < words.length - 1 && /[,.;:!?—–،؟।]$/.test(words[leftIdx - 1])) {
         splitAt = leftIdx;
         break;
       }
@@ -867,19 +927,29 @@ function resolveDisplayedSegment(
   return { text: partB, progress: Math.min(1, (p - 0.5) / 0.5), partIdx: 1 };
 }
 
-function splitCjkIntoRows(text: string): string[] {
-  const clean = text.trim();
-  if (clean.length <= 10) return [clean];
-  if (clean.length <= 20) {
-    const mid = Math.ceil(clean.length / 2);
-    return [clean.slice(0, mid), clean.slice(mid)];
+function splitCjkSegmentsIntoRows(segments: string[], rawText: string): string[] {
+  const totalLen = rawText.trim().length;
+  if (totalLen <= 10 || segments.length <= 1) return [rawText.trim()];
+  const rowCount = totalLen <= 20 ? 2 : 3;
+  const target = totalLen / rowCount;
+  const rows: string[] = [];
+  let cursor = 0;
+  for (let r = 0; r < rowCount - 1 && cursor < segments.length; r++) {
+    let acc = segments[cursor];
+    cursor += 1;
+    while (cursor < segments.length - (rowCount - 1 - r)) {
+      const candidate = acc + segments[cursor];
+      if (acc.length >= target * 0.72 && Math.abs(candidate.length - target) > Math.abs(acc.length - target)) {
+        break;
+      }
+      acc = candidate;
+      cursor += 1;
+    }
+    rows.push(acc);
   }
-  const third = Math.ceil(clean.length / 3);
-  return [
-    clean.slice(0, third),
-    clean.slice(third, third * 2),
-    clean.slice(third * 2),
-  ].filter(Boolean);
+  const rest = segments.slice(cursor).join("");
+  if (rest) rows.push(rest);
+  return rows.length > 0 ? rows : [rawText.trim()];
 }
 
 function setLetterSpacing(ctx: CanvasRenderingContext2D, value: string): void {
@@ -968,26 +1038,27 @@ function buildFullFrameLayout(
   font: DisplayFont,
   spokenWord = false
 ): FullFrameLayout {
-  const script = detectScript(rawText);
-  const isRtl = script === "arabic" || script === "hebrew";
+  const pack = detectLanguagePack(rawText);
+  const script = pack.script;
+  const isRtl = pack.direction === "rtl";
+  const connectedScript = Boolean(pack.connectedScript || isConnectedScript(script));
   const preserveCase = script !== "latin";
   const clean = preserveCase ? rawText.trim() : rawText.trim().toUpperCase();
-  const effectiveStack =
-    script === "arabic"
-      ? ARABIC_FONT_STACK
-      : script === "cjk"
-        ? `"Microsoft YaHei", "Yu Gothic", "Noto Sans CJK SC", "Segoe UI", sans-serif`
-        : font.fontStack;
-  const effectiveWeight = script === "arabic" ? "800" : font.weight;
-  // Never add letter-spacing to Arabic/Hebrew (breaks cursive ligatures!)
-  const effectiveTracking = isRtl || script === "cjk" ? "0px" : font.letterSpacing;
-  const words = clean.split(/\s+/).filter(Boolean);
+  const fontSpec = buildPackFontSpec(pack, font);
+  const effectiveStack = fontSpec.fontStack;
+  const effectiveWeight = fontSpec.weight;
+  // Never add letter-spacing to connected/cursive scripts (breaks ligatures!) or CJK.
+  const effectiveTracking = connectedScript || script === "cjk" ? "0px" : fontSpec.letterSpacing;
+  const isSegmentedCjk = pack.segmenter === "intl-segmenter";
+  const words = isSegmentedCjk
+    ? segmentLine(clean, pack)
+    : clean.split(/\s+/).filter(Boolean);
 
   if (words.length === 0) {
     return {
       rows: [],
       fontSize: 64,
-      lineHeightPx: 64 * LINE_HEIGHT_RATIO,
+      lineHeightPx: 64 * Math.max(LINE_HEIGHT_RATIO, pack.lineHeightMultiplier),
       totalHeight: 0,
       totalChars: 1,
       fontCss: `${effectiveWeight} 64px ${effectiveStack}`,
@@ -995,17 +1066,21 @@ function buildFullFrameLayout(
       letterSpacingCss: effectiveTracking,
       punctTriggerProgress: null,
       airQuotePairs: [],
+      pack,
       script,
       isRtl,
+      connectedScript,
+      maxAscent: 64 * 0.42,
+      maxDescent: 64 * 0.28,
     };
   }
 
   const rowStrings = spokenWord
-    ? script === "cjk" && words.length <= 2
-      ? splitCjkIntoRows(clean)
+    ? isSegmentedCjk
+      ? splitCjkSegmentsIntoRows(words, clean)
       : splitIntoSpokenRows(words)
-    : script === "cjk" && words.length <= 2
-      ? splitCjkIntoRows(clean)
+    : isSegmentedCjk
+      ? splitCjkSegmentsIntoRows(words, clean)
       : splitIntoRhythmicRows(words);
 
   // Measure at reference size 100px (accounting for 50% size parenthetical ad-libs)
@@ -1019,7 +1094,8 @@ function buildFullFrameLayout(
   let refParenDepth = 0;
   let maxRefW = 1;
   for (const r of rowStrings) {
-    if (isRtl) {
+    if (isRtl || connectedScript || isSegmentedCjk) {
+      ctx.font = refMainCss;
       maxRefW = Math.max(maxRefW, ctx.measureText(r).width);
       continue;
     }
@@ -1039,26 +1115,53 @@ function buildFullFrameLayout(
   }
 
   const lineRatio = spokenWord
-    ? script === "arabic"
-      ? 1.32
-      : 1.16
-    : script === "arabic"
-      ? 1.18
-      : script === "cjk"
-        ? 1.08
-        : LINE_HEIGHT_RATIO;
+    ? Math.max(pack.lineHeightMultiplier, 1.18)
+    : pack.lineHeightMultiplier;
   const widthScale = targetWidth / maxRefW;
   const heightCapSize = maxHeight / (rowStrings.length * lineRatio);
   const rawFit = Math.min(refSize * widthScale, heightCapSize);
-  const fontSize = spokenWord
+  let fontSize = spokenWord
     ? Math.max(22, Math.min(Math.min(72, targetWidth * 0.068), rawFit))
     : Math.max(36, Math.min(260, rawFit));
 
-  const fontCss = `${effectiveWeight} ${fontSize.toFixed(1)}px ${effectiveStack}`;
+  const measureVerticalMetrics = (sz: number) => {
+    const css = `${effectiveWeight} ${sz.toFixed(1)}px ${effectiveStack}`;
+    ctx.font = css;
+    setLetterSpacing(ctx, effectiveTracking);
+    ctx.textBaseline = "middle";
+    let maxA = 0;
+    let maxD = 0;
+    for (const r of rowStrings) {
+      const m = ctx.measureText(r);
+      maxA = Math.max(maxA, m.actualBoundingBoxAscent || sz * 0.42);
+      maxD = Math.max(maxD, m.actualBoundingBoxDescent || sz * 0.28);
+    }
+    const vPad = Math.max(6, sz * (connectedScript ? 0.18 : 0.10));
+    const lh = Math.max(sz * lineRatio, maxA + maxD + vPad);
+    return { css, maxA, maxD, lh };
+  };
+
+  let vMetrics = measureVerticalMetrics(fontSize);
+  // If real measured ascenders/descenders (e.g. Nastaliq Urdu, Devanagari, Bengali, Arabic tashkeel)
+  // push stacked rows past maxHeight, shrink fontSize once proportionally so lines never clip.
+  const estTotalH = rowStrings.length * vMetrics.lh;
+  if (estTotalH > maxHeight && estTotalH > 1) {
+    const minFont = spokenWord ? 20 : 28;
+    fontSize = Math.max(minFont, fontSize * (maxHeight / estTotalH));
+    vMetrics = measureVerticalMetrics(fontSize);
+  }
+
+  const fontCss = vMetrics.css;
   const parenFontCss = `${effectiveWeight} ${(fontSize * PAREN_SCALE).toFixed(1)}px ${effectiveStack}`;
+  const lineHeightPx = vMetrics.lh;
+  const maxAscent = vMetrics.maxA;
+  const maxDescent = vMetrics.maxD;
   ctx.font = fontCss;
   setLetterSpacing(ctx, effectiveTracking);
   ctx.textBaseline = "middle";
+  if ("direction" in ctx) {
+    (ctx as CanvasRenderingContext2D & { direction: string }).direction = isRtl ? "rtl" : "ltr";
+  }
   const mainSpaceW = ctx.measureText(" ").width;
 
   const rows: RowMetric[] = [];
@@ -1068,7 +1171,9 @@ function buildFullFrameLayout(
   for (let rIdx = 0; rIdx < rowStrings.length; rIdx++) {
     const r = rowStrings[rIdx];
     const isLastRow = rIdx === rowStrings.length - 1;
-    const wList = r.split(/\s+/).filter(Boolean);
+    const wList = isSegmentedCjk
+      ? segmentLine(r, pack)
+      : r.split(/\s+/).filter(Boolean);
     const wordFlags: boolean[] = [];
     let hasParenWord = false;
     for (const wt of wList) {
@@ -1080,7 +1185,7 @@ function buildFullFrameLayout(
       parenDepth = Math.max(0, parenDepth + opens - closes);
     }
 
-    const wholeRowW = hasParenWord ? 0 : ctx.measureText(r).width;
+    const wholeRowW = hasParenWord && !isRtl ? 0 : ctx.measureText(r).width;
     const wordMetrics: WordMetric[] = [];
     let searchIdx = 0;
     let mixedCursorX = 0;
@@ -1089,29 +1194,30 @@ function buildFullFrameLayout(
     let trailingPunct: TrailingPunctMetric | null = null;
     for (let wi = 0; wi < wList.length; wi++) {
       const wt = wList[wi];
-      const isParen = wordFlags[wi];
+      const isParen = isRtl ? false : wordFlags[wi];
       const idxInRow = r.indexOf(wt, searchIdx);
       const prefix = idxInRow > 0 ? r.slice(0, idxInRow) : "";
 
       ctx.font = isParen ? parenFontCss : fontCss;
       const ww = ctx.measureText(wt).width;
-      const xOffset = hasParenWord
-        ? mixedCursorX
-        : prefix
-          ? ctx.measureText(prefix).width
-          : 0;
-      if (hasParenWord) {
+      const prefixW = prefix ? ctx.measureText(prefix).width : 0;
+      const xOffset = isRtl
+        ? Math.max(0, wholeRowW - prefixW - ww)
+        : hasParenWord
+          ? mixedCursorX
+          : prefixW;
+      if (hasParenWord && !isRtl) {
         mixedCursorX += ww + (wi < wList.length - 1 ? mainSpaceW * (isParen ? 0.78 : 1.0) : 0);
       }
 
-      const colorSpec = isParen ? null : matchColorWord(wt);
+      const colorSpec = isParen ? null : matchColorWord(wt, pack);
       if (colorSpec) hasColorWord = true;
-      const nsfw = isParen ? false : isNsfwWord(wt);
+      const nsfw = isParen ? false : isNsfwWord(wt, pack);
       if (nsfw) hasNsfwWord = true;
       wordMetrics.push({ text: wt, xOffset, width: ww, colorSpec, isNsfw: nsfw, isParen });
 
-      // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row (skip inside ad-libs)
-      if (!isParen && isLastRow && wi === wList.length - 1) {
+      // Detect trailing `?`, `!`, or `...`/`…` on the final word of the final row (skip inside ad-libs / RTL)
+      if (!isRtl && !isParen && isLastRow && wi === wList.length - 1) {
         let kind: TrailingPunctKind | null = null;
         let stem = "";
         let punctText = "";
@@ -1167,7 +1273,7 @@ function buildFullFrameLayout(
       searchIdx = (idxInRow >= 0 ? idxInRow : searchIdx) + wt.length;
     }
     ctx.font = fontCss;
-    const rw = hasParenWord ? Math.max(1, mixedCursorX) : wholeRowW;
+    const rw = hasParenWord && !isRtl ? Math.max(1, mixedCursorX) : wholeRowW;
     const rLen = Math.max(1, r.length);
     rows.push({
       text: r,
@@ -1366,7 +1472,9 @@ function buildFullFrameLayout(
     }
   }
 
-  const lineHeightPx = fontSize * lineRatio;
+  if ("direction" in ctx) {
+    (ctx as CanvasRenderingContext2D & { direction: string }).direction = "ltr";
+  }
   return {
     rows,
     fontSize,
@@ -1378,8 +1486,12 @@ function buildFullFrameLayout(
     letterSpacingCss: effectiveTracking,
     punctTriggerProgress,
     airQuotePairs,
+    pack,
     script,
     isRtl,
+    connectedScript,
+    maxAscent,
+    maxDescent,
   };
 }
 
@@ -1491,6 +1603,8 @@ export function createKineticStage(
   const titleAbsorb = createTitleAbsorb();
   const titleSnapCanvas = document.createElement("canvas");
   const titleSnapCtx = titleSnapCanvas.getContext("2d");
+  const shapedTextCanvas = document.createElement("canvas");
+  const shapedTextCtx = shapedTextCanvas.getContext("2d");
   const blobMelt = createBlobMelt();
   const wordBurn = createWordBurn();
   const wordMaterials = createWordMaterials();
@@ -2353,8 +2467,9 @@ export function createKineticStage(
       : isOverlay
         ? Math.min(height * 0.72, height * 0.66 * scaleMult)
         : height * 0.74;
-    if (detectScript(rawLine) === "arabic") {
-      void ensureArabicFontLoaded().then(() => {
+    const detectedPack = detectLanguagePack(rawLine);
+    if (detectedPack.script !== "latin") {
+      void ensureLanguageFontsLoaded(detectedPack).then(() => {
         layoutDirty = true;
       });
     }
@@ -2419,7 +2534,7 @@ export function createKineticStage(
       }
     }
 
-    const driftMatch = detectLineDrift(rawLine);
+    const driftMatch = detectLineDrift(rawLine, detectedPack);
 
     return {
       move,
@@ -2447,7 +2562,7 @@ export function createKineticStage(
       ellipsisAgeSec: 0,
       ellipsisTriggered: false,
       airQuotes: layout.airQuotePairs.map(() => ({ triggered: false, elapsedSec: 0 })),
-      wordFx: matchLineWordEffect(layout.rows, layout.totalChars),
+      wordFx: matchLineWordEffect(layout.rows, layout.totalChars, layout.pack, layout.isRtl),
     };
   };
 
@@ -2719,12 +2834,77 @@ export function createKineticStage(
     const overlayStrokeW = useOverlayBacking
       ? Math.max(1.6, Math.min(2.4, layout.fontSize * 0.032))
       : 0;
+    const paintFlattenedConnectedText = (
+      text: string,
+      x: number,
+      y: number,
+      fillStyle: string | CanvasGradient,
+      align: CanvasTextAlign,
+      boxLeft: number,
+      boxWidth: number
+    ) => {
+      if (!shapedTextCtx) {
+        c.fillStyle = fillStyle;
+        c.fillText(text, x, y);
+        return;
+      }
+      const padX = Math.max(24, Math.ceil(layout.fontSize * 0.35));
+      const padY = Math.max(
+        24,
+        Math.ceil(Math.max(layout.maxAscent, layout.maxDescent) + layout.fontSize * 0.35)
+      );
+      const bufOriginX = Math.floor(boxLeft - padX);
+      const bufOriginY = Math.floor(y - padY);
+      const rawBufW = Math.max(16, Math.ceil(boxWidth + padX * 2));
+      const rawBufH = Math.max(16, Math.ceil(padY * 2));
+      const pw = Math.ceil(rawBufW * dpr);
+      const ph = Math.ceil(rawBufH * dpr);
+      const bufW = pw / dpr;
+      const bufH = ph / dpr;
+
+      if (shapedTextCanvas.width < pw || shapedTextCanvas.height < ph) {
+        shapedTextCanvas.width = Math.max(shapedTextCanvas.width, pw);
+        shapedTextCanvas.height = Math.max(shapedTextCanvas.height, ph);
+      }
+
+      // Clear only the active region at physical pixel scale.
+      shapedTextCtx.setTransform(1, 0, 0, 1, 0, 0);
+      shapedTextCtx.globalCompositeOperation = "source-over";
+      shapedTextCtx.globalAlpha = 1;
+      shapedTextCtx.clearRect(0, 0, pw, ph);
+
+      // Translate into main-canvas logical coordinates so CanvasGradients align pixel-for-pixel.
+      shapedTextCtx.setTransform(dpr, 0, 0, dpr, -bufOriginX * dpr, -bufOriginY * dpr);
+      shapedTextCtx.font = c.font;
+      setLetterSpacing(shapedTextCtx, "0px");
+      if ("direction" in shapedTextCtx) {
+        (shapedTextCtx as CanvasRenderingContext2D & { direction: string }).direction =
+          layout.isRtl ? "rtl" : "ltr";
+      }
+      shapedTextCtx.textAlign = align;
+      shapedTextCtx.textBaseline = "middle";
+
+      // Pass 1: opaque white silhouette flattens overlapping Arabic/Urdu/Indic letter joins to alpha 1.0.
+      shapedTextCtx.fillStyle = "#ffffff";
+      shapedTextCtx.fillText(text, x, y);
+
+      // Pass 2: composite target color/gradient uniformly through the unified silhouette (zero dark/bright seams).
+      shapedTextCtx.globalCompositeOperation = "source-in";
+      shapedTextCtx.fillStyle = fillStyle;
+      shapedTextCtx.fillRect(bufOriginX, bufOriginY, bufW, bufH);
+      shapedTextCtx.globalCompositeOperation = "source-over";
+
+      c.drawImage(shapedTextCanvas, 0, 0, pw, ph, bufOriginX, bufOriginY, bufW, bufH);
+    };
+
     const paintGlyph = (
       text: string,
       x: number,
       y: number,
       fillStyle: string | CanvasGradient,
-      outlineStyle: string | CanvasGradient | null
+      outlineStyle: string | CanvasGradient | null,
+      boxLeftOverride?: number,
+      boxWidthOverride?: number
     ) => {
       if (outlineStyle && overlayStrokeW > 0) {
         c.save();
@@ -2738,6 +2918,21 @@ export function createKineticStage(
         c.miterLimit = 2;
         c.strokeText(text, x, y);
         c.restore();
+      }
+      if (layout.connectedScript) {
+        const align = c.textAlign;
+        const measuredW =
+          boxWidthOverride !== undefined ? boxWidthOverride : c.measureText(text).width;
+        const boxLeft =
+          boxLeftOverride !== undefined
+            ? boxLeftOverride
+            : align === "right"
+              ? x - measuredW
+              : align === "center"
+                ? x - measuredW * 0.5
+                : x;
+        paintFlattenedConnectedText(text, x, y, fillStyle, align, boxLeft, measuredW);
+        return;
       }
       c.fillStyle = fillStyle;
       c.fillText(text, x, y);
@@ -2768,14 +2963,19 @@ export function createKineticStage(
       if (!isFxWord || !fx || !fx.triggered) {
         // Subtle stepped "on 3s" base micro-motion on active words, damped to ~0.30x on function words
         if (!wm.colorSpec && localP > 0 && localP < 1 && row.width > 0) {
-          const wStart = wm.xOffset / Math.max(1, row.width);
-          const wEnd = (wm.xOffset + wm.width) / Math.max(1, row.width);
+          const safeRowW = Math.max(1, row.width);
+          const wStart = layout.isRtl
+            ? 1 - (wm.xOffset + wm.width) / safeRowW
+            : wm.xOffset / safeRowW;
+          const wEnd = layout.isRtl
+            ? 1 - wm.xOffset / safeRowW
+            : (wm.xOffset + wm.width) / safeRowW;
           const wSpan = Math.max(0.04, wEnd - wStart);
           const rawCross = (localP - wStart) / wSpan;
           if (rawCross > 0 && rawCross < 1) {
             const crossQ = stepOnThrees(rawCross * 0.5) / 0.5;
             const bump = Math.sin(Math.max(0, Math.min(1, crossQ)) * Math.PI);
-            const damp = isFunctionWord(wm.text) ? 0.3 : 1.0;
+            const damp = isFunctionWord(wm.text, layout.pack) ? 0.3 : 1.0;
             const scale = 1 + 0.032 * bump * damp;
             const liftY = -2.0 * bump * damp;
             const tilt = (wi % 2 === 0 ? 1 : -1) * 0.012 * bump * damp;
@@ -2814,7 +3014,10 @@ export function createKineticStage(
         if (!wordMaterials.isAvailable() || progressVal <= 0.001) return null;
         const padX = Math.max(14, Math.ceil(layout.fontSize * 0.22));
         const padW = Math.max(16, Math.ceil(wm.width + padX * 2));
-        const padH = Math.max(24, Math.ceil(layout.fontSize * 1.55));
+        const padH = Math.max(
+          24,
+          Math.ceil(Math.max(layout.fontSize * 1.65, (layout.maxAscent + layout.maxDescent) * 1.35 + 16))
+        );
         const seedX = (s.rowParity * 41 + wi * 59) & 127;
         const seedY = (s.rowParity * 73 + wi * 31) & 127;
         const mCtx = wordMaterials.beginWord(padW, padH, dpr);
@@ -2911,10 +3114,12 @@ export function createKineticStage(
           const x = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453;
           return x - Math.floor(x);
         };
+        const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
         const scale = 0.86 + 0.14 * fx.glowAlpha;
-        const rx = (wm.width * 0.5 + layout.fontSize * 0.24) * scale;
-        const ry = layout.fontSize * 0.56 * scale;
-        const cx = baseDrawX + wm.width * 0.5;
+        const rx = (wBox.width * 0.5 + layout.fontSize * 0.24) * scale;
+        const ry = (wBox.height * 0.5 + layout.fontSize * 0.22) * scale;
+        const cx = wBox.cx;
+        const washCy = wBox.cy;
         const buildWashPath = (offX: number, offY: number, phase: number, squashY: number) => {
           const pts: [number, number][] = [];
           const count = 14;
@@ -2923,7 +3128,7 @@ export function createKineticStage(
             const n = hashLobe(i + phase * 17);
             const rMod = 0.86 + n * 0.26;
             const sx = cx + offX + Math.cos(ang) * rx * rMod;
-            const sy = drawY + offY + Math.sin(ang) * ry * squashY * rMod;
+            const sy = washCy + offY + Math.sin(ang) * ry * squashY * rMod;
             pts.push([sx, sy]);
           }
           c.beginPath();
@@ -2955,7 +3160,7 @@ export function createKineticStage(
           c.clip();
           c.globalAlpha = 0.14 * fx.glowAlpha;
           c.fillStyle = pat;
-          c.fillRect(cx - rx * 1.4, drawY - ry * 1.4, rx * 2.8, ry * 2.8);
+          c.fillRect(cx - rx * 1.4, washCy - ry * 1.4, rx * 2.8, ry * 2.8);
           c.restore();
         }
 
@@ -3019,14 +3224,15 @@ export function createKineticStage(
 
       // Sharp / Cut: surgical X-Acto slice with cast seam drop-shadow & stepped blade glint
       if (fx.kind === "sharp-cut") {
-        const cx = baseDrawX + wm.width * 0.5;
-        const padX = Math.max(24, wm.width * 0.65);
-        const padY = layout.fontSize * 0.85;
-        const dy = Math.round(wm.width * 0.14);
+        const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+        const cx = wBox.cx;
+        const padX = Math.max(24, wBox.width * 0.65);
+        const padY = Math.max(layout.fontSize * 0.85, Math.max(wBox.ascent, wBox.descent) + layout.fontSize * 0.28);
+        const dy = Math.round(wBox.width * 0.14);
         const x1 = cx - padX;
-        const y1 = drawY + dy;
+        const y1 = wBox.cy + dy;
         const x2 = cx + padX;
-        const y2 = drawY - dy;
+        const y2 = wBox.cy - dy;
         const shiftY = fx.cutShiftPx * 0.25;
 
         // Lower half shifted down-left
@@ -3078,13 +3284,14 @@ export function createKineticStage(
 
       // Snap-split: jagged fibrous deckled cardstock rip with raw paper-pulp rim
       if (fx.kind === "snap-split") {
-        const midX = baseDrawX + wm.width * 0.5;
-        const padY = layout.fontSize * 0.9;
+        const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+        const midX = wBox.cx;
+        const padY = Math.max(layout.fontSize * 0.9, Math.max(wBox.ascent, wBox.descent) + layout.fontSize * 0.30);
         const tearPts = buildDeckledTearPoints(
-          baseDrawX - 14,
-          baseDrawX + wm.width + 14,
-          drawY,
-          wm.width * 0.08,
+          wBox.left - 14,
+          wBox.right + 14,
+          wBox.cy,
+          wBox.width * 0.08,
           nsfwSeed(s.rowParity, wi)
         );
         const darkInk = isDarkHex(fgHex);
@@ -3211,8 +3418,9 @@ export function createKineticStage(
 
       if (fx.kind === "elastic-bounce") {
         const useDark = isDarkHex(fgHex);
-        const cx = baseDrawX + wm.width * 0.5;
-        const baselineY = drawY + layout.fontSize * 0.28;
+        const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+        const cx = wBox.cx;
+        const baselineY = drawY + wBox.descent;
         let sx = Number.isFinite(fx.scaleX) ? fx.scaleX : 1;
         const sy = Number.isFinite(fx.scaleY) ? fx.scaleY : 1;
         if (sx > 1 && wm.width > 0) {
@@ -3277,8 +3485,13 @@ export function createKineticStage(
             layout.isRtl,
             featherRatio
           );
-          const bandTop = drawY - layout.fontSize * 0.72;
-          const totalH = layout.fontSize * 1.44;
+          const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+          const halfBand = Math.max(
+            layout.fontSize * 0.72,
+            Math.max(wBox.ascent, wBox.descent) + layout.fontSize * 0.22
+          );
+          const bandTop = wBox.cy - halfBand;
+          const totalH = halfBand * 2;
           const bandHeights = [0.22, 0.14, 0.28, 0.14, 0.22];
           const tearShifts = [0, -6.8, 5.4, -4.6, 0];
           let cursorY = bandTop;
@@ -3287,7 +3500,7 @@ export function createKineticStage(
             const shiftX = tearShifts[bi] * fx.tempBlend;
             c.save();
             c.beginPath();
-            c.rect(baseDrawX - 30, cursorY, wm.width + 60, bh + 0.5);
+            c.rect(wBox.left - 30, cursorY, wBox.width + 60, bh + 0.5);
             c.clip();
             paintGlyph(wm.text, baseDrawX + shiftX, drawY, rewoundStyle, outlineStyle);
             c.restore();
@@ -3295,8 +3508,8 @@ export function createKineticStage(
               c.save();
               c.globalAlpha *= 0.55 * fx.tempBlend;
               c.fillStyle = bi === 1 ? curAc1Hex : fgHex;
-              c.fillRect(baseDrawX - 10 + shiftX * 0.6, cursorY, wm.width * 0.62, 1.4);
-              c.fillRect(baseDrawX + wm.width * 0.68 - shiftX * 0.4, cursorY + bh - 1.4, wm.width * 0.36, 1.4);
+              c.fillRect(wBox.left - 10 + shiftX * 0.6, cursorY, wBox.width * 0.62, 1.4);
+              c.fillRect(wBox.left + wBox.width * 0.68 - shiftX * 0.4, cursorY + bh - 1.4, wBox.width * 0.36, 1.4);
               c.restore();
             }
             cursorY += bh;
@@ -3314,29 +3527,33 @@ export function createKineticStage(
 
         if (fx.tempBlend > 0.01) {
           const useDark = isDarkHex(fgHex);
+          const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
           const padX = Math.max(10, layout.fontSize * 0.18);
-          const totalW = wm.width + padX * 2;
+          const padY = Math.max(8, layout.fontSize * 0.16);
+          const totalW = wBox.width + padX * 2;
           const clipW = totalW * fx.tempBlend;
+          const clipX = layout.isRtl ? wBox.right + padX - clipW : wBox.left - padX;
           const seed = (s.rowParity * 31 + wi * 57) & 127;
-          const midY = drawY - layout.fontSize * 0.02;
-          const slopeY = -0.04 * wm.width;
+          const midY = wBox.cy;
+          const slopeY = -0.04 * wBox.width;
+          const strikeBase = Math.max(layout.fontSize * 0.22, wBox.height * 0.34);
 
           c.beginPath();
-          c.rect(baseDrawX - padX, drawY - layout.fontSize * 0.72, clipW, layout.fontSize * 1.44);
+          c.rect(clipX, wBox.top - padY, clipW, wBox.height + padY * 2);
           c.clip();
 
           c.lineCap = "round";
           c.lineJoin = "round";
-          const xStart = baseDrawX - padX;
-          const xEnd = baseDrawX + wm.width + padX;
-          const ctrlX = baseDrawX + wm.width * (0.42 + ((seed % 11) - 5) * 0.02);
+          const xStart = wBox.left - padX;
+          const xEnd = wBox.right + padX;
+          const ctrlX = wBox.left + wBox.width * (0.42 + ((seed % 11) - 5) * 0.02);
           const ctrlY = midY + ((seed % 7) - 3) * 1.1;
 
           // Thick dry-ink marker core slash
           c.save();
           c.strokeStyle = useDark ? "#181716" : "#121112";
           c.globalAlpha *= useDark ? 0.76 : 0.72;
-          c.lineWidth = layout.fontSize * 0.24;
+          c.lineWidth = strikeBase;
           c.beginPath();
           c.moveTo(xStart, midY - slopeY * 0.5);
           c.quadraticCurveTo(ctrlX, ctrlY, xEnd, midY + slopeY * 0.5);
@@ -3344,11 +3561,11 @@ export function createKineticStage(
           c.restore();
 
           // Rough dry-bristle edge streaks
-          const bristleOff = layout.fontSize * 0.11;
+          const bristleOff = strikeBase * 0.46;
           c.save();
           c.strokeStyle = useDark ? "#181716" : blendHex(curAc1Hex, "#d84339", 0.45);
           c.globalAlpha *= useDark ? 0.48 : 0.62;
-          c.lineWidth = layout.fontSize * 0.075;
+          c.lineWidth = Math.max(2, strikeBase * 0.32);
           c.beginPath();
           c.moveTo(xStart + 3, midY - slopeY * 0.5 - bristleOff);
           c.quadraticCurveTo(ctrlX - 6, ctrlY - bristleOff * 0.85, xEnd - 4, midY + slopeY * 0.5 - bristleOff * 1.05);
@@ -3364,8 +3581,9 @@ export function createKineticStage(
       }
 
       if (fx.kind === "bloom-grow") {
-        const cx = baseDrawX + wm.width * 0.5;
-        const baselineY = drawY + layout.fontSize * 0.28;
+        const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+        const cx = wBox.cx;
+        const baselineY = drawY + wBox.descent;
         let sx = Number.isFinite(fx.scaleX) ? fx.scaleX : 1;
         const sy = Number.isFinite(fx.scaleY) ? fx.scaleY : 1;
         if (sx > 1 && wm.width > 0) {
@@ -3474,6 +3692,28 @@ export function createKineticStage(
         const tQ = stepOnThrees(fx.elapsedSec);
         c.save();
         c.fillStyle = wordStyle;
+        if (layout.connectedScript) {
+          // Preserve 100% continuous cursive shaping (Arabic/Urdu/Devanagari/Bengali)
+          // by slicing the fully shaped word into vertical clip bands stepped "on 3s".
+          const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+          const sliceCount = Math.max(5, Math.min(9, Math.round(wBox.width / 22)));
+          const sliceW = wBox.width / sliceCount;
+          const clipTop = wBox.top - layout.fontSize * 0.24;
+          const clipH = wBox.height + layout.fontSize * 0.48;
+          for (let si = 0; si < sliceCount; si += 1) {
+            const phaseIdx = layout.isRtl ? sliceCount - 1 - si : si;
+            const bobY = Math.sin(tQ * 4.8 - phaseIdx * 0.68) * layout.fontSize * 0.075 * fx.tempBlend;
+            const sx = wBox.left + si * sliceW;
+            c.save();
+            c.beginPath();
+            c.rect(sx - 0.5, clipTop, sliceW + 1.0, clipH);
+            c.clip();
+            c.fillText(wm.text, baseDrawX, drawY + bobY);
+            c.restore();
+          }
+          c.restore();
+          return;
+        }
         for (let ci = 0; ci < wm.text.length; ci += 1) {
           const ch = wm.text[ci];
           const xPrefix = c.measureText(wm.text.slice(0, ci)).width;
@@ -3752,8 +3992,13 @@ export function createKineticStage(
           }
 
           // 4 contiguous horizontal scanline bands with stepped strip-offsets
-          const bandTop = drawY - layout.fontSize * 0.78;
-          const bandTotalH = layout.fontSize * 1.56;
+          const wBox = measureWordBox(c, wm.text, wm.width, baseDrawX, drawY, layout.fontSize);
+          const halfBand = Math.max(
+            layout.fontSize * 0.78,
+            Math.max(wBox.ascent, wBox.descent) + layout.fontSize * 0.24
+          );
+          const bandTop = wBox.cy - halfBand;
+          const bandTotalH = halfBand * 2;
           const bandH = bandTotalH / 4;
           const decay = 1 - stepIdx * 0.28;
           const stripPatterns: [number, number, number, number][] = [
@@ -3766,7 +4011,7 @@ export function createKineticStage(
             const by = bandTop + bi * bandH;
             c.save();
             c.beginPath();
-            c.rect(baseDrawX - 30, by, wm.width + 60, bandH + 0.5);
+            c.rect(wBox.left - 30, by, wBox.width + 60, bandH + 0.5);
             c.clip();
             paintGlyph(wm.text, baseDrawX + offsets[bi] * decay, drawY, wordStyle, outlineStyle);
             c.restore();
@@ -3884,7 +4129,10 @@ export function createKineticStage(
       if (fx.kind === "heat") {
         const padX = Math.max(18, Math.ceil(layout.fontSize * 0.25));
         const padW = Math.max(16, Math.ceil(wm.width + padX * 2));
-        const padH = Math.max(24, Math.ceil(layout.fontSize * 1.65));
+        const padH = Math.max(
+          24,
+          Math.ceil(Math.max(layout.fontSize * 1.65, (layout.maxAscent + layout.maxDescent) * 1.35 + 18))
+        );
         const seedX = (s.rowParity * 37 + wi * 53) & 127;
         const seedY = (s.rowParity * 71 + wi * 29) & 127;
         const bCtx = wordBurn.beginWord(padW, padH, dpr);
@@ -4167,18 +4415,24 @@ export function createKineticStage(
             featherRatio
           )
         : null;
-      if (layout.isRtl) {
-        // Render shaped Arabic/Hebrew as a single run to preserve ligatures, sweeping right-to-left
+      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
+      if (layout.connectedScript && !rowHasFx && !row.hasColorWord && !row.hasNsfwWord && !row.hasParenWord) {
+        // Render connected scripts (Arabic, Urdu, Devanagari, Bengali) as one contiguous flattened silhouette
+        // in a single pass so overlapping cursive letter joins never double-composite and ligatures stay intact.
+        const drawX = layout.isRtl ? rowLeft + row.width : rowLeft;
+        const align: CanvasTextAlign = layout.isRtl ? "right" : "left";
+        const sweepP = Math.max(0, Math.min(1, localP));
+        const fillStyle = sweepP >= 0.995 ? fgHex : sweepP <= 0 ? dimHex : baseStyle;
+
         c.save();
         if ("direction" in c) {
-          (c as CanvasRenderingContext2D & { direction: string }).direction = "rtl";
+          (c as CanvasRenderingContext2D & { direction: string }).direction = layout.isRtl ? "rtl" : "ltr";
         }
-        c.textAlign = "right";
-        paintGlyph(row.text, rowLeft + row.width, drawY, baseStyle, outlineStyle);
+        c.textAlign = align;
+        paintGlyph(row.text, drawX, drawY, fillStyle, outlineStyle, rowLeft, row.width);
         c.restore();
         return;
       }
-      const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === rowIdx;
       if (
         !row.hasColorWord &&
         !row.hasNsfwWord &&
@@ -4190,6 +4444,10 @@ export function createKineticStage(
         c.textAlign = "left";
         paintGlyph(row.text, rowLeft, drawY, baseStyle, outlineStyle);
         return;
+      }
+      c.save();
+      if (layout.isRtl && "direction" in c) {
+        (c as CanvasRenderingContext2D & { direction: string }).direction = "rtl";
       }
 
       const evalAirQuoteDip = (t: number): number => {
@@ -4351,9 +4609,10 @@ export function createKineticStage(
           drawWordWithFx(row, rowIdx, wi, wm, rowLeft, drawY, wordStyle, localP, outlineStyle);
         }
       }
+      c.restore();
     };
 
-    const motifWinner = !layout.isRtl ? motifTracker.getWinner() : null;
+    const motifWinner = motifTracker.getWinner();
     const renderMotifForRow = (
       row: RowMetric,
       idx: number,
@@ -4361,7 +4620,7 @@ export function createKineticStage(
       drawY: number,
       localP: number
     ): void => {
-      if (!motifWinner || layout.isRtl) return;
+      if (!motifWinner) return;
       c.save();
       c.font = layout.fontCss;
       setLetterSpacing(c, layout.letterSpacingCss);
@@ -4373,8 +4632,14 @@ export function createKineticStage(
       c.restore();
       if (!span) return;
       const safeRowW = Math.max(1, row.width);
-      const startFrac = Math.max(0, Math.min(1, span.startX / safeRowW));
-      const endFrac = Math.max(startFrac + 0.04, Math.min(1, span.endX / safeRowW));
+      const startFrac = Math.max(
+        0,
+        Math.min(1, layout.isRtl ? 1 - span.endX / safeRowW : span.startX / safeRowW)
+      );
+      const endFrac = Math.max(
+        startFrac + 0.04,
+        Math.min(1, layout.isRtl ? 1 - span.startX / safeRowW : span.endX / safeRowW)
+      );
       // Tie underline draw-on strictly to 8 fps ("on 3s") ticks
       const stepTick = Math.floor(stepOnThrees(s.playAgeSec) * 8);
       const sweepEdgeNorm = -0.15 + localP * 1.3;
@@ -4393,17 +4658,22 @@ export function createKineticStage(
       }
       const drawP = latch.drawP;
       if (drawP <= 0.01) return;
+      const underlineY =
+        drawY + Math.max(layout.maxDescent, layout.fontSize * 0.34) + Math.max(4, layout.fontSize * 0.08);
       drawGraphiteUnderline(
         c,
         rowLeft + span.startX,
         rowLeft + span.endX,
-        drawY + layout.fontSize * 0.41,
+        underlineY,
         layout.fontSize,
         fgHex,
         drawP,
-        s.rowParity * 31 + idx * 7 + span.startWordIdx
+        s.rowParity * 31 + idx * 7 + span.startWordIdx,
+        layout.isRtl
       );
     };
+
+    const metricPad = Math.ceil(Math.max(layout.maxAscent, layout.maxDescent) * 0.35);
 
     if (s.move === "staggered-cascade") {
       // Clean Staggered Cascade: zero margin bars, zero progress bars.
@@ -4426,15 +4696,17 @@ export function createKineticStage(
             : fadeSettleY;
 
         const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-        const clipPad = row.hasNsfwWord
-          ? 44
-          : rowHasFx
-            ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
-            : motifWinner
-              ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
-              : row.trailingPunct || row.hasAirQuote
-                ? 28
-                : 8;
+        const clipPad =
+          metricPad +
+          (row.hasNsfwWord
+            ? 44
+            : rowHasFx
+              ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
+              : motifWinner
+                ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
+                : row.trailingPunct || row.hasAirQuote
+                  ? 28
+                  : 10);
         c.save();
         c.beginPath();
         c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -4471,15 +4743,17 @@ export function createKineticStage(
       const drawY = rowCenterY + riseY;
 
       const rowHasFx = s.wordFx !== null && s.wordFx.rowIdx === idx;
-      const clipPad = row.hasNsfwWord
-        ? 44
-        : rowHasFx
-          ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
-          : motifWinner
-            ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
-            : row.trailingPunct || row.hasAirQuote
-              ? 28
-              : 8;
+      const clipPad =
+        metricPad +
+        (row.hasNsfwWord
+          ? 44
+          : rowHasFx
+            ? Math.max(36, Math.ceil(layout.fontSize * 0.45))
+            : motifWinner
+              ? Math.max(32, Math.ceil(layout.fontSize * 0.28))
+              : row.trailingPunct || row.hasAirQuote
+                ? 28
+                : 10);
       c.save();
       c.beginPath();
       c.rect(0, rowTop - clipPad, width, layout.lineHeightPx + clipPad * 2);
@@ -5796,7 +6070,12 @@ export function createKineticStage(
             triggered: false,
             elapsedSec: 0,
           }));
-          activeScene.wordFx = matchLineWordEffect(activeScene.layout.rows, activeScene.layout.totalChars);
+          activeScene.wordFx = matchLineWordEffect(
+            activeScene.layout.rows,
+            activeScene.layout.totalChars,
+            activeScene.layout.pack,
+            activeScene.layout.isRtl
+          );
           startCameraRelease();
           layoutDirty = false;
         } else if (lineChanged || layoutDirty || !activeScene) {
@@ -5877,7 +6156,9 @@ export function createKineticStage(
             topY,
             activeScene.layout.lineHeightPx,
             isCascade,
-            marginX
+            marginX,
+            activeScene.layout.pack,
+            activeScene.layout.isRtl
           );
           // Re-align matched icon x to the staggered cascade row offset
           if (bestMatch && isCascade) {
@@ -5932,17 +6213,24 @@ export function createKineticStage(
                 const wm = row.words[wIdx];
                 // Skip the final word of the verse so zoom never fires right on a transition
                 if (rIdx === sceneRows.length - 1 && wIdx === row.words.length - 1) continue;
-                const mag = Math.abs(scoreWordSentiment(wm.text));
+                const mag = Math.abs(scoreWordSentiment(wm.text, owningScene.layout.pack));
                 if (mag < FOCAL_SENTIMENT_THRESHOLD || mag <= bestMag) continue;
-                const wStart = rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW));
+                const isRtlRow = owningScene.layout.isRtl;
+                const wStartRaw = isRtlRow
+                  ? 1 - (wm.xOffset + wm.width) / safeRowW
+                  : wm.xOffset / safeRowW;
+                const wEndRaw = isRtlRow
+                  ? 1 - wm.xOffset / safeRowW
+                  : (wm.xOffset + wm.width) / safeRowW;
+                const wStart = rStart + rSpan * Math.max(0, Math.min(1, wStartRaw));
                 if (wStart > FOCAL_MAX_START_PROGRESS) continue;
                 bestMag = mag;
                 const wx = rowLeft + wm.xOffset + wm.width * 0.5;
-                const wEnd = rStart + rSpan * Math.max(0, Math.min(1, (wm.xOffset + wm.width) / safeRowW));
+                const wEnd = rStart + rSpan * Math.max(0, Math.min(1, wEndRaw));
                 const { tiltBias, tiltStyle } = pickNextCameraTilt();
                 bestSent = {
                   scene: owningScene,
-                  word: wm.text.replace(/[^a-zA-Z0-9'’-]/g, "") || wm.text,
+                  word: wm.text.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") || wm.text,
                   wx,
                   wy: rowY,
                   wStart,

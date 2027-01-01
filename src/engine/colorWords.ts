@@ -1,3 +1,4 @@
+import { lookupPackColorToken, type LanguagePack } from "./languages";
 import { hexToRgb } from "../styles/theme";
 
 export interface ColorWordSpec {
@@ -116,10 +117,33 @@ function mixHex(aHex: string, bHex: string, t: number): string {
 }
 
 /**
- * Exact whole-word lookup after lowercasing and stripping leading/trailing
- * punctuation. Never performs substring matching.
+ * Resolves a canonical color token (e.g. "red", "gold") or direct `#hex` string
+ * to a curated `ColorWordSpec`.
  */
-export function matchColorWord(rawWord: string): ColorWordSpec | null {
+export function getColorSpecByToken(token: string): ColorWordSpec | null {
+  const clean = token.trim().toLowerCase();
+  if (!clean) return null;
+  if (COLOR_WORD_MAP[clean]) return COLOR_WORD_MAP[clean];
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(clean)) {
+    return {
+      onDark: mixHex("#f4f2ee", clean, 0.52),
+      onLight: mixHex("#181818", clean, 0.58),
+    };
+  }
+  return null;
+}
+
+/**
+ * Exact whole-word lookup using the active `LanguagePack` (with prefix/suffix fallbacks),
+ * preserving English `COLOR_WORD_MAP` behavior verbatim. Never performs substring matching.
+ */
+export function matchColorWord(rawWord: string, pack?: LanguagePack): ColorWordSpec | null {
+  if (pack && pack.code !== "en") {
+    const token = lookupPackColorToken(rawWord, pack);
+    if (token) {
+      return getColorSpecByToken(token);
+    }
+  }
   const clean = rawWord.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, "");
   if (clean.length < 3) return null;
   return COLOR_WORD_MAP[clean] ?? null;

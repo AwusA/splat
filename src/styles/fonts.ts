@@ -200,6 +200,26 @@ export function nextDisplayFont(current: DisplayFontId, step: 1 | -1 = 1): Displ
 }
 
 /**
+ * Reusable lazy Google Font loader shared by DisplayFont selection and language packs.
+ * Deduplicates `<link>` tags, never throws, and falls back gracefully when offline.
+ */
+export async function loadGoogleFontSpec(
+  family: string,
+  googleSpec: string,
+  weight = "700"
+): Promise<void> {
+  if (!family || !googleSpec || typeof document === "undefined" || !("fonts" in document)) {
+    return;
+  }
+  injectGoogleFontLink(googleSpec);
+  try {
+    await document.fonts.load(`${weight} 64px "${family}"`);
+  } catch (err) {
+    console.warn(`[fonts] failed to load Google Font ${family}:`, err);
+  }
+}
+
+/**
  * Non-blocking font loader (injects Google Fonts stylesheet lazily on demand).
  * Never throws or stalls rAF; gracefully falls back offline.
  */
@@ -208,7 +228,7 @@ export async function loadDisplayFont(font: DisplayFont): Promise<void> {
     return;
   }
   if (font.googleSpec) {
-    injectGoogleFontLink(font.googleSpec);
+    return loadGoogleFontSpec(font.family, font.googleSpec, font.weight);
   }
   try {
     await document.fonts.load(`${font.weight} 64px "${font.family}"`);

@@ -1,3 +1,4 @@
+import { lookupPackWordEffect, type LanguagePack } from "./languages";
 import { getCardstockPattern, isDarkHex } from "./paperIcons";
 
 export type WordEffectKind =
@@ -768,12 +769,50 @@ function spawnCrumbs(seamX: number, seamY: number): CrumbParticle[] {
   return crumbs;
 }
 
+const EFFECT_PRIORITY: Record<WordEffectKind, number> = {
+  "snap-split": 10,
+  "spin-dizzy": 10,
+  "sharp-cut": 10,
+  "rewind-tape": 10,
+  heartbeat: 9,
+  heavy: 9,
+  electric: 9,
+  "wet-drip": 9,
+  heat: 9,
+  freeze: 9,
+  "metallic-foil": 9,
+  "crystal-facet": 9,
+  "neon-risograph": 9,
+  "elastic-bounce": 9,
+  "quake-rumble": 9,
+  "redact-stamp": 9,
+  "tangle-scribble": 9,
+  "fade-ghost": 8,
+  echo: 8,
+  "spacing-expand": 8,
+  "spacing-tighten": 8,
+  "loud-lift": 8,
+  "float-drift": 8,
+  "wood-block": 8,
+  "chalk-dust": 8,
+  "fabric-stitch": 8,
+  "bloom-grow": 8,
+  "liquid-wave": 8,
+  "soft-blur": 7,
+  "warm-glow": 7,
+  "soft-whisper": 6,
+};
+
 /**
  * Picks at most ONE word effect per line (highest priority, ties broken by earliest word).
+ * Preserves existing English `WORD_RULES` verbatim and augments matching with the active
+ * `LanguagePack`'s native trigger words (and RTL reading-order trigger progress).
  */
 export function matchLineWordEffect(
   rows: readonly LayoutRowLike[],
-  totalChars: number
+  totalChars: number,
+  pack?: LanguagePack,
+  isRtl = false
 ): WordEffectState | null {
   if (rows.length === 0 || totalChars <= 0) return null;
 
@@ -793,25 +832,38 @@ export function matchLineWordEffect(
     const safeRowW = Math.max(1, row.width);
 
     row.words.forEach((wm, wIdx) => {
-      const clean = cleanToken(wm.text);
-      if (clean.length < 3) return;
-      const rule = WORD_RULES[clean];
+      let rule: EffectRule | undefined;
+      if (pack && pack.code !== "en") {
+        const packKind = lookupPackWordEffect(wm.text, pack);
+        if (packKind) {
+          rule = { kind: packKind, priority: EFFECT_PRIORITY[packKind] };
+        }
+      }
+      if (!rule) {
+        const clean = cleanToken(wm.text);
+        if (clean.length >= 3) {
+          rule = WORD_RULES[clean];
+        }
+      }
       if (!rule) return;
 
       if (!best || rule.priority > best.rule.priority) {
+        const localFrac = isRtl
+          ? 1 - (wm.xOffset + wm.width) / safeRowW
+          : wm.xOffset / safeRowW;
         const triggerProgress = Math.max(
           0,
-          Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, wm.xOffset / safeRowW)))
+          Math.min(0.95, rStart + rSpan * Math.max(0, Math.min(1, localFrac)))
         );
         let echoDir: EchoDirection = "down";
-        if (wIdx === 0) echoDir = "left";
-        else if (wIdx === row.words.length - 1) echoDir = "right";
+        if (wIdx === 0) echoDir = isRtl ? "right" : "left";
+        else if (wIdx === row.words.length - 1) echoDir = isRtl ? "left" : "right";
         else if (rIdx === 0) echoDir = "up";
         else echoDir = "down";
 
         best = {
           rule,
-          word: wm.text.replace(/^[^a-zA-Z0-9'’-]+|[^a-zA-Z0-9'’-]+$/g, "") || wm.text,
+          word: wm.text.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, "") || wm.text,
           rowIdx: rIdx,
           wordIdx: wIdx,
           triggerProgress,

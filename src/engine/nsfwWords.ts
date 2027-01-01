@@ -1,3 +1,5 @@
+import { isPackNsfwWord, type LanguagePack } from "./languages";
+
 /**
  * Whole-word profanity detection and deterministic visual helpers for
  * NSFW redaction (torn cardstock bar) and aggressive crimson styling.
@@ -82,7 +84,10 @@ function normalizeNsfwToken(raw: string): string {
     .replace(/'/g, "");
 }
 
-export function isNsfwWord(rawWord: string): boolean {
+export function isNsfwWord(rawWord: string, pack?: LanguagePack): boolean {
+  if (pack && pack.code !== "en" && isPackNsfwWord(rawWord, pack)) {
+    return true;
+  }
   const clean = normalizeNsfwToken(rawWord);
   if (clean.length < 3) return false;
   return NSFW_WORDS.has(clean);

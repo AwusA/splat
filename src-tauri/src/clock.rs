@@ -14,9 +14,29 @@ use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 pub const SEEK_SNAP_THRESHOLD_MS: i64 = 1_500;
-const MAX_SNAPSHOT_AGE_MS: i64 = 60_000;
+const MAX_SNAPSHOT_AGE_MS: i64 = 6 * 60 * 60 * 1_000;
 const MAX_THUMBNAIL_BYTES: u32 = 10 * 1024 * 1024;
 const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
+/// Computes the effective playback position by adding snapshot age while playing,
+/// clamped to `MAX_SNAPSHOT_AGE_MS` and to `duration_ms` when known (> 0).
+pub fn compute_effective_pos_ms(
+    raw_pos_ms: i64,
+    duration_ms: i64,
+    is_playing: bool,
+    snapshot_age_ms: i64,
+) -> i64 {
+    let age_ms = if is_playing {
+        snapshot_age_ms.clamp(0, MAX_SNAPSHOT_AGE_MS)
+    } else {
+        0
+    };
+    let mut eff_pos_ms = (raw_pos_ms + age_ms).max(0);
+    if duration_ms > 0 {
+        eff_pos_ms = eff_pos_ms.min(duration_ms);
+    }
+    eff_pos_ms
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackInfo {
@@ -186,10 +206,10 @@ impl InterpolatedClock {
                 self.continuous_since_track_ms = clamped_pos;
                 self.continuous_since_instant = now;
             }
-            // Steady playing: hard-snap only on real seeks (> 1500ms); gently nudge smaller
-            // GSMTC quantization jitter only when the timeline timestamp actually advanced.
+            // Steady playing: only trust timeline updates when fresh (or raw pos / event changed).
+            // Hard-snap on real seeks (> 1500ms); gently nudge smaller GSMTC quantization jitter.
             (true, true) => {
-                if drift.abs() > SEEK_SNAP_THRESHOLD_MS {
+                if timeline_fresh && drift.abs() > SEEK_SNAP_THRESHOLD_MS {
                     self.anchor_pos_ms = clamped_pos;
                     self.anchor_instant = now;
                     self.continuous_since_track_ms = clamped_pos;
@@ -312,6 +332,7 @@ pub fn spawn_gsmtc_watcher(
                 Option<EventRegistrationToken>,
             )> = None;
             let mut last_timeline_updated_ft: i64 = 0;
+            let mut last_raw_pos_ms: Option<i64> = None;
 
             let mut track_gen: u64 = 0;
             let mut prev_track_thumb_hash: Option<[u8; 32]> = None;
@@ -366,6 +387,7 @@ pub fn spawn_gsmtc_watcher(
                             }
                         }
                         last_timeline_updated_ft = 0;
+                        last_raw_pos_ms = None;
 
                         let p_flag = Arc::clone(&props_changed_flag);
                         let p_wake = Arc::clone(&wake_signal);
@@ -408,18 +430,16 @@ pub fn spawn_gsmtc_watcher(
                     let duration_ms = (end_ms - start_ms).max(0);
                     let last_updated_ft = timeline.LastUpdatedTime()?.UniversalTime;
 
-                    let age_ms = if is_playing && last_updated_ft > 0 {
+                    let raw_age_ms = if is_playing && last_updated_ft > 0 {
                         let now_ticks = current_unix_ticks_100ns();
                         let updated_ticks = filetime_to_unix_ticks_100ns(last_updated_ft);
-                        ((now_ticks - updated_ticks) / 10_000).clamp(0, MAX_SNAPSHOT_AGE_MS)
+                        (now_ticks - updated_ticks) / 10_000
                     } else {
                         0
                     };
-
-                    let mut eff_pos_ms = (raw_pos_ms + age_ms).max(0);
-                    if duration_ms > 0 {
-                        eff_pos_ms = eff_pos_ms.min(duration_ms);
-                    }
+                    let age_ms = raw_age_ms.clamp(0, MAX_SNAPSHOT_AGE_MS);
+                    let eff_pos_ms =
+                        compute_effective_pos_ms(raw_pos_ms, duration_ms, is_playing, raw_age_ms);
 
                     let source_app_id = session
                         .SourceAppUserModelId()
@@ -451,6 +471,7 @@ pub fn spawn_gsmtc_watcher(
                         props_changed_flag.store(false, Ordering::Release);
                         timeline_changed_flag.store(false, Ordering::Release);
                         last_timeline_updated_ft = last_updated_ft;
+                        last_raw_pos_ms = Some(raw_pos_ms);
 
                         let same_album = !current_track_album.is_empty()
                             && current_track_album == prev_track_album;
@@ -520,8 +541,11 @@ pub fn spawn_gsmtc_watcher(
                         }
 
                         let tl_event = timeline_changed_flag.swap(false, Ordering::AcqRel);
+                        let raw_pos_changed = last_raw_pos_ms != Some(raw_pos_ms);
                         let timeline_fresh = tl_event
+                            || raw_pos_changed
                             || (last_updated_ft != 0 && last_updated_ft != last_timeline_updated_ft);
+                        last_raw_pos_ms = Some(raw_pos_ms);
                         last_timeline_updated_ft = last_updated_ft;
 
                         if let Ok(mut c) = clock.lock() {
@@ -684,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn steady_play_only_nudges_when_timeline_is_fresh() {
+    fn steady_play_only_nudges_and_snaps_when_timeline_is_fresh() {
         let t0 = Instant::now();
         let mut clock = InterpolatedClock::new(t0);
         clock.reset_for_track(5_000, true, t0);
@@ -694,13 +718,58 @@ mod tests {
         clock.apply_gsmtc_update_with_freshness(5_400, true, false, t1);
         assert_eq!(clock.now_ms(t1), 5_200);
 
+        // Stale timestamp with large drift (> 1500ms) must NOT snap backward or forward.
+        clock.apply_gsmtc_update_with_freshness(2_000, true, false, t1);
+        assert_eq!(clock.now_ms(t1), 5_200);
+        clock.apply_gsmtc_update_with_freshness(9_000, true, false, t1);
+        assert_eq!(clock.now_ms(t1), 5_200);
+
         // Fresh timestamp with +200ms drift nudges by drift/8 = +25ms.
         clock.apply_gsmtc_update_with_freshness(5_400, true, true, t1);
         assert_eq!(clock.now_ms(t1), 5_225);
 
-        // Large seek (> 1500ms) still hard-snaps even when timeline_fresh is false.
-        clock.apply_gsmtc_update_with_freshness(9_000, true, false, t1);
+        // Fresh timestamp with large seek (> 1500ms) hard-snaps.
+        clock.apply_gsmtc_update_with_freshness(9_000, true, true, t1);
         assert_eq!(clock.now_ms(t1), 9_000);
+    }
+
+    #[test]
+    fn effective_pos_extrapolates_past_sixty_seconds_without_looping() {
+        let duration_ms = 240_000;
+        assert_eq!(
+            compute_effective_pos_ms(0, duration_ms, true, 90_000),
+            90_000
+        );
+        assert_eq!(
+            compute_effective_pos_ms(10_000, duration_ms, true, 180_000),
+            190_000
+        );
+        // Clamps to duration_ms when elapsed exceeds track length.
+        assert_eq!(
+            compute_effective_pos_ms(10_000, duration_ms, true, 300_000),
+            duration_ms
+        );
+        // Ignores snapshot age while paused.
+        assert_eq!(
+            compute_effective_pos_ms(45_000, duration_ms, false, 90_000),
+            45_000
+        );
+
+        // Continuous playback past 60s with stale (unchanged) snapshot never snaps back.
+        let t0 = Instant::now();
+        let mut clock = InterpolatedClock::new(t0);
+        clock.reset_for_track(0, true, t0);
+
+        let mut prev_ms = 0;
+        for secs in [30_u64, 59, 60, 62, 65, 90, 120] {
+            let now = t0 + Duration::from_secs(secs);
+            // Simulate a stale snapshot stuck at 60s.
+            clock.apply_gsmtc_update_with_freshness(60_000, true, false, now);
+            let cur_ms = clock.now_ms(now);
+            assert!(cur_ms >= prev_ms, "clock moved backward at {secs}s");
+            assert_eq!(cur_ms, (secs * 1_000) as i64);
+            prev_ms = cur_ms;
+        }
     }
 
     #[test]
